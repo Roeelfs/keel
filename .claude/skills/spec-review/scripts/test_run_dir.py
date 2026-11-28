@@ -92,6 +92,23 @@ class LanePlanTests(unittest.TestCase):
         self.assertEqual(plan("critical", gates(security="x"), repo="keel")[1], [])
         self.assertEqual(plan("standard", harnessOnly=True)[1], [])
 
+    def test_fable_judge_runs_only_when_added_at_critical_with_a_strong_reason(self):
+        # 2026-11-29 (founder): Fable needs a very good reason to activate.
+        g = gates(security="adds authz")
+        p, errs = plan("critical", g)
+        self.assertEqual(errs, [])
+        self.assertNotIn("fable-frontier-judge", {e["label"] for e in p["run"]}, "never in a default set")
+        good = ("Opus 5.5 and the Astra judge split on the tenancy boundary in a prior round; a third "
+                "top-tier ruling is needed before this money-path cutover ships.")
+        p, errs = plan("critical", g, add=["fable-frontier-judge"], reasons={"fable-frontier-judge": good})
+        self.assertEqual(errs, [])
+        judge = next(e for e in p["run"] if e["label"] == "fable-frontier-judge")
+        self.assertEqual(judge["fableWhy"], good)
+        self.assertNotIn("fableWhy", next(e for e in p["run"] if e["label"] == "codex-frontier"))
+        for tier, why in (("critical", "extra rigor"), ("critical", "x" * 100), ("standard", good)):
+            _, errs = plan(tier, g, add=["fable-frontier-judge"], reasons={"fable-frontier-judge": why})
+            self.assertTrue(any("Fable" in e for e in errs), (tier, why))
+
     def test_cynap_only_lanes_are_skipped_in_other_repos_even_when_their_gate_fired(self):
         g = gates(legalSurface="pii", operatorSurface="op", security="authz")
         p, errs = plan("standard", g, repo="keel")

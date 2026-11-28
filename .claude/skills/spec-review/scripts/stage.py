@@ -87,6 +87,8 @@ def lane_meta(e, wiring_type=None):
     meta = {"label": e["label"], "agentType": wiring_type if (wiring_type and e["label"] == "runtime-wiring") else e["agentType"]}
     if e.get("model"):
         meta["model"] = e["model"]
+    if e.get("fableWhy"):
+        meta["fableWhy"] = e["fableWhy"]
     return meta
 
 

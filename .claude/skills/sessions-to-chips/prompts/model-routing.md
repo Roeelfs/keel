@@ -4,7 +4,7 @@ Per-lane recommendations to minimize token cost. The state-miner emits `recommen
 
 ## Models
 
-**Claude:** Opus 5.5 (alias `opus`) is the Claude ceiling (founder, 2026-10-24: "decrease the use of fable in general. max should be opus 5.5"): architecture, hard RCA, security and final gates; Fable is retired as a dispatch tier and the dispatch hook denies it; Sonnet 5.5 (alias `sonnet`) is the manager and mechanical tier (verification, grading, topical review, diagnosis); Haiku 5.5 (alias `haiku`) is the high-volume mining tier.
+**Claude:** Opus 5.5 (alias `opus`) is the Claude ceiling (founder, 2026-10-24: "decrease the use of fable in general. max should be opus 5.5"): architecture, hard RCA, security and final gates; Fable 5.2 (alias `fable`) needs a very good reason (founder, 2026-11-29): every Fable dispatch carries a `Fable-why:` line saying why Opus 5.5 beside Codex astra cannot settle it, and the dispatch hook denies one without it; Sonnet 5.5 (alias `sonnet`) is the manager and mechanical tier (verification, grading, topical review, diagnosis); Haiku 5.5 (alias `haiku`) is the high-volume mining tier.
 
 **Authorship (founder, 2026-11-01):** specs and ALL implementation are written only by an Opus 5.5 lane or a Codex lane, with implementation run through Codex wherever a lane qualifies; managers run on Sonnet and write neither. The role table, the violation definition and its artifact check are owned by `../references/manager-contract.md` §Model policy; the rows below only carry the parameters.
 
