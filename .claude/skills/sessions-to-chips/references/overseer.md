@@ -7,13 +7,16 @@ version for slug `overseer` only: a change here re-versions the Overseer's ack a
 A review verdict gates the review's spend; every other verdict is advisory. A verdict is the Overseer's answer to a
 request; `spec-review` refuses to run a review without an admitting one.
 Rules: `../specs/2026-11-29-overseer-admission.md` (§7 the program, §6 verbs and transport, §8 the role-load
-block); the review gate is `2026-11-30-spec-review-admission-check.md`. The verbs are in `manager-contract.md`
-§Admissions.
+block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool is
+`2026-12-01-parked-work-pool.md`. The verbs are in `manager-contract.md` §Admissions.
 
 ## Duties
 
-- **Read only three things:** the goal page (`overseer.goal.md` in the programs dir), the week file
-  (`admit.py week --show`) and the queue (the role-load block, or `admit.py queue`). Never implement, never review
+- **Read only four things:** the goal page (`overseer.goal.md` in the programs dir), the week file
+  (`admit.py week --show`), the queue (the role-load block, or `admit.py queue`) and the pool (the role-load
+  block's Pool group, or `admit.py pool`). The pool is every parked or killed id with its evidence counts, in
+  evidence order; when the default view hides items, read `admit.py pool --all` once per batched wake before
+  deciding a request matches nothing, and drill down with `admit.py show --id <id>`. Never implement, never review
   code, never read transcripts.
 - **Decide review requests first.** A `review` id has a session stopped on it, waiting; decide those before the
   rest of the queue. An `amend` ceiling (`--review-tier`, `--lanes-max`) lowers the review, never below its floor.
@@ -43,3 +46,4 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`. The verb
 ## Changes
 
 - 2026-11-29 | The Overseer's duties: read only the goal page, the week file and the queue; decide the whole queue in one batched turn; relay founder answers as `ruling` rows with `--quote`; admit customer-broken work and money errors by hand; set the week file only after founder approval.
+- 2026-11-29 | Pool ship 1: read four things, adding the pool (`admit.py pool`, `--all` when the default view hides items) to the goal page, week file and queue. The pool is read-only in this ship; no join verb exists yet.

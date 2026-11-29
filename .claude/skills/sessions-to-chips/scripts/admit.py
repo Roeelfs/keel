@@ -3,12 +3,13 @@
 (the `gate` verb); everything else is advisory.
 
 Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`) and of the week file
-(`<programs>/overseer.week.json`), the verbs and their transport, the role-load block
-(`admissions_block`, printed by role_brief.py), the index page model (`page_model`, read by state_index.py) and
-the one-time seed migration, and `gate_view` (the `gate` verb spec-review's admission check runs as a subprocess,
-reading one JSON object; rules: ../specs/2026-11-30-spec-review-admission-check.md). The row and week schemas and derived state live in admit_schema.py (split only for
-the 800-line cap). It reuses jsonl_ledger (lock and line handling), coordinate.World (contact identity
-and fold owners) and work_state_store (key checks, timestamps).
+(`<programs>/overseer.week.json`), the verbs and their transport, the one-time seed migration, the CLI, and
+`gate_view` (the `gate` verb spec-review's admission check runs as a subprocess, reading one JSON object; rules:
+../specs/2026-11-30-spec-review-admission-check.md). The row and week schemas, derived state, pool membership and
+evidence live in admit_schema.py; the read-only views (the pool, the role-load block, the index page model) live in
+admit_views.py (both split for the 800-line cap). Ship 1 of ../specs/2026-12-01-parked-work-pool.md: every reader
+accepts the pool's rows and keys, and no writer of them exists here yet. It reuses jsonl_ledger (lock and line
+handling), coordinate.World (contact identity and fold owners) and work_state_store (key checks, timestamps).
 Lock order: admissions.jsonl.lock only. Manifests and the session index are read without locks.
 Rules: ../specs/2026-11-29-overseer-admission.md
 """
@@ -16,7 +17,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import re
 import secrets
 import shutil
 import sys
@@ -26,10 +26,12 @@ sys.path.insert(0, HERE)
 import jsonl_ledger as jl  # noqa: E402
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
-    BLOCK_BUDGET, CAP_DECIDED, CAP_NOW, CAP_PARKED, CMD, DATE_RX, DECISIONS, DEFAULT_WINDOW_H, GOAL, KINDS, LEDGER,
-    Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, STATE_OF, TIERS, WEEK, _lock, effective, id_line, iso_week,
-    label, last_decision, ledger_path, programs_dir, read_week, requesters, state, subject, this_week,
-    validate_row, validate_week, week_path, window_h)
+    CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, STARTS, STATE_OF, TIERS, _lock, controller,
+    counts_text, effective, evidence, id_line, is_pool_item, label, last_decision, ledger_path, programs_dir,
+    read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
+import admit_views as av  # noqa: E402
+
+VERDICTS = ("admit", "amend", "park", "kill")  # what this writer decides; ship 2 of the pool spec adds join
 
 
 # ---------- the week file's writer ----------
@@ -204,10 +206,26 @@ def _answer(led, ticket, kind, now):
     return ruled[-1] + ("standing",) if ruled else (None, None, None)
 
 
-def _view(aid, rs, rule, now, session, world):
+def _joined(led, into, by, now, world):
+    """The gate's `joined` key (pool spec §6): the target's label and counts, and who started it, if started."""
+    ps = led.ids.get(into)
+    if not ps:
+        return {"into": into, "by": by, "state": "unknown", "label": "unknown id", "ticket": None, "reasons": None,
+                "tracks": None, "customers": None, "started": False, "decided_by": None,
+                "owner": None, "cut_ticket": None}
+    d = last_decision(ps) or {}
+    ev = evidence(led, world, into) if is_pool_item(ps) else None
+    started = effective(d) in STARTS and state(ps, now) in ("admitted", "amended", "ruled")
+    return {"into": into, "by": by, "state": state(ps, now), "label": label(ps, now), "ticket": subject(ps)["ticket"],
+            "reasons": ev and ev["reasons"], "tracks": ev and ev["tracks"], "customers": ev and ev["customers"],
+            "started": started, "decided_by": d.get("decided_by"),
+            "owner": d.get("owner"), "cut_ticket": d.get("cut_ticket")}
+
+
+def _view(aid, rs, rule, now, session, world, led=None):
     v = {"id": aid, "rule": rule, "state": "none", "verdict": None, "decided_by": None, "decision_ts": None,
          "ceiling": None, "changes": None, "reason": None, "revisit_when": None, "rank": None, "quote": None,
-         "deadline": None, "subject_kind": None, "requester": False, "ruling_cmd": None}
+         "deadline": None, "subject_kind": None, "requester": False, "ruling_cmd": None, "joined": None}
     if not aid:
         return v
     d = last_decision(rs) or {}
@@ -221,6 +239,8 @@ def _view(aid, rs, rule, now, session, world):
              requester=bool(session) and _same_requester(rs, None, session, world),
              ruling_cmd=f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill --quote \"<founder's words>\" "
                         "--reason \"…\"")
+    if v["state"] == "joined" and led is not None:
+        v["joined"] = _joined(led, d["into"], controller(rs), now, world)
     return v
 
 
@@ -248,7 +268,7 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
         if not session:
             raise GateRefused("no_identity", "no requester identity")
         base.update(ledger_rows=led.rows)
-        v = _view(*_answer(led, ticket, kind, now), now, session, world)
+        v = _view(*_answer(led, ticket, kind, now), now, session, world, led)
         if v["state"] in ("none", "pending", "timed-out"):
             filed = None
             if v["state"] == "none" or not v["requester"]:
@@ -256,7 +276,7 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
                                     programs=programs, rows=rows)
                 led = Ledger(programs)
                 base.update(ledger_rows=led.rows)
-                v = _view(*_answer(led, ticket, kind, now), now, session, world)
+                v = _view(*_answer(led, ticket, kind, now), now, session, world, led)
             v.update(filed=filed, doorbell=_doorbell_overseer(world, v["id"], session, subject(led.ids[v["id"]]), what))
     return dict(base, **v)
 
@@ -312,8 +332,8 @@ def _decision_keys(r):
 def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=None, rank=None, supersede=None,
            ceiling=None, programs=None, rows=None):
     """The Overseer's verdict on a pending id (or, with --supersede, on one it already answered)."""
-    if verb not in DECISIONS:
-        raise Refused(f"verb: one of {DECISIONS}")
+    if verb not in VERDICTS:
+        raise Refused(f"verb: one of {VERDICTS}")
     if program != OVERSEER:
         raise Refused(f"{verb} needs --program {OVERSEER}")
     world = _world(now, programs, rows)
@@ -326,7 +346,9 @@ def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=
         if not session or any(r["verb"] == "request" and r["session"] == session for r in rs):
             raise Refused(f"a requester of {aid} cannot decide it")
         s = state(rs, now)
-        if s in ("timed-out", "appealed", "ruled"):
+        if controller(rs) == "founder":
+            raise Refused(f"{aid} is {s}, controlled by a founder ruling: only `ruling` changes it")
+        if s in ("timed-out", "appealed"):
             raise Refused(f"{aid} is {s}: the founder holds it; only `ruling` changes it")
         if s == "withdrawn":
             raise Refused(f"{aid} is withdrawn")
@@ -365,8 +387,8 @@ def appeal(now, session, aid, text, program=None, programs=None, rows=None):
             raise Refused(f"unknown id {aid}")
         _requester_check(rs, program, session, world)
         s = state(rs, now)
-        if s not in ("amended", "parked", "killed"):
-            raise Refused(f"{aid} is {s}: an appeal needs amended, parked or killed")
+        if s not in ("amended", "parked", "killed", "joined"):
+            raise Refused(f"{aid} is {s}: an appeal needs amended, parked, killed or joined")
         r = {"ts": st.now_iso(now.timestamp()), "id": aid, "verb": "appeal", "session": session or "", "text": text}
         if program:
             r["program"] = program
@@ -388,8 +410,8 @@ def withdraw(now, session, aid, reason, program=None, programs=None, rows=None):
             raise Refused(f"unknown id {aid}")
         _requester_check(rs, program, session, world)
         s = state(rs, now)
-        if s not in ("pending", "timed-out", "parked"):
-            raise Refused(f"{aid} is {s}: withdraw needs pending, timed-out or parked")
+        if s not in ("pending", "timed-out", "parked", "joined"):
+            raise Refused(f"{aid} is {s}: withdraw needs pending, timed-out, parked or joined")
         r = {"ts": st.now_iso(now.timestamp()), "id": aid, "verb": "withdraw", "session": session or "",
              "reason": reason}
         if program:
@@ -404,6 +426,8 @@ def withdraw(now, session, aid, reason, program=None, programs=None, rows=None):
 def ruling(now, session, verdict, quote, reason, aid=None, new=None, changes=None, revisit_when=None, rank=None,
            ceiling=None, programs=None, rows=None):
     """Relay the founder's decision. `new` = {ticket, track, kind, blocks, track_step?, program?} opens an id."""
+    if verdict not in VERDICTS:
+        raise Refused(f"verdict: one of {VERDICTS}")
     world = _world(now, programs, rows)
     with _lock(programs):
         led = Ledger(programs)
@@ -506,33 +530,6 @@ def migrate_seed(now, apply=False, programs=None):
 
 # ---------- readers: mine, show, queue, rulings ----------
 
-def _manifests(programs):
-    return st.read_all(programs_dir(programs))
-
-
-def _family(slug, manifests):
-    import program_family as pf
-    owner = pf.terminal_owner(slug, manifests) if slug in manifests else None
-    if not owner:
-        return None, {slug}
-    return owner, {s for s in manifests if pf.terminal_owner(s, manifests) == owner}
-
-
-def own_ids(led, slug=None, session=None, manifests=None):
-    """Ids whose request names the program's fold family (or the session), or whose ticket that family binds."""
-    out = []
-    if slug is not None:
-        _, fam = _family(slug, manifests or {})
-        bound = {b.get("ticket") for s in fam for b in (manifests.get(s) or {}).get("bindings") or []}
-        for aid, rs in led.ids.items():
-            if any(r.get("program") in fam for r in rs if r["verb"] == "request") or subject(rs)["ticket"] in bound:
-                out.append(aid)
-    else:
-        out = [aid for aid, rs in led.ids.items() if any(r["verb"] == "request" and r["session"] == session
-                                                         for r in rs)]
-    return out
-
-
 def _readable(programs):
     led = Ledger(programs)
     if led.error:
@@ -546,7 +543,7 @@ def _skipped(led):
 
 def mine(now, slug=None, session=None, all_=False, programs=None):
     led = _readable(programs)
-    ids = own_ids(led, slug, session, _manifests(programs))
+    ids = av.own_ids(led, slug, session, av._manifests(programs))
     out = []
     for aid in ids:
         rs = led.ids[aid]
@@ -555,41 +552,47 @@ def mine(now, slug=None, session=None, all_=False, programs=None):
                                 and not this_week(last_decision(rs)["ts"], now)):
             continue
         out.append(id_line(aid, rs, now, f" [{label(rs, now)}]"))
+    cov = av.covered(led) if all_ else {}
+    out += [f"- {a} covered by a start on {cov[a]}: admit.py show --id {cov[a]}" for a in ids if a in cov]
     return (out or ["No admissions."]) + _skipped(led)
 
 
 def show(now, aid, programs=None):
+    """The id's rows; a joined id names its target with the target's counts; a pool item (or an item with joins)
+    adds its deciding actor, reason, revisit condition, evidence and one line per joined request."""
     led = _readable(programs)
     rs = led.ids.get(aid)
     if not rs:
         raise Refused(f"unknown id {aid}")
-    return [f"{aid} {label(rs, now)}"] + [f"- {r['ts']} {r['verb']}: " + json.dumps(
+    out = [f"{aid} {label(rs, now)}"] + [f"- {r['ts']} {r['verb']}: " + json.dumps(
         {k: v for k, v in r.items() if k not in ("ts", "id", "verb")}, sort_keys=True) for r in rs]
-
-
-def queue_ids(led, now):
-    return [aid for aid, rs in led.ids.items() if state(rs, now) in ("pending", "timed-out", "appealed")]
+    world, d = av.view_world(now, programs), last_decision(rs) or {}
+    if state(rs, now) == "joined" and d["into"] in led.ids:
+        ps = led.ids[d["into"]]
+        tail = f"; {counts_text(evidence(led, world, d['into']))}" if is_pool_item(ps) else ""
+        out.append(f"into: {d['into']} {label(ps, now)}{tail}")
+    ev = evidence(led, world, aid)
+    if is_pool_item(rs) or ev["requests"]:
+        out.append(f"decided by {controller(rs)}: {d.get('reason', '')}"
+                   + (f"; revisit when: {d['revisit_when']}" if d.get("revisit_when") else ""))
+        out.append(f"evidence: {counts_text(ev, now)}")
+        for rid, counted, why in ev["members"]:
+            m = led.ids[rid]
+            what = next((r["what"] for r in m if r["verb"] == "request"), "")
+            out.append(f"- {rid} {subject(m)['ticket']} {subject(m)['track']} "
+                       f"[{'counted' if counted else 'not counted: ' + why}] — {what}")
+    return out
 
 
 def queue(now, programs=None):
     led = _readable(programs)
-    lines = [id_line(aid, led.ids[aid], now, f" [{state(led.ids[aid], now)}]") for aid in queue_ids(led, now)]
+    lines = [id_line(aid, led.ids[aid], now, f" [{state(led.ids[aid], now)}]") for aid in av.queue_ids(led, now)]
     return [f"queue ({len(lines)}):"] + (lines or ["- empty"]) + _skipped(led)
-
-
-def standing(led, now):
-    """The founder's standing rulings grouped by rank, whatever week they were made."""
-    out = {k: [] for k in RANKS + ("unranked",)}
-    for aid, rs in led.ids.items():
-        d = last_decision(rs)
-        if d is not None and d["verb"] == "ruling" and state(rs, now) != "withdrawn":
-            out[d.get("rank") or "unranked"].append(aid)
-    return out
 
 
 def rulings(now, rank=None, programs=None):
     led = _readable(programs)
-    groups = standing(led, now)
+    groups = av.standing(led, now)
     total = sum(len(v) for v in groups.values())
     out = [f"standing rulings ({total}): " + ", ".join(f"{k} {len(v)}" for k, v in groups.items() if v or k in RANKS)]
     for k, ids in groups.items():
@@ -600,131 +603,11 @@ def rulings(now, rank=None, programs=None):
     return out + _skipped(led)
 
 
-# ---------- the role-load block (display only) ----------
-
-def _now_lines(w, problem, now):
-    if not w:
-        return [f"This week's NOW: none ({problem}; default {DEFAULT_WINDOW_H} h window)"]
-    stale = "" if w["week"] == iso_week(now) else f" (stale week {w['week']})"
-    out = [f"This week's NOW ({w['week']}{stale}):"]
-    for ln in w["lines"]:
-        items = [e.get("ticket") or e.get("program") for e in ln["now"]]
-        more = f"; +{len(items) - CAP_NOW} more: admit.py week --show" if len(items) > CAP_NOW else ""
-        out.append(f"- {ln['line']} ({ln['current_step']}): " + (", ".join(
-            f"{i + 1}. {x}" for i, x in enumerate(items[:CAP_NOW])) or "none") + more)
-    return out
-
-
-def _capped(lines, cap, more):
-    return lines if len(lines) <= cap else lines[:cap] + [f"- +{len(lines) - cap} more: {more}"]
-
-
-def _parked_sort(led, ids):
-    rank = {"NEXT": 0, "PARKED": 1}
-    return sorted(ids, key=lambda a: rank.get(last_decision(led.ids[a]).get("rank"), 2))
-
-
-def admissions_block(slug, session, now, programs=None):
-    """The block role_brief prints after the peer view. Raises on an unreadable ledger (the load degrades)."""
-    led = Ledger(programs)
-    if led.error:
-        raise RuntimeError(f"ledger unreadable: {led.error}")
-    w, problem = read_week(programs)
-    head = "Admissions (spec reviews gated; the rest advisory)" + (f"; {led.bad} unreadable rows skipped" if led.bad else "")
-    out = [head] + ([f"- {NOT_MIGRATED}"] if led.legacy else [])
-    more = f"admit.py mine --program {slug}"
-    if slug == OVERSEER:
-        q = queue_ids(led, now)
-        out += [f"Queue ({len(q)}), decide all in one batched turn:"]
-        out += [id_line(a, led.ids[a], now, f" [{state(led.ids[a], now)}]") for a in q] or ["- empty"]
-        if w:
-            out += ["Budgets:"] + [f"- {ln['line']}: {ln['budget_lanes']} lanes, {len(ln['now'])} NOW"
-                                   for ln in w["lines"]]
-        ruled = [a for a, rs in led.ids.items() if rs[-1]["verb"] == "ruling" and this_week(rs[-1]["ts"], now)
-                 and any(r["verb"] in DECISIONS for r in rs)]
-        out += [f"Founder rulings this week on ids you answered ({len(ruled)}):"]
-        out += [id_line(a, led.ids[a], now, f" [{label(led.ids[a], now)}]") for a in ruled] or ["- none"]
-    else:
-        mine_ids = own_ids(led, slug, None, _manifests(programs))
-        live = [a for a in mine_ids if state(led.ids[a], now) in ("pending", "timed-out", "appealed")]
-        out += [f"Yours open ({len(live)}):"]
-        out += [id_line(a, led.ids[a], now, f" [{state(led.ids[a], now)}]") for a in live] or ["- none"]
-        dec = [a for a in mine_ids if state(led.ids[a], now) not in ("pending", "timed-out", "appealed", "withdrawn")
-               and this_week(last_decision(led.ids[a])["ts"], now)]
-        out += [f"Decided this week ({len(dec)}):"]
-        out += _capped([id_line(a, led.ids[a], now, f" [{label(led.ids[a], now)}]") for a in dec], CAP_DECIDED, more)
-        parked = _parked_sort(led, [a for a in mine_ids if effective(last_decision(led.ids[a])) == "park"
-                                    and state(led.ids[a], now) in ("parked", "ruled")])
-        out += [f"Parked ({len(parked)}):"]
-        out += _capped([id_line(a, led.ids[a], now, f" [{last_decision(led.ids[a]).get('rank') or 'PARKED'}; revisit "
-                                                    f"when: {last_decision(led.ids[a]).get('revisit_when', '?')}]")
-                        for a in parked], CAP_PARKED, more)
-    out += _now_lines(w, problem, now)
-    out.append(f"Request before a new spec or build: {CMD} request --program {slug} --ticket <id> --track "
-               "<line|core|none> --kind spec|build|burn --what \"…\" --why-now \"…\" --smallest-cut \"…\" "
-               "--est-lanes <n>")
-    text = "\n".join(out)
-    size = len(text.encode("utf-8"))
-    return text + (f"\nover budget: {size}" if size > BLOCK_BUDGET else "")
-
-
-# ---------- the page model ----------
-
-def goal_lines(programs=None):
-    try:
-        with open(os.path.join(programs_dir(programs), GOAL), encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
-        return []
-    m = re.search(r"^##\s+End goal\s*$(.*?)(?=^##\s|\Z)", text, re.M | re.S)
-    return [ln.strip() for ln in (m.group(1) if m else "").splitlines() if ln.strip()][:2]
-
-
-def _item(aid, rs, now):
-    s = subject(rs)
-    req = next((r for r in rs if r["verb"] == "request"), {})
-    d = last_decision(rs) or {}
-    return {"id": aid, "kind": s["kind"], "ticket": s["ticket"], "track": s["track"], "ts": s["ts"],
-            "what": req.get("what") or s.get("reason") or "", "program": req.get("program") or s.get("program"),
-            "deadline": req.get("deadline"), "state": state(rs, now), "label": label(rs, now),
-            "verdict": effective(d) if d else None, "decided_by": d.get("decided_by"), "decided_at": d.get("ts"),
-            "ceiling": d.get("ceiling"), "rank": d.get("rank"), "revisit_when": d.get("revisit_when"),
-            "command": f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill --quote \"<founder's words>\" "
-                       "--reason \"…\""}
-
-
-def page_model(now, programs=None):
-    """The index's Plan, Admissions and Needs you sections. A source that cannot be read says why, never zero."""
-    d = programs_dir(programs)
-    w, problem = read_week(programs)
-    present = any(os.path.exists(os.path.join(d, f)) for f in (LEDGER, WEEK, GOAL))
-    out = {"ok": True, "why": None, "present": present, "goal": goal_lines(programs),
-           "week": {"id": w["week"] if w else None, "current": bool(w) and w["week"] == iso_week(now),
-                    "problem": problem, "window_h": w["answer_window_h"] if w else DEFAULT_WINDOW_H},
-           "lines": w["lines"] if w else [], "burn": w["burn"] if w else [], "pending": [], "decided_week": [],
-           "parked": [], "needs_you": [], "standing": {k: [] for k in RANKS}, "ledger_rows": 0, "bad_rows": 0}
-    led = Ledger(programs)
-    if led.error or led.legacy:
-        return dict(out, ok=False, why=f"ledger unreadable: {led.error}" if led.error else NOT_MIGRATED)
-    items = {aid: _item(aid, rs, now) for aid, rs in led.ids.items()}
-    for aid, it in items.items():
-        if it["state"] == "pending":
-            out["pending"].append(it)
-        elif it["state"] in ("timed-out", "appealed"):
-            out["needs_you"].append(it)
-        if it["verdict"] and it["state"] != "withdrawn" and this_week(it["decided_at"], now):
-            out["decided_week"].append(it)
-        if it["verdict"] == "park" and it["state"] in ("parked", "ruled"):
-            out["parked"].append(it)
-    out["decided_week"].sort(key=lambda i: i["decided_at"], reverse=True)
-    out["parked"].sort(key=lambda i: {"NEXT": 0, "PARKED": 1}.get(i["rank"], 2))
-    for k, ids in standing(led, now).items():
-        out["standing"].setdefault(k, [])
-        out["standing"][k] = [items[a] for a in ids]
-    if not out["standing"].get("unranked"):
-        out["standing"].pop("unranked", None)
-    out.update(ledger_rows=led.rows, bad_rows=led.bad)
-    return out
+def pool(now, all_=False, as_json=False, programs=None):
+    """The read-only pool view (pool spec §4): lines, or the allowlisted JSON summary."""
+    led = _readable(programs)
+    view = av.pool(led, av.view_world(now, programs), now, all_)
+    return av.pool_json(led, view, now) if as_json else av.pool_lines(led, view, now) + _skipped(led)
 
 
 # ---------- CLI ----------
@@ -742,7 +625,7 @@ def _gate_cli(a, now):
     return 0 if ok else 1
 
 
-def main(argv=None):
+def _parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -759,69 +642,73 @@ def main(argv=None):
     cmd("request", ticket=req, track=req, kind={"required": True, "choices": KINDS}, what=req, **{
         "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int}, "program": {},
         "track-step": {}, "blocks": {"default": ""}})
-    for v in DECISIONS:
+    for v in VERDICTS:
         cmd(v, program=req, id=req, reason=req, changes={}, **{"revisit-when": {}, "rank": {"choices": ("NEXT", "PARKED")},
                                                                "supersede": {}}, **ceil)
     cmd("gate", ticket=req, track={"default": "none"}, kind={"default": "review", "choices": KINDS}, what=req, **{
         "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int}})
     cmd("appeal", id=req, text=req, program={})
     cmd("withdraw", id=req, reason=req, program={})
-    cmd("ruling", id={}, new={"action": "store_true"}, verdict={"required": True, "choices": DECISIONS}, quote=req,
+    cmd("ruling", id={}, new={"action": "store_true"}, verdict={"required": True, "choices": VERDICTS}, quote=req,
         reason=req, changes={}, ticket={}, track={}, kind={"choices": KINDS + ("census",)}, blocks={"default": ""},
         program={}, rank={"choices": RANKS}, **{"revisit-when": {}, "track-step": {}}, **ceil)
-    p = cmd("mine", program={}, all={"action": "store_true", "dest": "all_"})
+    cmd("mine", program={}, all={"action": "store_true", "dest": "all_"})
     cmd("show", id=req)
+    cmd("pool", all={"action": "store_true", "dest": "all_"})
     cmd("queue")
     cmd("rulings", rank={"choices": RANKS})
-    p = cmd("week", set={"dest": "draft"}, show={"action": "store_true"})
+    cmd("week", set={"dest": "draft"}, show={"action": "store_true"})
     cmd("migrate-seed", apply={"action": "store_true"})
-    a = ap.parse_args(argv)
-    now = dt.datetime.now(dt.timezone.utc)
+    return ap
 
-    def ceiling():
-        return _ceiling(a.cut, a.review_tier, a.lanes_max, None if a.legal_lane is None else a.legal_lane == "yes",
-                        a.expires, a.note)
+
+def _run(a, now):
+    """One CLI verb -> its output lines (or, for `pool --json`, the summary dict). Raises Refused."""
     blocks = [b.strip() for b in (getattr(a, "blocks", "") or "").split(",") if b.strip()]
+    if a.cmd in VERDICTS or a.cmd == "ruling":
+        ceiling = _ceiling(a.cut, a.review_tier, a.lanes_max, None if a.legal_lane is None else a.legal_lane == "yes",
+                           a.expires, a.note)
+    if a.cmd == "request":
+        return request(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes,
+                       a.program, a.track_step, blocks)
+    if a.cmd in VERDICTS:
+        return decide(now, a.session, a.cmd, a.program, a.id, a.reason, a.changes, a.revisit_when, a.rank,
+                      a.supersede, ceiling)
+    if a.cmd in ("appeal", "withdraw"):
+        return (appeal if a.cmd == "appeal" else withdraw)(now, a.session, a.id, getattr(a, "text", None)
+                                                           or a.reason, a.program)
+    if a.cmd == "ruling":
+        if a.new == bool(a.id):
+            raise Refused("ruling takes exactly one of --id or --new")
+        new = {"ticket": a.ticket, "track": a.track, "kind": a.kind, "blocks": blocks,
+               "track_step": a.track_step, "program": a.program} if a.new else None
+        return ruling(now, a.session, a.verdict, a.quote, a.reason, a.id, new, a.changes, a.revisit_when, a.rank,
+                      ceiling)
+    if a.cmd == "mine":
+        if not a.program and not a.session:
+            raise Refused("mine needs --program or --session")
+        return mine(now, a.program, None if a.program else a.session, a.all_)
+    if a.cmd == "week":
+        if bool(a.draft) == a.show:
+            raise Refused("week takes exactly one of --set <draft.json> or --show")
+        return week_set(a.draft, now, a.session) if a.draft else week_show()
+    return {"show": lambda: show(now, a.id), "queue": lambda: queue(now), "rulings": lambda: rulings(now, a.rank),
+            "pool": lambda: pool(now, a.all_, a.json), "migrate-seed": lambda: migrate_seed(now, a.apply)}[a.cmd]()
+
+
+def main(argv=None):
+    a = _parser().parse_args(argv)
+    now = dt.datetime.now(dt.timezone.utc)
     if a.cmd == "gate":
         return _gate_cli(a, now)
     try:
-        if a.cmd == "request":
-            out = request(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes,
-                          a.program, a.track_step, blocks)
-        elif a.cmd in DECISIONS:
-            out = decide(now, a.session, a.cmd, a.program, a.id, a.reason, a.changes, a.revisit_when, a.rank,
-                         a.supersede, ceiling())
-        elif a.cmd == "appeal":
-            out = appeal(now, a.session, a.id, a.text, a.program)
-        elif a.cmd == "withdraw":
-            out = withdraw(now, a.session, a.id, a.reason, a.program)
-        elif a.cmd == "ruling":
-            if a.new == bool(a.id):
-                raise Refused("ruling takes exactly one of --id or --new")
-            new = {"ticket": a.ticket, "track": a.track, "kind": a.kind, "blocks": blocks,
-                   "track_step": a.track_step, "program": a.program} if a.new else None
-            out = ruling(now, a.session, a.verdict, a.quote, a.reason, a.id, new, a.changes, a.revisit_when, a.rank,
-                         ceiling())
-        elif a.cmd == "mine":
-            if not a.program and not a.session:
-                raise Refused("mine needs --program or --session")
-            out = mine(now, a.program, None if a.program else a.session, a.all_)
-        elif a.cmd == "show":
-            out = show(now, a.id)
-        elif a.cmd == "queue":
-            out = queue(now)
-        elif a.cmd == "rulings":
-            out = rulings(now, a.rank)
-        elif a.cmd == "week":
-            if bool(a.draft) == a.show:
-                raise Refused("week takes exactly one of --set <draft.json> or --show")
-            out = week_set(a.draft, now, a.session) if a.draft else week_show()
-        else:
-            out = migrate_seed(now, a.apply)
-        ok = True
+        out, ok = _run(a, now), True
     except (Refused, st.SchemaError, OSError) as exc:
         ok, out = False, [f"refused: {exc}"]
-    print(json.dumps({"ok": ok, "output": out}) if a.json else "\n".join(out))
+    if isinstance(out, dict):
+        print(json.dumps(out))
+    else:
+        print(json.dumps({"ok": ok, "output": out}) if a.json else "\n".join(out))
     return 0 if ok else 1
 
 

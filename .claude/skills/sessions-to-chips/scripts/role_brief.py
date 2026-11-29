@@ -360,12 +360,12 @@ def peers_lines(slug, session, now, programs=None):
 
 
 def admissions_lines(slug, session, now, programs=None):
-    """admit.admissions_block: own admissions (or the Overseer's queue) and the week's NOW list. Display only:
-    the spec-review gate reads the ledger itself. -> (lines, degraded)."""
+    """admit_views.admissions_block: own admissions (or the Overseer's queue and pool) and the week's NOW list.
+    Display only: the spec-review gate reads the ledger itself. -> (lines, degraded)."""
     try:
         sys.path.insert(0, HERE)
-        import admit
-        return ["", admit.admissions_block(slug, session, now, programs or programs_dir())], False
+        import admit_views
+        return ["", admit_views.admissions_block(slug, session, now, programs or programs_dir())], False
     except Exception as exc:  # a broken admission view degrades the load; it never blocks it
         return ["", f"Admissions unreadable ({type(exc).__name__}: {str(exc)[:120]}); run "
                     f"admit.py mine --program {slug} by hand."], True

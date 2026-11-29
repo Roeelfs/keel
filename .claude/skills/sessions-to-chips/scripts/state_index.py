@@ -189,9 +189,9 @@ def build_index(now, titles=None, programs_dir=None):
 
 
 def overseer_model(now, programs_dir):
-    """admit.page_model (Plan, Admissions, Needs you), or {ok: false, why} on any failure: the index never breaks."""
+    """admit_views.page_model (Plan, Admissions, Needs you), or {ok: false, why} on any failure: the index never breaks."""
     try:
-        import admit
-        return admit.page_model(now, programs_dir)
+        import admit_views
+        return admit_views.page_model(now, programs_dir)
     except Exception as exc:  # the admission view is one section of the index; its failure is a problem row
         return {"ok": False, "why": f"{type(exc).__name__}: {str(exc)[:200]}"}

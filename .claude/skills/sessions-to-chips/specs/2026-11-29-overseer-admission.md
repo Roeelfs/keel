@@ -114,6 +114,8 @@ any row lacks `verb` (§10), and with `ledger unreadable: <why>` when the read r
 
 ### 3. Derived state
 
+*Superseded in part by `2026-12-01-parked-work-pool.md` §2: a join (verb or ruling) adds the state `joined`.*
+
 State is computed from an id's rows in file order, never stored. Let *D* be the last decision row (`admit`, `amend`,
 `park`, `kill` or `ruling`) and *A* the last `appeal`. First match wins:
 
@@ -299,6 +301,8 @@ For `overseer`, item 2 is the whole `queue`, never cut, and item 3 is replaced b
 and NOW count, then this week's founder rulings on ids the Overseer had answered.
 
 ### 9. The page
+
+*Superseded in part by `2026-12-01-parked-work-pool.md` §11: the `parked` list is replaced by the `pool` key.*
 
 `state_index.build_index` adds `"overseer": admit.page_model(now, programs_dir)` inside a `try`. On any exception it
 adds `{"ok": false, "why": "<error>"}` and a problem row with source `Overseer`. `page_model` returns:

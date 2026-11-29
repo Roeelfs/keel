@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for admit.py and admit_schema.py: the admission ledger, its verbs, the week file, the seed migration, the
-role-load block and the index page model. Rules: ../specs/2026-11-29-overseer-admission.md (Tests 1-22)."""
+role-load block and the index page model (admit_views.py). Rules: ../specs/2026-11-29-overseer-admission.md
+(Tests 1-22) and ../specs/2026-12-01-parked-work-pool.md (the pool's own tests: test_admit_pool.py)."""
 import datetime as dt
 import json
 import os
@@ -23,6 +24,7 @@ for key, value in {"S2C_CLAUDE_HOME": TMP, "S2C_STORE": os.path.join(TMP, "store
                    "WORK_STATE_ANALYTICS": os.path.join(TMP, "analytics.jsonl"), "RENDER_STATE_NO_OPEN": "1"}.items():
     os.environ.setdefault(key, value)
 import admit as ad  # noqa: E402
+import admit_views as av  # noqa: E402
 import admit_schema as sc  # noqa: E402
 import jsonl_ledger as jl  # noqa: E402
 import state_index as si  # noqa: E402
@@ -334,11 +336,11 @@ class Verbs(Base):
 
     def test_19_withdraw_only_by_a_requester_and_the_id_leaves_needs_you(self):
         old = aid_of(self.req("T-1", now=NOW - dt.timedelta(hours=48)))
-        self.assertEqual([i["id"] for i in ad.page_model(NOW, self.dir)["needs_you"]], [old])
+        self.assertEqual([i["id"] for i in av.page_model(NOW, self.dir)["needs_you"]], [old])
         with self.assertRaisesRegex(ad.Refused, "only a requester"):
             ad.withdraw(NOW, "", old, "not needed", "bb", self.dir, self.rows)
         self.assertEqual(ad.withdraw(NOW, "", old, "not needed", "aa", self.dir, self.rows)[0], f"{old} withdrawn")
-        self.assertEqual(ad.page_model(NOW, self.dir)["needs_you"], [])
+        self.assertEqual(av.page_model(NOW, self.dir)["needs_you"], [])
         self.assertEqual(ad.queue(NOW, self.dir), ["queue (0):", "- empty"])
         with self.assertRaisesRegex(ad.Refused, "is withdrawn"):
             self.decide("admit", old)
@@ -389,30 +391,31 @@ class WeekFile(Base):
         pending = aid_of(self.req("T-1"))
         late = aid_of(self.req("T-2", now=NOW - dt.timedelta(hours=48)))
         parked, nxt = aid_of(self.req("T-3")), aid_of(self.req("T-4"))
-        self.decide("park", parked, rank="PARKED")
+        self.decide("park", parked, rank="PARKED", now=NOW - dt.timedelta(minutes=1))
         self.decide("park", nxt, rank="NEXT")
-        m = ad.page_model(NOW, self.dir)
+        m = av.page_model(NOW, self.dir)
         self.assertEqual((m["ok"], m["present"], m["goal"]), (True, True, ["first line", "second line"]))
         self.assertEqual((m["week"]["id"], m["week"]["current"], m["week"]["window_h"]), ("2026-W48", True, 12))
         self.assertEqual([ln["line"] for ln in m["lines"]], ["core", "A"])
         self.assertEqual([i["id"] for i in m["pending"]], [pending])
         self.assertEqual([i["id"] for i in m["needs_you"]], [late])
         self.assertIn("admit.py ruling --id " + late, m["needs_you"][0]["command"])
-        self.assertEqual([i["id"] for i in m["parked"]], [nxt, parked])
+        self.assertEqual([i["id"] for i in m["pool"]], [nxt, parked])  # equal counts: newest decision first
+        self.assertNotIn("parked", m)
         self.assertEqual({i["id"] for i in m["decided_week"]}, {nxt, parked})
         self.assertEqual((m["ledger_rows"], m["bad_rows"]), (6, 0))
         with open(sc.week_path(self.dir), "w") as fh:
             fh.write("{")
-        m = ad.page_model(NOW, self.dir)
+        m = av.page_model(NOW, self.dir)
         self.assertTrue(m["ok"])
         self.assertTrue(m["week"]["problem"].startswith("week file unreadable"), m["week"])
         self.assertEqual((m["week"]["id"], m["lines"]), (None, []))
         with open(sc.week_path(self.dir), "w") as fh:
             json.dump(week_doc("2026-W48", set_at=iso(), session=""), fh)
-        self.assertIsNone(ad.page_model(NOW, self.dir)["week"]["problem"])
+        self.assertIsNone(av.page_model(NOW, self.dir)["week"]["problem"])
         empty = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, empty)
-        m = ad.page_model(NOW, empty)
+        m = av.page_model(NOW, empty)
         self.assertEqual((m["ok"], m["present"], m["week"]["problem"]), (True, False, "no week file"))
 
 
@@ -429,7 +432,7 @@ class Reading(Base):
         led = self.led()
         self.assertEqual((led.rows, led.bad, led.error), (1, 4, None))
         self.assertIn("4 unreadable rows skipped", ad.queue(NOW, self.dir))
-        self.assertEqual(ad.page_model(NOW, self.dir)["bad_rows"], 4)
+        self.assertEqual(av.page_model(NOW, self.dir)["bad_rows"], 4)
         self.assertEqual(aid_of(self.req("T-2"))[:13], "adm-20261125-")  # bad lines never refuse a write
 
     def test_15_reader_tells_missing_empty_malformed_and_unreadable_apart_and_writers_refuse_on_error(self):
@@ -467,11 +470,11 @@ class Reading(Base):
             self.rule(new={"ticket": "T-1", "track": "core", "kind": "spec", "blocks": []})
         with self.assertRaisesRegex(ad.Refused, "ledger unreadable"):
             ad.queue(NOW, self.dir)
-        m = ad.page_model(NOW, self.dir)
+        m = av.page_model(NOW, self.dir)
         self.assertFalse(m["ok"])
         self.assertTrue(m["why"].startswith("ledger unreadable"))
         with self.assertRaisesRegex(RuntimeError, "ledger unreadable"):
-            ad.admissions_block("aa", "", NOW, self.dir)
+            av.admissions_block("aa", "", NOW, self.dir)
 
     def test_16_writers_refuse_until_the_seed_is_migrated(self):
         self.manifest("aa")
@@ -480,7 +483,7 @@ class Reading(Base):
             self.req("T-1")
         with self.assertRaisesRegex(ad.Refused, re.escape(sc.NOT_MIGRATED)):
             self.rule("adm-20261129-001")
-        m = ad.page_model(NOW, self.dir)
+        m = av.page_model(NOW, self.dir)
         self.assertEqual((m["ok"], m["why"]), (False, sc.NOT_MIGRATED))
         self.assertIn(sc.NOT_MIGRATED, ad.queue(NOW, self.dir))
         open(sc.ledger_path(self.dir) + ".pre-migrate", "w").close()
@@ -498,12 +501,13 @@ class Reading(Base):
         self.seed()
         w48, w49 = dt.datetime(2026, 11, 29, 12, tzinfo=dt.timezone.utc), dt.datetime(2026, 11, 30, 12,
                                                                                     tzinfo=dt.timezone.utc)
-        self.assertEqual(len(ad.page_model(w48, self.dir)["decided_week"]), 4)
+        self.assertEqual(len(av.page_model(w48, self.dir)["decided_week"]), 4)
         self.assertEqual(ad.rulings(w49, programs=self.dir)[0], "standing rulings (4): NOW 1, NEXT 1, PARKED 1, BURN 1")
-        m = ad.page_model(w49, self.dir)
+        m = av.page_model(w49, self.dir)
         self.assertEqual({k: len(v) for k, v in m["standing"].items()}, {"NOW": 1, "NEXT": 1, "PARKED": 1, "BURN": 1})
         self.assertEqual(m["decided_week"], [])
-        self.assertEqual([i["id"] for i in m["parked"]], ["adm-20261129-002", "adm-20261129-004"])
+        self.assertEqual({i["id"] for i in m["pool"]}, {"adm-20261129-002", "adm-20261129-004"})
+        self.assertNotIn("parked", m)
         self.assertEqual(ad.queue(w49, self.dir), ["queue (0):", "- empty"])
 
 
@@ -515,7 +519,7 @@ class Block(Base):
         for i in range(10):
             self.decide("admit", aid_of(self.req(f"T-{i}")))
         other = aid_of(self.req("T-X", program="bb"))
-        text = ad.admissions_block("aa", "", NOW, self.dir)
+        text = av.admissions_block("aa", "", NOW, self.dir)
         self.assertIn("Decided this week (11):", text)
         self.assertIn("- +3 more: admit.py mine --program aa", text)
         self.assertEqual(sum(1 for ln in text.splitlines() if re.match(r"^- adm-\S+ spec T-\d ", ln)), 7)
@@ -524,16 +528,20 @@ class Block(Base):
         self.assertIn("This week's NOW: none (no week file", text)
         self.assertIn("request --program aa", text)
         pend = [aid_of(self.req(f"T-Q{i}", program="bb")) for i in range(12)]
-        ov = ad.admissions_block("overseer", OVS, NOW, self.dir)
+        for i in range(12):  # the pool overflows its top 10; the queue never cuts
+            self.decide("park", aid_of(self.req(f"T-P{i}", program="bb")))
+        ov = av.admissions_block("overseer", OVS, NOW, self.dir)
         self.assertIn("Queue (13), decide all in one batched turn:", ov)
         for a in pend + [other]:
             self.assertIn(a, ov)
-        self.assertNotIn("more:", ov)
+        self.assertIn("Pool (12), read before deciding:", ov)
+        self.assertEqual(sum(1 for ln in ov.splitlines() if re.match(r"^- adm-\S+ spec T-P\d+ core \[PARKED\] ", ln)), 10)
+        self.assertEqual(re.findall(r"more: .*", ov), ["more: admit.py pool --all"])
 
     def test_22_block_prints_fixed_lines_and_reports_over_budget_instead_of_cutting(self):
         self.manifest("aa")
         ids = [aid_of(self.req(f"T-{i}", what="x" * 200)) for i in range(60)]
-        text = ad.admissions_block("overseer", OVS, NOW, self.dir)
+        text = av.admissions_block("overseer", OVS, NOW, self.dir)
         lines = text.splitlines()
         rx = re.compile(r"^- (adm-\d{8}-[0-9a-f]{6}) spec T-\d+ core 0m \[pending\] — (x{77}\.\.\.)$")
         hits = [rx.match(ln) for ln in lines if ln.startswith("- adm-")]
@@ -543,7 +551,7 @@ class Block(Base):
         self.assertTrue(lines[-1].startswith("over budget: "))
         self.assertGreater(int(lines[-1].split(": ")[1]), sc.BLOCK_BUDGET)
         self.manifest("bb")
-        self.assertNotIn("over budget", ad.admissions_block("bb", "", NOW, self.dir))
+        self.assertNotIn("over budget", av.admissions_block("bb", "", NOW, self.dir))
 
 
 class Index(Base):
@@ -551,7 +559,7 @@ class Index(Base):
         x = si.build_index(NOW, {}, self.dir)
         self.assertTrue(x["overseer"]["ok"])
         self.assertFalse([p for p in x["problems"] if p["source"] == "Overseer"])
-        with unittest.mock.patch.object(ad, "page_model", side_effect=RuntimeError("boom")):
+        with unittest.mock.patch.object(av, "page_model", side_effect=RuntimeError("boom")):
             x = si.build_index(NOW, {}, self.dir)
         self.assertEqual(x["overseer"], {"ok": False, "why": "RuntimeError: boom"})
         self.assertEqual([p["detail"] for p in x["problems"] if p["source"] == "Overseer"],
@@ -583,7 +591,8 @@ class Index(Base):
         m = re.search(r'<script id="state-payload" type="application/json">(.*?)</script>', html, re.S)
         data = json.loads(m.group(1))
         self.assertEqual(data["overseer"]["ledger_rows"], 2)
-        self.assertEqual([i["id"] for i in data["overseer"]["parked"]], [aid_of(out)])
+        self.assertEqual([i["id"] for i in data["overseer"]["pool"]], [aid_of(out)])
+        self.assertNotIn("parked", data["overseer"])
         self.assertTrue(ad.write_index(NOW, self.dir).startswith("index: not written: programs dir is not the store's"))
 
 

@@ -871,11 +871,23 @@
 
   /* ---------- the Overseer's sections on the index: Plan, Admissions, Needs you (display only; phase 1 gates nothing).
      A pending request whose deadline passes moves to Needs you here, on load and on the tick: no write, no render. ---------- */
-  var ADM_CAP = 30, admMoved = 0;
+  var ADM_CAP = 30, POOL_TOP = 10, admMoved = 0;
   function overdue(it) { var t = ms(it.deadline); return it.state === 'pending' && t !== null && Date.now() > t; }
   function ceilingText(c) { return c && Object.keys(c).length ? Object.keys(c).sort().map(function (k) { return k.replace(/_/g, ' ') + ' ' + c[k]; }).join(', ') : 'no ceiling'; }
   function admMain(it, tail) { return [el('span', { class: 'mono' }, it.id), ' ', it.kind, ' ', ticket(it.ticket), ' ', el('span', { class: 'ids' }, 'track ' + it.track)].concat(tail || []); }
   function admRow(it, tail, under) { return row(admMain(it, tail), [it.what || '', under ? ' · ' + under : '']); }
+  function poolCounts(it) {
+    return plural(it.reasons, 'reason') + ' · ' + plural(it.tracks, 'track') + ' · ' + plural(it.customers, 'customer')
+      + (it.unknown_customers ? ' (+' + it.unknown_customers + ' unknown)' : '') + ' · ' + plural(it.requests, 'request');
+  }
+  function poolRow(it) {
+    var tag = it.verdict === 'kill' ? 'killed' : (it.rank || 'PARKED');
+    return admRow(it, [' ', pill(tag, it.verdict === 'kill' ? 'warn' : ''), ' ', pill(poolCounts(it), '')],
+      it.revisit_when ? 'revisit when: ' + it.revisit_when : null);
+  }
+  function decidedMarks(it) {
+    return (it.into ? ' · joined → ' + it.into : '') + (it.fused ? ' · fused ' + it.fused : '') + (it.skip_pool ? ' · skip: ' + it.skip_pool : '');
+  }
   function entries(list) { return (list || []).map(function (e) { return e.ticket || e.program; }).join(', ') || 'none'; }
   function overseerSections(panel) {
     var o = data.overseer;
@@ -893,14 +905,19 @@
     var pending = (o.pending || []).filter(function (it) { return !overdue(it); });
     var moved = (o.pending || []).filter(overdue);
     admMoved = moved.length;
-    var decided = o.decided_week || [], parked = o.parked || [], standing = o.standing || {};
+    var decided = o.decided_week || [], pool = o.pool || [], standing = o.standing || {};
     var adm = [el('h3', null, 'Pending'), pending.length ? rows(pending.map(function (it) { return admRow(it, [' ', pill(ago(it.ts), '')], it.program ? 'from ' + it.program : null); })) : empty('No pending requests.')];
     adm.push(el('h3', null, 'Decided this week'));
     adm.push(decided.length ? rows(decided.slice(0, ADM_CAP).map(function (it) {
-      return admRow(it, [' ', pill(it.verdict, it.verdict === 'admit' ? 'good' : 'warn'), ' by ' + it.decided_by], ceilingText(it.ceiling) + (it.rank ? ' · ' + it.rank : ''));
+      return admRow(it, [' ', pill(it.verdict, it.verdict === 'admit' ? 'good' : 'warn'), ' by ' + it.decided_by], ceilingText(it.ceiling) + (it.rank ? ' · ' + it.rank : '') + decidedMarks(it));
     }).concat(decided.length > ADM_CAP ? [row('+' + (decided.length - ADM_CAP) + ' more', 'admit.py rulings, or admit.py mine --all per program')] : [])) : empty('No decisions this week.'));
-    if (parked.length) adm.push(el('details', null, el('summary', null, plural(parked.length, 'parked id') + ', NEXT first'),
-      rows(parked.map(function (it) { return admRow(it, [' ', pill(it.rank || 'PARKED', '')], 'revisit when: ' + (it.revisit_when || '?')); }))));
+    /* The Pool (pool spec §11): parked and killed work in evidence order, read from the payload's `pool` key on every render. */
+    var poolTotal = pool.length + (o.pool_hidden || 0);
+    adm.push(el('h3', null, 'Pool' + (poolTotal ? ' (' + poolTotal + ')' : '')));
+    adm.push(pool.length ? rows(pool.slice(0, POOL_TOP).map(poolRow)) : empty('Nothing parked or killed.'));
+    if (pool.length > POOL_TOP) adm.push(el('details', null, el('summary', null, plural(pool.length - POOL_TOP, 'more pool item')),
+      rows(pool.slice(POOL_TOP).map(poolRow))));
+    if (o.pool_hidden) adm.push(row('+' + o.pool_hidden + ' more', 'admit.py pool --all'));
     var counts = Object.keys(standing).map(function (k) { return k + ' ' + (standing[k] || []).length; }).join(' · ');
     adm.push(row(el('b', null, 'Standing founder rulings'), counts || 'none'));
     add(panel, section('Admissions', 'ledger @ row ' + o.ledger_rows + (o.bad_rows ? ', ' + plural(o.bad_rows, 'unreadable row') + ' skipped' : ''), adm));
