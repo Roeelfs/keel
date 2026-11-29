@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for stage.admission_gate: the spec-review admission check, end to end through the real admit.py.
-Rules: ../../sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md (Tests 1-21).
+Rules: ../../sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md (Tests 1-21) and
+../../sessions-to-chips/specs/2026-12-01-parked-work-pool.md (Tests 22-25).
 
 Isolation: every test runs on its own temp programs dir (WORK_STATE_PROGRAMS), temp run dirs, and the worktree's
 admit.py through SPEC_REVIEW_ADMIT_PY. The store paths admit.py reads are pointed at a temp root before import."""
@@ -468,7 +469,7 @@ class Gate(unittest.TestCase):
             self.assertEqual((r["id"], r["run_dir"], r["decision"]), (aid, str(run), "proceed"))
         self.assertEqual(len(self.rows("request")), 1)
 
-    # --- the pool (ship 1: no join writer exists, so join rows are written directly) ----------------------------
+    # --- the pool, ship 1: join rows written directly, as a ship 1 reader meets them ---------------------------
     def put(self, **r):
         r = dict({"ts": ad.st.now_iso(self.now.timestamp()), "session": ""}, **r)
         sc.validate_row(r)
@@ -534,6 +535,56 @@ class Gate(unittest.TestCase):
         self.assertNotIn("waits with", text)
         self.assertEqual(self.ledger_bytes(), before)
 
+
+    # --- the pool, ship 2: the writes ---------------------------------------------------------------------------
+    def test_24_override_carries_skip_pool_into_ruling_and_receipt(self):
+        self.ready()
+        run, _ = self.run_dir()
+        rc, out = self.why(run, "--ticket", "T-24", "--skip-pool", "money")
+        self.assertEqual((rc, out["errors"]), (1, ["--skip-pool goes with --admission-override (pool spec §9)"]))
+        aid = self.pending(run, "T-24")
+        rc, out = self.why(run, "--ticket", "T-24", "--admission-override", "Prod is down", "--skip-pool", "money")
+        self.assertEqual((rc, out["admission"]), (0, "override"), out)
+        self.assertIn(f"admission: founder override recorded as {aid} (ruling: admit, skip: money)", self.text(out))
+        ruled = self.rows("ruling")
+        self.assertEqual([(r["id"], r["skip_pool"], r["quote"]) for r in ruled], [(aid, "money", "Prod is down")])
+        r = self.receipts(run)[-1]
+        self.assertEqual((r["decision"], r["id"], r["skip_pool"]), ("override", aid, "money"))
+        pid = self.pool_item("T-24p")
+        run2, _ = self.run_dir("run2")
+        rc, out = self.why(run2, "--ticket", "T-24p")
+        self.assertEqual(self.receipts(run2)[-1]["id"], pid)
+        before = self.ledger_bytes()
+        rc, out = self.why(run2, "--ticket", "T-24p", "--admission-override", "Now", "--skip-pool", "customer-broken")
+        self.assertEqual((rc, out["admission"]), (1, "refused"), out)
+        self.assertIn(f"skip_pool: {pid} was a pool item; starting it is a fused start", self.text(out))
+        self.assertEqual(self.ledger_bytes(), before)
+
+    def test_25_fused_start_review_is_filed_on_the_cut_ticket_and_admitted_through_the_gate(self):
+        self.ready()
+        (self.programs / "core-manager.json").write_text(json.dumps({
+            "program": "core-manager", "goal": "g", "manager_session": "local_c0e00000",
+            "updated_at": ad.st.now_iso(self.now.timestamp())}))
+        pid = self.pool_item("T-25p")
+        run, _ = self.run_dir()
+        member = self.pending(run, "T-25")
+        self.decide("join", member, reason="same work", into=pid)
+        out = self.decide("admit", pid, reason="enough reasons", supersede="start", owner="core-manager",
+                          cut_ticket="T-25-cut", ceiling={"cut": "one cut"})
+        self.assertEqual(out[0], f"{pid} admitted; fused {member}; owner core-manager; cut ticket T-25-cut")
+        rc, out = self.why(run, "--ticket", "T-25")
+        self.assertIn(f"admission: {member} joined into {pid}, started by overseer; owner core-manager, cut ticket "
+                      "T-25-cut", self.text(out))
+        owner_run, _ = self.run_dir("owner")
+        cut = self.pending(owner_run, "T-25-cut")
+        self.assertNotIn(cut, (pid, member))
+        self.assertEqual(sc.subject(self.led().ids[cut])["ticket"], "T-25-cut")
+        self.assertEqual(self.receipts(owner_run)[-1]["filed"], "new")
+        self.decide("admit", cut, reason="the fused cut")
+        rc, out = self.why(owner_run, "--ticket", "T-25-cut")
+        self.assertEqual((rc, out["admission"]), (0, "proceed"), out)
+        r = self.receipts(owner_run)[-1]
+        self.assertEqual((r["id"], r["key"]["ticket"], r["decision"]), (cut, "T-25-cut", "proceed"))
 
 if __name__ == "__main__":
     unittest.main()

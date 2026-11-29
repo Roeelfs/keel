@@ -385,6 +385,8 @@ def cmd_why_gate(a):
         return rd.emit({"ok": True, "whyGate": "pass", "verdict": "PROCEED", "answers": lines, "next": "prepare"})
     if a.admission_override is not None and not a.admission_override.strip():
         return rd.emit({"ok": False, "errors": ["--admission-override needs the founder's words"]}, False)
+    if a.skip_pool and a.admission_override is None:
+        return rd.emit({"ok": False, "errors": ["--skip-pool goes with --admission-override (pool spec §9)"]}, False)
     decision, lines, _ = admission_gate(run, a, "why-gate", a.admission_override)
     if decision == "refused" and receipts(run)[-1]["why"] == "override not needed":
         return rd.emit({"ok": False, "admission": decision, "output": lines}, False)
@@ -585,13 +587,16 @@ def admission_gate(run, a, checkpoint, override=None):
             return done("refused", "override not needed", [f"refused: override not needed ({v['id']} {v['state']}: the review proceeds)"])
         reason = "spec-review override" + (f"; census id {v['id']} keeps its own verdict" if v["rule"] == "standing" else "")
         target = ["--id", v["id"]] if v["rule"] == "id" else ["--new", "--ticket", key["ticket"], "--track", key["track"], "--kind", "review"]
-        rc, out, err = admit_call(path, "ruling", ["--session", requester, "--verdict", "admit", "--quote", override, "--reason", reason, *target])
+        skip = getattr(a, "skip_pool", "") or None
+        rc, out, err = admit_call(path, "ruling", ["--session", requester, "--verdict", "admit", "--quote", override, "--reason", reason,
+                                                   *target, *(["--skip-pool", skip] if skip else [])])
         lines = (out or {}).get("output") or [f"refused: admit.py ruling failed: {rc} {err}"]
         if not (out or {}).get("ok"):
             return done("refused", lines[0], lines)
         row.update(id=lines[0].split()[0], state="ruled", verdict="admit", decided_by="founder", ceiling=None, changes=None,
-                   decision_ts=row["checked_at"], override_of=v["id"])
-        return done("override", reason, [f"admission: founder override recorded as {row['id']} (ruling: admit)"], None, True)
+                   decision_ts=row["checked_at"], override_of=v["id"], skip_pool=skip)
+        return done("override", reason, [f"admission: founder override recorded as {row['id']} (ruling: admit"
+                                         + (f", skip: {skip})" if skip else ")")], None, True)
     if admits(v):
         lines = ([f"admission: {v['id']} standing ruling ({v.get('rank')})", f"founder: \"{v.get('quote')}\""] if v["rule"] == "standing"
                  else [f"admission: {v['id']} {v['state']} by {v.get('decided_by')}"])
@@ -1096,8 +1101,9 @@ def main(argv=None):
         p.set_defaults(fn=fn)
         return p
 
-    add("why-gate", cmd_why_gate, "spec", "root", "ticket", "track", "sid", "docs-only", check=True).add_argument(
-        "--admission-override", default=None)
+    why = add("why-gate", cmd_why_gate, "spec", "root", "ticket", "track", "sid", "docs-only", check=True)
+    why.add_argument("--admission-override", default=None)
+    why.add_argument("--skip-pool", default="", choices=("customer-broken", "money"))
     add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior")
     add("finish-prepare", cmd_finish_prepare, "spec", "wiring-type")
     add("post-review", cmd_post_review, "spec", final=True)
