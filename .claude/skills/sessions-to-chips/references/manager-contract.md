@@ -586,6 +586,35 @@ what its Problems panel reports. Schema and owners: `specs/2026-11-03-manager-st
 - **Scale reality:** the manifest governs *declared* lanes only. A machine can carry 100+
   worktrees across programs; isolation at that scale comes from branch-per-worktree plus CI.
 
+## Admissions (advisory)
+
+Phase 1 of the Overseer (`specs/2026-11-29-overseer-admission.md`). The Overseer is the manager of the program
+`overseer`; its duties are `overseer.md`. Nothing here gates anything: the only refusals are `admit.py`'s own
+writer rules.
+
+- **One ledger, one writer.** `<programs>/admissions.jsonl` is append-only and written only by `scripts/admit.py`,
+  under `admissions.jsonl.lock`. Rows are strict (an unknown, missing or mistyped key refuses the write) and carry
+  a `verb`. The week plan is `<programs>/overseer.week.json` (`admit.py week --set|--show`).
+- **Verbs.** A manager runs `request` before a new spec, spec review or build (ticket, track, kind, what, why now,
+  smallest cut, estimated lanes). It prints every earlier verdict on the ticket and never applies one. A request
+  for a ticket and kind that is already open joins that id; the same requester gets "already open; no new row".
+  The Overseer answers with `admit`, `amend`, `park` or `kill` (`--program overseer` only). A requester may
+  `appeal` an amend, park or kill, and may `withdraw` a pending, timed-out or parked id. `ruling` relays a
+  founder decision, with the founder's words in `--quote`. Readers: `mine`, `show`, `queue`, `rulings`.
+- **Transport: the row is the message.** Each writer prints a `SendMessage` payload (`to`, `message`,
+  `notify_when_idle: true`) only when the recipient resolves to one present session; send it from a non-final
+  message of the same turn. Otherwise it prints `ledger-only: <why>`, and the row reaches the recipient at its
+  next role load. A verdict goes to every requester; a folded requester's goes to its terminal owner.
+- **Derived state, never stored** (first match wins): withdrawn, appealed (an appeal with no ruling after it),
+  ruled, admitted / amended / parked / killed, timed-out (past the first request's deadline, from the week file's
+  `answer_window_h`, default 24 h), pending.
+- **Appeals and timeouts go to the founder.** The Overseer's verdict on a timed-out, appealed or ruled id is
+  refused; those ids show under Needs you on the index with the exact `admit.py ruling` command. Re-deciding an
+  id the Overseer already answered needs `--supersede "<why>"`.
+- **Where it shows.** Every role load prints the program's admissions block after the peer view (the Overseer's
+  shows the whole queue); a broken ledger degrades the load and never blocks it. The index page shows Plan,
+  Admissions and Needs you above Live programs.
+
 ## Per-turn state survey
 
 **One batched turn per wake (founder, 2026-11-13).** Cost is turns × context size, so a wake reads
