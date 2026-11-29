@@ -492,10 +492,32 @@ def rerun_cmd(run, a, checkpoint):
     return " ".join(parts)
 
 
+def _n(k, word):
+    return f"{k} {word}{'' if k == 1 else 's'}"
+
+
+def joined_lines(v, override):
+    """Pool spec 2026-12-01 §6: a joined review waits with its pool item, or names the start that covers it."""
+    j = v.get("joined") or {}
+    if j.get("started"):
+        return [f"admission: {v['id']} joined into {j.get('into')}, started by {j.get('decided_by')}; "
+                f"owner {j.get('owner') or 'not named'}, cut ticket {j.get('cut_ticket') or 'not named'}",
+                f"founder override: {override}"]
+    counts = (f"; {_n(j['reasons'], 'reason')}, {_n(j['tracks'], 'track')}, {_n(j['customers'], 'customer')}"
+              if j.get("reasons") is not None else "")
+    lines = [f"admission: {v['id']} joined into {j.get('into')} ({j.get('label')}{counts}): {v.get('reason')}",
+             f"this review waits with {j.get('into')}"]
+    if v.get("requester"):
+        lines.append(f"appeal: python3 {admit_py()} appeal --id {v['id']} --text \"…\"")
+    return lines + [f"founder override: {override}"]
+
+
 def stop_lines(v, run, a):
     """§4: what a stopped review prints, and who acts next."""
     override = f"{rerun_cmd(run, a, 'why-gate')} --admission-override {OVERRIDE_HINT}"
     s, verdict = v["state"], v.get("verdict")
+    if s == "joined":
+        return joined_lines(v, override)
     if s in ("parked", "killed") or (s == "ruled" and verdict in ("park", "kill")):
         lines = [f"admission: {v['id']} {s if s != 'ruled' else 'ruled: ' + verdict} by {v.get('decided_by')}: {v.get('reason')}"]
         lines += [f"revisit when: {v['revisit_when']}"] if v.get("revisit_when") else []

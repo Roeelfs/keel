@@ -468,6 +468,72 @@ class Gate(unittest.TestCase):
             self.assertEqual((r["id"], r["run_dir"], r["decision"]), (aid, str(run), "proceed"))
         self.assertEqual(len(self.rows("request")), 1)
 
+    # --- the pool (ship 1: no join writer exists, so join rows are written directly) ----------------------------
+    def put(self, **r):
+        r = dict({"ts": ad.st.now_iso(self.now.timestamp()), "session": ""}, **r)
+        sc.validate_row(r)
+        with open(self.programs / "admissions.jsonl", "a") as fh:
+            fh.write(json.dumps(r, sort_keys=True) + "\n")
+
+    def pool_item(self, ticket):
+        aid = self.review_req(ticket, session=S2)
+        self.decide("park", aid, reason="later", revisit_when="after launch")
+        return aid
+
+    def prior(self):
+        self.census("T-prior", "admit")
+        prior, _ = self.run_dir("prior", why_done=True)
+        (prior / "inputs" / "admission.jsonl").write_text("")
+        self.assertEqual(self.prepare(prior, "--ticket", "T-prior")[0], 0)
+        ts.write_codex_miner(prior)
+        ts.rcall("extract-finish", "--run", str(prior))
+        self.assertEqual(self.finish(prior)[0], 0)
+        return prior
+
+    def test_22_joined_review_stops_at_why_gate_and_prepare_and_files_nothing(self):
+        self.ready()
+        prior = self.prior()
+        pid = self.pool_item("T-22p")
+        run, _ = self.run_dir()
+        aid = self.pending(run, "T-22")
+        self.put(id=aid, verb="join", decided_by="overseer", reason="same work as the parked review", into=pid)
+        before = self.ledger_bytes()
+        rc, out = self.why(run, "--ticket", "T-22")
+        text = self.text(out)
+        self.assertEqual((rc, out["hardStopReasons"], self.receipts(run)[-1]["state"]), (1, ["admission"], "joined"))
+        self.assertIn(f"admission: {aid} joined into {pid} (parked (by overseer); 2 reasons, 1 track, 0 customers): "
+                      "same work as the parked review", text)
+        self.assertIn(f"this review waits with {pid}", text)
+        self.assertIn(f"appeal --id {aid} --text", text)
+        self.assertIn(OVERRIDE_LINE, text)
+        self.assertFalse((run / "prompts" / "why-gate.md").exists())
+        run2, _ = self.run_dir("run2")
+        rc, out = self.prepare(run2, "--prior", str(prior), "--ticket", "T-22", "--track", "core")
+        self.assertEqual((rc, out["hardStopReasons"]), (1, ["admission"]), out)
+        r = self.receipts(run2)[-1]
+        self.assertEqual((r["checkpoint"], r["id"], r["state"], r["filed"]), ("prepare", aid, "joined", None))
+        self.assertIn(f"this review waits with {pid}", self.text(out))
+        self.assertEqual(self.ledger_bytes(), before, "a joined review files nothing")
+        self.assertEqual(len(self.rows("request")), 2, "the pool item and the review: the census is a ruling")
+
+    def test_23_joined_to_a_started_item_names_owner_and_cut_ticket(self):
+        self.ready()
+        pid = self.pool_item("T-23p")
+        run, _ = self.run_dir()
+        aid = self.pending(run, "T-23")
+        self.put(id=aid, verb="join", decided_by="overseer", reason="same work", into=pid)
+        self.put(id=pid, verb="admit", decided_by="overseer", reason="enough reasons", supersede="start", fused=[aid],
+                 owner="core-manager", cut_ticket="T-23-cut", ceiling={"cut": "one cut"})
+        before = self.ledger_bytes()
+        rc, out = self.why(run, "--ticket", "T-23")
+        text = self.text(out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"admission: {aid} joined into {pid}, started by overseer; owner core-manager, "
+                      "cut ticket T-23-cut", text)
+        self.assertIn(OVERRIDE_LINE, text)
+        self.assertNotIn("waits with", text)
+        self.assertEqual(self.ledger_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

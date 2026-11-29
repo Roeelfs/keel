@@ -368,6 +368,7 @@ Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
 | no answer | `gate` files the review's request under the ledger lock and the review stops as pending: send the printed payload (or note `ledger-only`), rerun when the verdict lands |
 | pending, timed-out | Stops; a caller not yet on the id is joined to it. A timed-out id is the founder's |
 | parked, killed (an Overseer verdict) | Stops with the reason and `revisit_when`, plus the appeal command for a requester |
+| joined (the request was joined into a pool item; pool spec `2026-12-01-parked-work-pool.md` §6) | Stops at `why-gate` and at `prepare` alike, files nothing. Target still in the pool: the target's label and counts, the join's reason, `this review waits with <target>`, the appeal command for a requester, and the override line. Target started: who started it, its owner and cut ticket; the review belongs on the cut ticket |
 | appealed, or a standing park/kill ruling | Stops with the override line; never `appeal` |
 
 **Override.** `why-gate … --admission-override "<the founder's words>"`, only in the session the founder typed
