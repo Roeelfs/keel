@@ -704,5 +704,106 @@ class DriftBriefTests(unittest.TestCase):
             self.assertIn("DI-1", text)
 
 
+def ceiling_run(tmp, tier, spec_text="# S\nTouches lib/util.ts only.\n", g=None, add=(), drop=(), reasons=None, override=None, **scope):
+    run, root = Path(tmp) / "run", Path(tmp) / "root"
+    (root / ".claude").mkdir(parents=True, exist_ok=True)
+    if override:
+        (root / ".claude" / "spec-review.lanes.json").write_text(json.dumps(override))
+    spec = Path(tmp) / "spec.md"
+    spec.write_text(spec_text)
+    frame = Path(tmp) / "frame.json"
+    frame.write_text(json.dumps({"repo": "cynap-monorepo-next", **scope, "gates": g or GATES_OFF,
+                                 "lanePlan": {"tier": tier, "add": list(add), "drop": list(drop), "reasons": reasons or {}}}))
+    rc, out = call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))
+    assert rc == 0, out
+    return run, spec
+
+
+def labels(plan):
+    return [e["label"] for e in plan["run"]]
+
+
+class ApplyCeilingTests(unittest.TestCase):
+    """spec sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md §5."""
+
+    def test_apply_ceiling_never_lowers_below_a_fired_gate_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "standard", g=gates(cutover="backfills `orders.total` and flips a flag"))
+            p = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec, "adm-20261129-aaaaaa")
+            c = p["ceiling"]
+            self.assertEqual((p["tier"], c["tier_before"], c["tier_after"], c["from_id"]), ("standard", "standard", "standard", "adm-20261129-aaaaaa"))
+            self.assertEqual(c["floor_reason"], "floor standard: gate cutover fired")
+            self.assertIn("cutover-architect", labels(p))
+            self.assertEqual(run_dir.read_json(run / "plan.json")["ceiling"], c)
+
+    def test_apply_ceiling_never_lowers_below_an_unwaived_path_floor(self):
+        text = "# S\nEdits services/billing/ledger.ts.\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", text, floorDomain="money")
+            p = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec)
+            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"]), ("critical", "floor critical: path class billing-ledger"))
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", text, floorDomain="money",
+                                    pathFloorReasons={"billing-ledger": "reads services/billing/ledger.ts for a label only"})
+            p = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec)
+            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"], p["budget"]["maxLanes"]), ("light", None, 4))
+            self.assertEqual(labels(p), ["codebase-verifier", "edge-case-miner", "codex-frontier"])
+            self.assertTrue(all(d["reason"] == "tier critical -> light" for d in p["ceiling"]["dropped"]))
+
+    def test_apply_ceiling_lanes_max_keeps_floor_gate_keepfrom_and_frontier_lanes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "standard", g=gates(cutover="backfills `orders.total`"), add=["codex-research"],
+                                    reasons={"codex-research": "vendor docs needed"})
+            before = labels(run_dir.read_json(run / "plan.json"))
+            self.assertEqual(len(before), 6)
+            p = run_dir.apply_ceiling(run, {"lanes_max": 5}, spec)
+            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research"])
+            p = run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)
+            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research", "edge-case-miner"])
+            self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer", "cutover-architect"])
+            self.assertEqual((p["planned"], p["ceiling"]["lanes_before"], p["ceiling"]["lanes_after"]), (4, 6, 4))
+            self.assertIn("protected lanes alone exceed lanes_max 2", p["ceiling"]["lanes_note"])
+            self.assertIn({"label": "edge-case-miner", "reason": "gate: admission ceiling lanes_max 2"}, p["skipped"])
+            self.assertEqual(sorted(labels(run_dir.apply_ceiling(run, {"lanes_max": 0}, spec))), sorted(labels(p)))
+
+    def test_apply_ceiling_never_raises_and_keeps_plan_pre_ceiling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "light")
+            original = (run / "plan.json").read_text()
+            self.assertEqual(run_dir.apply_ceiling(run, None, spec)["planned"], 3)
+            self.assertFalse((run / "plan.pre-ceiling.json").exists(), "no ceiling and no clamp: nothing saved")
+            p = run_dir.apply_ceiling(run, {"review_tier": "critical", "lanes_max": 10, "cut": "c"}, spec)
+            self.assertEqual((p["tier"], p["planned"], p["ceiling"]["dropped"]), ("light", 3, []))
+            self.assertEqual((run / "plan.pre-ceiling.json").read_text(), original)
+            self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)["planned"], 2)
+            self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 3}, spec)["planned"], 3, "clamps never compound")
+            self.assertEqual((run / "plan.pre-ceiling.json").read_text(), original)
+            run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)
+            restored = run_dir.apply_ceiling(run, None, spec)
+            self.assertNotIn("ceiling", restored)
+            self.assertEqual(json.loads((run / "plan.json").read_text()), json.loads(original))
+
+    def test_apply_ceiling_keeps_the_light_runtime_floor_and_ignores_a_drop_the_lower_tier_refuses(self):
+        ov = {"lanes": {"retune": {"observability-auditor": {"profiles": ["full", "standard"]}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "standard", drop=["observability-auditor"], reasons={"observability-auditor": "no telemetry here"},
+                                    override=ov, runtimePath="services/api/handler.ts")
+            for cap in (3, 2):
+                p = run_dir.apply_ceiling(run, {"review_tier": "light", "lanes_max": cap}, spec)
+                self.assertEqual(p["tier"], "light")
+                self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer"], cap)
+                ignored = [d for d in p["ceiling"]["dropped"] if d["label"] == "observability-auditor"]
+                self.assertEqual(len(ignored), 1)
+                self.assertTrue(ignored[0]["reason"].startswith("lanePlan drop ignored at tier light: "), ignored)
+        fable = "Opus 5.5 beside the Astra judge cannot settle the ledger replay ordering this spec depends on; it needs a third view."
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", add=["fable-frontier-judge"], reasons={"fable-frontier-judge": fable}, floorDomain="money")
+            p = run_dir.apply_ceiling(run, {"review_tier": "standard"}, spec)
+            self.assertEqual(p["tier"], "standard")
+            self.assertNotIn("fable-frontier-judge", labels(p))
+            refused = [d for d in p["ceiling"]["dropped"] if d["label"] == "fable-frontier-judge"]
+            self.assertTrue(refused[0]["reason"].startswith("lanePlan add refused at tier standard: "), refused)
+
+
 if __name__ == "__main__":
     unittest.main()

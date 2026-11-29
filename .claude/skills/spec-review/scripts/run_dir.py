@@ -1288,6 +1288,118 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
             "substitutes": [slim(e) for e in m["lanes"] if e.get("substituteFor")]}, []
 
 
+# ---------------------------------------------------------------------------
+# admission ceiling (spec sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md §5): only lowers,
+# never below the floor, and always from the saved original plan, so clamps never compound
+# ---------------------------------------------------------------------------
+PRE_CEILING = "plan.pre-ceiling.json"
+
+
+def _recount(plan):
+    run, budget = plan["run"], plan["budget"]
+    codex = [e for e in run if e["kind"] == "codex"]
+    over = [f"{len(run)} lanes planned over maxLanes {budget['maxLanes']}"] if len(run) > budget["maxLanes"] else []
+    over += [f"{len(codex)} Codex lanes planned over maxCodexLanes {budget['maxCodexLanes']}"] if len(codex) > budget["maxCodexLanes"] else []
+    return {**plan, "planned": len(run), "plannedCodex": len(codex), "overBudget": over,
+            "laneReasons": {l: r for l, r in plan["laneReasons"].items() if l in {e["label"] for e in run}}}
+
+
+def _floor(m, gates, scope):
+    """-> (floor tier, the gate or path class that set it)."""
+    hits = re.findall(r"the spec names ([\w-]+) path", " ".join(path_floor_errors(m, "standard", scope.get("specPaths") or [], scope)))
+    if hits:
+        return "critical", f"path class {', '.join(hits)}"
+    fired = [g for g in m["gates"] if (gates.get(g) or {}).get("run")]
+    return ("standard", f"gate {', '.join(fired)} fired") if fired else ("light", None)
+
+
+def _replan(m, tier, gates, lane_plan, scope, dropped):
+    """plan_lanes at the lower tier; an add or drop that tier refuses is removed, its reason recorded."""
+    add, drop = list(lane_plan.get("add", [])), list(lane_plan.get("drop", []))
+    while True:
+        plan, errors = plan_lanes(m, tier, gates, {**lane_plan, "tier": tier, "add": add, "drop": drop}, scope)
+        if not errors:
+            return plan, add
+        hit = False
+        for err in errors:
+            mm = re.match(r"lanePlan: (?:drop )?([\w-]+)", err)
+            label = mm.group(1) if mm else None
+            for kind, labels in (("add", add), ("drop", drop)):
+                if label in labels:
+                    labels.remove(label)
+                    dropped.append({"label": label, "reason": f"lanePlan {kind} {'refused' if kind == 'add' else 'ignored'} at tier {tier}: {err}"})
+                    hit = True
+        if not hit:
+            raise StageError(f"admission ceiling: re-plan at tier {tier} failed: {'; '.join(errors)}")
+
+
+def apply_ceiling(run, ceiling, spec=None, from_id=None):
+    """Clamp the run's plan to an admission ceiling (`review_tier`, `lanes_max`; nothing else is applied) and
+    write plan.json. No ceiling restores the original. -> the plan prepare must use."""
+    run = Path(run)
+    pre = read_json(run / PRE_CEILING)
+    if not isinstance(pre, dict):
+        pre = read_json(run / "plan.json")
+        if not isinstance(pre, dict):
+            raise StageError("plan.json missing: run `run_dir.py plan` first")
+        if not ceiling:
+            return pre
+        write(run / PRE_CEILING, json.dumps(pre, indent=1))
+    if not ceiling:
+        write(run / "plan.json", json.dumps(pre, indent=1))
+        return pre
+    tier, gates = pre["tier"], pre["gates"]
+    rec = {"from_id": from_id, "tier_before": tier, "tier_after": tier, "lanes_before": pre["planned"],
+           "lanes_after": pre["planned"], "floor_reason": None, "dropped": []}
+    plan = pre
+    if tier in TIER_ORDER:
+        m = read_json(run / "manifest.json") or load_manifest()
+        spec = Path(spec or pre.get("spec") or "")
+        scope = {**(pre.get("scope") or {}), "specPaths": spec_paths(spec.read_text(encoding="utf-8", errors="replace")) if spec.is_file() else []}
+        floor, why = _floor(m, gates, scope)
+        idx = TIER_ORDER.index
+        want = ceiling.get("review_tier", tier)
+        new = TIER_ORDER[max(idx(floor), min(idx(tier), idx(want)))]
+        if idx(want) < idx(floor) and idx(want) < idx(tier):
+            rec["floor_reason"] = f"floor {floor}: {why}"
+        add = list((pre.get("lanePlan") or {}).get("add", []))
+        if new != tier:
+            plan, add = _replan(m, new, gates, pre.get("lanePlan") or {}, scope, rec["dropped"])
+            plan = {**plan, **{k: pre[k] for k in ("files", "scope", "lanePlan", "spec") if k in pre}}
+            kept = {e["label"] for e in plan["run"]}
+            rec["dropped"] += [{"label": e["label"], "reason": f"tier {tier} -> {new}"} for e in pre["run"] if e["label"] not in kept]
+        cap = ceiling.get("lanes_max")
+        if cap is not None and plan["planned"] > cap:
+            by = {e["label"]: e for e in m["lanes"]}
+            runtime = str(scope.get("runtimePath") or "").strip()
+
+            def held(label):
+                e = by.get(label, {})
+                return bool(label == "codex-frontier" or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
+                            or (new == "light" and runtime and e.get("keepFrom")))
+            labels = [e["label"] for e in plan["run"]]
+            order = [l for l in reversed(add) if l in labels] + [e["label"] for e in reversed(m["lanes"]) if e["label"] in labels and e["label"] not in add]
+            cut = []
+            for label in order:
+                if len(labels) - len(cut) <= cap:
+                    break
+                if not held(label):
+                    cut.append(label)
+            if len(labels) - len(cut) > cap:
+                rec["lanes_note"] = f"the protected lanes alone exceed lanes_max {cap}: they all run"
+            reason = f"gate: admission ceiling lanes_max {cap}" + (f" ({from_id})" if from_id else "")
+            plan = {**plan, "run": [e for e in plan["run"] if e["label"] not in cut],
+                    "skipped": plan["skipped"] + [{"label": l, "reason": reason} for l in cut]}
+            rec["dropped"] += [{"label": l, "reason": reason} for l in cut]
+        plan = _recount(plan)
+        rec.update(tier_after=plan["tier"], lanes_after=plan["planned"])
+    else:
+        rec["note"] = f"tier {tier} is outside the ladder: never clamped"
+    plan = {**plan, "ceiling": rec}
+    write(run / "plan.json", json.dumps(plan, indent=1))
+    return plan
+
+
 def cmd_plan(a):
     run, root = Path(a.run), Path(a.root)
     frame = read_json(Path(a.input))
@@ -1314,8 +1426,10 @@ def cmd_plan(a):
     if errors:
         return emit({"ok": False, "errors": errors, "files": files}, False)
     plan["files"], plan["scope"] = files, {k: v for k, v in scope.items() if k != "specPaths"}
+    plan["lanePlan"], plan["spec"] = frame["lanePlan"], str(spec)
     write(run / "manifest.json", json.dumps(manifest, indent=1))
     write(run / "plan.json", json.dumps(plan, indent=1))
+    (run / PRE_CEILING).unlink(missing_ok=True)  # a fresh plan is the new original; a ceiling re-applies to it
     return emit({"ok": True, "tier": plan["tier"], "profile": plan["profile"], "files": files, "planned": plan["planned"],
                  "plannedCodex": plan["plannedCodex"], "budget": plan["budget"], "overBudget": plan["overBudget"],
                  "lanes": plan["laneReasons"], "skipped": plan["skipped"]})
