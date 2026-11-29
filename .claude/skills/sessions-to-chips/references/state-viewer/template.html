@@ -885,7 +885,7 @@
     (o.goal || []).forEach(function (g) { plan.push(el('p', null, g)); });
     if (!week.id) plan.push(empty('No week plan: ' + (week.problem || 'unknown')));
     (o.lines || []).forEach(function (ln) {
-      plan.push(row([el('b', null, ln.line), ' — ', ln.finish_line], 'Now: ' + ln.current_step + ' · ' + plural(ln.budget_lanes, 'lane') + ' budget · NOW: ' + entries(ln.now)));
+      plan.push(row([el('b', null, ln.line), ': ', ln.finish_line], 'Now: ' + ln.current_step + ' · ' + plural(ln.budget_lanes, 'lane') + ' budget · NOW: ' + entries(ln.now)));
     });
     if ((o.burn || []).length) plan.push(row(el('b', null, 'Burn'), entries(o.burn)));
     add(panel, section('Plan', week.id ? week.id + (week.current ? '' : ' (stale: not this week)') : null, rows(plan)));

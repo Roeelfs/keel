@@ -13,8 +13,15 @@ import unittest.mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-# Before any store import: work_state_store reads WORK_STATE_PROGRAMS once, at import. Never the real dir.
-os.environ.setdefault("WORK_STATE_PROGRAMS", tempfile.mkdtemp(prefix="admit-test-"))
+# Before any store import: the store reads its paths once, at import. Never the real dir. The same temp layout as
+# test_render_state and test_build_overview, so whichever module discovery imports first, every one sees one root.
+TMP = os.environ.setdefault("STATE_PAGE_TEST_TMP", tempfile.mkdtemp(prefix="state-page-test-"))
+for key, value in {"S2C_CLAUDE_HOME": TMP, "S2C_STORE": os.path.join(TMP, "store"),
+                   "S2C_SESSION_INDEX": os.path.join(TMP, "index.json"),
+                   "WORK_STATE_PROGRAMS": os.path.join(TMP, "orchestrator", "programs"),
+                   "WORK_STATE_DIR": os.path.join(TMP, "ws"), "WORK_STATE_LANE_ROWS": os.path.join(TMP, "lanes.jsonl"),
+                   "WORK_STATE_ANALYTICS": os.path.join(TMP, "analytics.jsonl"), "RENDER_STATE_NO_OPEN": "1"}.items():
+    os.environ.setdefault(key, value)
 import admit as ad  # noqa: E402
 import admit_schema as sc  # noqa: E402
 import jsonl_ledger as jl  # noqa: E402
