@@ -390,11 +390,11 @@ Light: internal tooling over local files, no gate fired; customer names stay off
 ## Founder decisions owed
 
 1. **Customer keys.** Recommended: opt-in opaque keys on the goal page; names never leave it; outputs other than
-   the ledger and `show` print counts. *Assumed in this text.*
+   the ledger and `show` print counts. *Decided by the founder on 2026-11-29: yes.*
 2. **Who starts a founder-ruled pool item.** Recommended: you, by ruling, on the Overseer's counts; the Overseer
-   may join to it but not start it. *Assumed in this text.*
+   may join to it but not start it. *Decided by the founder on 2026-11-29: yes.*
 3. **The build go-ahead.** Recommended: a quoted `ruling` on a build admission with your dated words and scope,
-   linked from the pool ticket, before any build lane. *Assumed in this text.*
+   linked from the pool ticket, before any build lane. *Decided by the founder on 2026-11-29: yes.*
 4. **The rollout.** Recommended: compatible readers first with no pool writes; writes after the rehearsal and the
-   reader inventory; writes stay off if any old reader cannot be isolated. *Assumed in this text.*
-5. **A same-ticket join of a review request.** Recommended: refuse it; decide it through the gate. *Assumed in this text.*
+   reader inventory; writes stay off if any old reader cannot be isolated. *Decided by the founder on 2026-11-29: yes.*
+5. **A same-ticket join of a review request.** Recommended: refuse it; decide it through the gate. *Decided by the founder on 2026-11-29: yes.*
