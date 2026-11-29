@@ -15,7 +15,6 @@ jsonl_ledger (lock and line handling), coordinate.World (contact identity and fo
 Lock order: admissions.jsonl.lock only. Manifests and the session index are read without locks.
 Rules: ../specs/2026-11-29-overseer-admission.md
 """
-import argparse
 import datetime as dt
 import json
 import os
@@ -32,6 +31,7 @@ from admit_schema import (  # noqa: E402
     controller, counts_text, effective, evidence, id_line, is_pool_item, label, last_decision, ledger_path,
     programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
 import admit_pool as ap  # noqa: E402
+from admit_pool import QuietParser  # noqa: E402
 import admit_views as av  # noqa: E402
 
 VERDICTS = ("admit", "amend", "park", "kill", "join")  # the Overseer's five answers; a ruling's verdicts
@@ -137,14 +137,14 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
     ticket = (ticket or "").strip()
     if kind not in KINDS:
         raise Refused(f"kind: one of {KINDS}")
-    world = _world(now, programs, rows)
-    if program and program not in world.manifests:
-        raise Refused(f"no program {program}: --program must name a program with a manifest")
     if not program and not session:
         raise Refused("no requester identity: pass --program or --session")
     who = program or session
-    ap.check_customer(customer, programs)
-    with _lock(programs):
+    with _lock(programs):  # manifests and the goal page are read inside the lock that covers the append
+        world = _world(now, programs, rows)
+        if program and program not in world.manifests:
+            raise Refused(f"no program {program}: --program must name a program with a manifest")
+        ap.check_customer(customer, programs)
         led = Ledger(programs)
         led.refuse_writes()
         prior = [(aid, rs) for aid, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
@@ -246,10 +246,11 @@ def _view(aid, rs, rule, now, session, world, led=None):
     return v
 
 
-def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, programs=None, rows=None):
+def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, programs=None, rows=None,
+              file=True):
     """One locked operation: read what the ledger says about (ticket, kind); file the request when it says nothing,
-    join a pending or timed-out id the caller is not yet on, and write nothing otherwise. Raises GateRefused
-    (no row written) on every source problem. -> the view dict."""
+    join a pending or timed-out id the caller is not yet on, and write nothing otherwise. `file=False` (the
+    override's read) never writes. Raises GateRefused (no row written) on every source problem. -> the view dict."""
     d = programs_dir(programs)
     base = {"source": "ok", "programs_dir": d, "ledger_rows": 0, "bad_rows": 0, "filed": None, "doorbell": None}
     ticket = (ticket or "").strip()
@@ -271,7 +272,7 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
             raise GateRefused("no_identity", "no requester identity")
         base.update(ledger_rows=led.rows)
         v = _view(*_answer(led, ticket, kind, now), now, session, world, led)
-        if v["state"] in ("none", "pending", "timed-out"):
+        if file and v["state"] in ("none", "pending", "timed-out"):
             filed = None
             if v["state"] == "none" or not v["requester"]:
                 _, filed, _ = _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes,
@@ -366,15 +367,16 @@ def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=
         raise Refused(f"verb: one of {VERDICTS}")
     if program != OVERSEER:
         raise Refused(f"{verb} needs --program {OVERSEER}")
-    ap.check_customer(customer, programs)
-    world = _world(now, programs, rows)
-    with _lock(programs):
+    with _lock(programs):  # manifests and the goal page are read inside the lock that covers the append
+        world = _world(now, programs, rows)
+        ap.check_customer(customer, programs)
         led = Ledger(programs)
         led.refuse_writes()
         rs = led.ids.get(aid)
         if not rs:
             raise Refused(f"unknown id {aid}")
-        if not session or any(r["verb"] == "request" and r["session"] == session for r in rs):
+        if (not session or any(r["verb"] == "request" and r["session"] == session for r in rs)
+                or _same_requester(rs, program, "", world)):
             raise Refused(f"a requester of {aid} cannot decide it")
         s = state(rs, now)
         if controller(rs) == "founder":
@@ -473,16 +475,16 @@ def ruling(now, session, verdict, quote, reason, aid=None, new=None, changes=Non
         raise Refused(f"verdict: one of {VERDICTS}")
     if verdict == "join" and new is not None:
         raise Refused("an opening ruling cannot join: name the request with --id")
-    ap.check_customer(customer, programs)
-    world = _world(now, programs, rows)
-    with _lock(programs):
+    with _lock(programs):  # manifests and the goal page are read inside the lock that covers the append
+        world = _world(now, programs, rows)
+        ap.check_customer(customer, programs)
         led = Ledger(programs)
         led.refuse_writes()
         r = {"ts": st.now_iso(now.timestamp()), "verb": "ruling", "session": session or "", "decided_by": "founder",
              "verdict": verdict, "quote": quote, "reason": reason}
         if new is not None:
             aid = _new_id(led, now)
-            r.update({k: v for k, v in new.items() if v is not None})
+            r.update(ap.opening_keys(new))
             if "ticket" in r:
                 r["ticket"] = r["ticket"].strip()
         else:
@@ -625,7 +627,7 @@ def show(now, aid, programs=None):
             what = next((r["what"] for r in m if r["verb"] == "request"), "")
             out.append(f"- {rid} {subject(m)['ticket']} {subject(m)['track']} "
                        f"[{'counted' if counted else 'not counted: ' + why}] — {what}")
-    return out
+    return out + av.fused_lines(led, rs, now)
 
 
 def queue(now, programs=None):
@@ -659,7 +661,8 @@ def pool(now, all_=False, as_json=False, programs=None):
 def _gate_cli(a, now):
     """One JSON object on stdout on every exit: the view (exit 0) or {ok: false, source, output} (exit 1)."""
     try:
-        v = gate_view(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes)
+        v = gate_view(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes,
+                      file=not a.no_file)
         ok, out = True, dict(v, ok=True)
     except GateRefused as exc:
         ok, out = False, {"ok": False, "source": exc.source, "output": [f"refused: {exc}"]}
@@ -670,7 +673,7 @@ def _gate_cli(a, now):
 
 
 def _parser():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = QuietParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def cmd(name, **extra):
@@ -694,7 +697,8 @@ def _parser():
             **(start if v in STARTS else {}), **(skip if v == "admit" else {}))
     cmd("join", program=req, id=req, into=req, reason=req, customer={}, supersede={})
     cmd("gate", ticket=req, track={"default": "none"}, kind={"default": "review", "choices": KINDS}, what=req, **{
-        "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int}})
+        "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int},
+        "no-file": {"action": "store_true"}})
     cmd("appeal", id=req, text=req, program={})
     cmd("withdraw", id=req, reason=req, program={})
     cmd("ruling", id={}, new={"action": "store_true"}, verdict={"required": True, "choices": VERDICTS}, quote=req,

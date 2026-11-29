@@ -4,15 +4,35 @@ join, a fused start or a skip, and the texts it delivers. Nothing here appends: 
 writer. Split out of admit.py only for the 800-line cap. Every refusal names ids and states, never a customer key or
 name. Rules: ../specs/2026-12-01-parked-work-pool.md §5 (join), §7 (fused start), §9 (skip), §10 (customer keys).
 """
+import argparse
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 from admit_schema import (  # noqa: E402
-    CMD, POOL_VERDICTS, STARTS, Refused, counts_text, customer_keys, effective, is_pool_item, join_index, label,
-    member, subject)
+    CMD, POOL_VERDICTS, STARTS, SUBJECT, Refused, counts_text, customer_keys, effective, fused_on, is_pool_item,
+    join_index, label, member, subject)
+
+
+class QuietParser(argparse.ArgumentParser):
+    """An argparse refusal never echoes a value: a misplaced `--customer "<name>"` would print the name (§10)."""
+
+    def error(self, message):
+        if message.startswith("unrecognized arguments:"):
+            message = "unrecognized arguments: " + " ".join(t for t in message.split()[2:] if t.startswith("--"))
+        super().error(re.sub(r"'[^']*'", "'…'", message))
+
+
+def opening_keys(new):
+    """A ruling's opening subject (`ruling --new`) -> its keys. Only subject keys: `fused` is the writer's, and an
+    owner or cut ticket goes through the start's own checks (§2, §7)."""
+    extra = sorted(set(new) - set(SUBJECT))
+    if extra:
+        raise Refused(f"new: only subject keys ({', '.join(SUBJECT)}); not {', '.join(extra)}")
+    return {k: v for k, v in new.items() if v is not None}
 
 
 def check_customer(key, programs=None):
@@ -35,6 +55,8 @@ def check_join(led, rid, into, now):
         raise Refused("join: a request cannot join itself")
     if not ps:
         raise Refused(f"unknown pool item {into}")
+    if not any(r["verb"] == "request" for r in led.ids[rid]):
+        raise Refused(f"{rid} has no request row: only a request joins a pool item")
     if not is_pool_item(ps):
         raise Refused(f"{into} is {label(ps, now)}: not in the pool (only a parked or killed item takes a join)")
     if fused(led, rid):
@@ -59,6 +81,11 @@ def start_keys(led, aid, r, owner_of, owner=None, cut_ticket=None):
     ids = fused(led, aid)
     if ids and not (owner and cut_ticket and "cut" in (r.get("ceiling") or {})):
         raise Refused(f"{aid} has {len(ids)} joined requests: a fused start needs --owner, --cut-ticket and --cut")
+    clash = [x for x in ids if subject(led.ids[x])["kind"] == "review"
+             and subject(led.ids[x])["ticket"] == (cut_ticket or "").strip()]
+    if clash:
+        raise Refused(f"cut ticket {cut_ticket.strip()} is the ticket of fused review request {clash[0]}: its gate "
+                      "would stop at that joined request; name a new cut ticket")
     out = dict(r)
     if owner:
         resolved = owner_of(owner)
@@ -82,8 +109,12 @@ def start_text(aid, d, ids):
 def join_text(led, rid, d, ev, now):
     """The join's verdict payload (§5): the target, its counts after the join, and whether this request counted."""
     into, ps = d["into"], led.ids[d["into"]]
-    hit = next(((c, why) for m, c, why in ev["members"] if m == rid), (False, "not a member"))
+    earlier = rid in fused_on(ps)
+    miss = (False, f"covered by an earlier start on {into}" if earlier else "not a member")
+    hit = next(((c, why) for m, c, why in ev["members"] if m == rid), miss)
     counted = "this request counted" if hit[0] else f"this request did not count ({hit[1]})"
+    told = (f"{into}'s earlier start covered it: no second message" if earlier
+            else f"you are told when {into} starts")
     return (f"[admission {rid}] joined into {into} ({subject(ps)['ticket']}, {label(ps, now)}) by {d['decided_by']}: "
-            f"{d['reason']}; {into} now has {counts_text(ev)}; {counted}; next: stop; you are told when {into} "
-            f"starts; appeal or withdraw: {CMD} appeal|withdraw --id {rid} …")
+            f"{d['reason']}; {into} now has {counts_text(ev)}; {counted}; next: stop; {told}; appeal or withdraw: "
+            f"{CMD} appeal|withdraw --id {rid} …")

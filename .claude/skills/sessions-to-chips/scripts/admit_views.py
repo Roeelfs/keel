@@ -74,6 +74,13 @@ def standing(led, now):
     return out
 
 
+def fused_lines(led, rows, now):
+    """`show`'s drill-down on a start: each fused request beside its current state (pool spec §7)."""
+    return [f"- fused {x} {subject(led.ids[x])['ticket'] if x in led.ids else '?'} "
+            f"[{label(led.ids[x], now) if x in led.ids else 'unknown id'}]"
+            for r in rows if effective(r) in STARTS for x in r.get("fused") or []]
+
+
 def covered(led):
     """{request id: the start that covers it}, for every item whose controlling row is a start with `fused`."""
     out = {}
@@ -195,9 +202,10 @@ def _held_line(led, aid, now, evs):
     return id_line(aid, rs, now, f" [{label(rs, now)}; {target}: {counts}]")
 
 
-def _manager_lines(led, slug, now, items, manifests):
+def _manager_lines(led, slug, now, items, manifests, session=""):
     more = f"admit.py mine --program {slug}"
     mine_ids = own_ids(led, slug, None, manifests)
+    by_session = [a for a in own_ids(led, None, session) if a not in mine_ids] if session else []
     live = [a for a in mine_ids if state(led.ids[a], now) in OPEN]
     out = [f"Yours open ({len(live)}):"]
     out += [id_line(a, led.ids[a], now, f" [{state(led.ids[a], now)}]") for a in live] or ["- none"]
@@ -216,7 +224,7 @@ def _manager_lines(led, slug, now, items, manifests):
     held = sorted(held, key=lambda a: (rank.get(target(a), len(rank)), a))
     out += [f"Parked or joined ({len(held)}):"]
     out += _capped([_held_line(led, a, now, evs) for a in held], CAP_PARKED, more)
-    mine_cov = [a for a in mine_ids if a in cov]
+    mine_cov = [a for a in mine_ids + by_session if a in cov]  # session-only requesters too (pool spec §7)
     out += [f"Covered by a start ({len(mine_cov)}):"]
     return out + _capped([id_line(a, led.ids[a], now, f" [covered by {cov[a]} {label(led.ids[cov[a]], now)}: "
                                                       f"admit.py show --id {cov[a]}]") for a in mine_cov],
@@ -233,7 +241,7 @@ def admissions_block(slug, session, now, programs=None):
     items = pool_items(led, view_world(now, programs, manifests))
     head = "Admissions (spec reviews gated; the rest advisory)" + (f"; {led.bad} unreadable rows skipped" if led.bad else "")
     out = [head] + ([f"- {NOT_MIGRATED}"] if led.legacy else [])
-    out += _overseer_lines(led, w, now, items) if slug == OVERSEER else _manager_lines(led, slug, now, items, manifests)
+    out += _overseer_lines(led, w, now, items) if slug == OVERSEER else _manager_lines(led, slug, now, items, manifests, session)
     out += _now_lines(w, problem, now)
     out.append(f"Request before a new spec or build: {CMD} request --program {slug} --ticket <id> --track "
                "<line|core|none> --kind spec|build|burn --what \"…\" --why-now \"…\" --smallest-cut \"…\" "

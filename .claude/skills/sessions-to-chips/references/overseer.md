@@ -27,14 +27,16 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
 - **Then join a request that repeats pool work.** When a pending request is the same work as a pool item, answer
   it with `admit.py join --program overseer --id <request> --into <pool item> --reason "<why it is the same
   work>"` (optional `--customer <key>` from the goal page's `## Customers` section) and send the printed payload.
-  The request becomes evidence on the item: it stops, and its requester is told when the item starts. The writer
-  refuses a target that is not in the pool, the request itself, a request that is a pool item with members, and a
-  review of the target's own ticket (decide that one through the gate). Undo a wrong join with `--supersede
-  "<why>"`; a founder-ruled join changes only by ruling.
+  The request becomes evidence on the item: it stops, and its requester is told when the item starts (a request an
+  earlier start already covered is told it gets no second message). The writer refuses a target that is not in the
+  pool, the request itself, an id with no request row, a request that is a pool item with members, a request the
+  Overseer filed (by program or session), and a review of the target's own ticket (decide that one through the
+  gate). Undo a wrong join with `--supersede "<why>"`; a founder-ruled join changes only by ruling.
 - **Start items on evidence.** No count starts an item; judge with the counts in front of you. Start an item you
   control with `admit.py admit|amend --program overseer --id <item> --supersede "<why>" --owner <program>
   --cut-ticket <ticket> --cut "<the one cut>"`: the row records every member in `fused`, the owner must resolve to
-  one terminal program (settle ownership through the coordination flow first), and each destination gets one
+  one terminal program (settle ownership through the coordination flow first), the cut ticket must not be the
+  ticket of a fused review request (its gate would stop at that joined request), and each destination gets one
   message listing every id it covers. A founder-controlled item (every census park) goes to the founder with its
   counts; relay a yes as `ruling --verdict admit --owner … --cut-ticket … --cut …`. The owner then runs
   `stage.py why-gate --ticket <cut ticket>`, which files the review request you decide.

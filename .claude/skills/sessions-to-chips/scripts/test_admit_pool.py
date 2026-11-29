@@ -7,6 +7,7 @@ Rules: ../specs/2026-12-01-parked-work-pool.md (Tests)."""
 import ast
 import contextlib
 import datetime as dt
+import fcntl
 import io
 import json
 import os
@@ -536,8 +537,10 @@ class Shape(unittest.TestCase):
             with open(os.path.join(HERE, name), encoding="utf-8") as fh:
                 self.assertLess(sum(1 for _ in fh), 800, name)
         self.assertIn("join", ad.VERDICTS)
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):  # --into is required
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):  # the join verb exists; --into required
             ad.main(["join", "--program", "overseer", "--id", aid(1), "--reason", "r"])
+        self.assertIn("the following arguments are required: --into", err.getvalue())
 
 
 # ---------- ship 2: the writes, through admit.py's writers ----------
@@ -668,6 +671,23 @@ class Join(Writers):
             self.ovs("join", r, into=p)
         self.assertEqual([x["verb"] for x in self.led().ids[r]], ["request"], "the target is read inside the lock")
         self.refuses("not in the pool", self.ovs, "join", r, into=p)
+        p2, r2, blocked = self.parked("T-7", "bb"), self.ask("T-8", "aa"), []
+        real_check = ad.ap.check_join
+
+        def contended(led, rid, into, now):  # a lock-respecting writer tries to start the target mid-decision
+            with open(sc.ledger_path(self.dir) + ".lock", "a") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    blocked.append(into)
+                else:
+                    self.put(id=p2, verb="admit", decided_by="overseer", reason="go", supersede="start")
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+            return real_check(led, rid, into, now)
+        with unittest.mock.patch.object(ad.ap, "check_join", contended):
+            self.ovs("join", r2, into=p2)
+        self.assertEqual(blocked, [p2], "the decision holds the ledger lock from its read to its append")
+        self.assertTrue(sc.is_pool_item(self.led().ids[p2]))
 
     def test_17_founder_ruling_joins_a_timed_out_request_and_a_requester_may_appeal_or_withdraw(self):
         for s in ("zz", "aa", "bb"):
@@ -762,14 +782,18 @@ class Join(Writers):
             self.live(s)
         self.live("bb", present=False, absorbed_by="cc")
         self.rows[SOLO] = {"sessionId": SOLO, "title": "[Manager] solo", "lastActivityAt": iso(-60)}
+        cc = self.live("cc")
+        self.manifest("ee", manager_session=cc)  # another family whose manager is cc's session
         p = self.parked("T-1")
         r1, r2, r3 = self.ask("T-2", "cc"), self.ask("T-3", "bb"), self.ask("T-4", session=SOLO)
-        for r in (r1, r2, r3):
+        r4, r5 = self.ask("T-5", "ee"), self.ask("T-6", session=cc)  # distinct identities, cc's destination
+        for r in (r1, r2, r3, r4, r5):
             self.ovs("join", r, into=p)
         sent = payloads(self.start(p))
-        self.assertEqual([m["to"] for m in sent], [self.live("zz"), self.live("cc"), SOLO])
+        self.assertEqual([m["to"] for m in sent], [self.live("zz"), cc, SOLO])
         by = {m["to"]: m["message"] for m in sent}
-        self.assertIn(f"[admission {p}] started (admit by overseer) and covers your {r1}, {r2}: start; owner zz; "
+        self.assertIn(f"[admission {p}] started (admit by overseer) and covers your {r1}, {r2}, {r4}, {r5}: start; "
+                      "owner zz; "
                       "cut ticket T-CUT; ceiling {\"cut\": \"one cut\"}; next: do not start these separately",
                       by[self.live("cc")])
         self.assertIn(f"covers your {p}:", by[self.live("zz")])
@@ -802,6 +826,10 @@ class Join(Writers):
                       ad.mine(MON, "bb", all_=True, programs=self.dir))
         self.assertIn(f"- {s} covered by a start on {p}: admit.py show --id {p}",
                       ad.mine(MON, session="local_dead0000", all_=True, programs=self.dir))
+        import role_brief
+        loaded = "\n".join(role_brief.admissions_lines("bb", "local_dead0000", MON, self.dir)[0])
+        self.assertIn("Covered by a start (2):", loaded)
+        self.assertIn(f"- {s} ", loaded)
         self.ovs("park", p, now=MON, supersede="paused", reason="paused")
         self.assertIn("Covered by a start (0):", av.admissions_block("bb", "", MON, self.dir))
 
