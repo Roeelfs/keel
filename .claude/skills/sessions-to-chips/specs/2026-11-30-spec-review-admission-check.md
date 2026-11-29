@@ -345,7 +345,7 @@ Ruled 2026-11-29, founder, "Approve all four":
    is cut.
 4. Hotfix has no bypass. It uses the founder override.
 
-Owed, raised by the review, written above as recommended and open until ruled:
+Ruled 2026-11-29, founder, "Approve all three", on the decisions the review raised:
 
 5. One admit covers the ticket's review and its re-reviews until superseded or expired (§3).
 6. Reviews the Overseer already authorized on a `spec` id are carried forward as `review` decisions before
