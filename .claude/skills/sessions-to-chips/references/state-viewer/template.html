@@ -869,8 +869,55 @@
     });
   }
 
+  /* ---------- the Overseer's sections on the index: Plan, Admissions, Needs you (display only; phase 1 gates nothing).
+     A pending request whose deadline passes moves to Needs you here, on load and on the tick: no write, no render. ---------- */
+  var ADM_CAP = 30, admMoved = 0;
+  function overdue(it) { var t = ms(it.deadline); return it.state === 'pending' && t !== null && Date.now() > t; }
+  function ceilingText(c) { return c && Object.keys(c).length ? Object.keys(c).sort().map(function (k) { return k.replace(/_/g, ' ') + ' ' + c[k]; }).join(', ') : 'no ceiling'; }
+  function admMain(it, tail) { return [el('span', { class: 'mono' }, it.id), ' ', it.kind, ' ', ticket(it.ticket), ' ', el('span', { class: 'ids' }, 'track ' + it.track)].concat(tail || []); }
+  function admRow(it, tail, under) { return row(admMain(it, tail), [it.what || '', under ? ' · ' + under : '']); }
+  function entries(list) { return (list || []).map(function (e) { return e.ticket || e.program; }).join(', ') || 'none'; }
+  function overseerSections(panel) {
+    var o = data.overseer;
+    if (!o || (o.ok && !o.present)) return;  /* no ledger, week file or goal page on this machine: nothing to show */
+    var week = o.week || {};
+    var plan = [];
+    (o.goal || []).forEach(function (g) { plan.push(el('p', null, g)); });
+    if (!week.id) plan.push(empty('No week plan: ' + (week.problem || 'unknown')));
+    (o.lines || []).forEach(function (ln) {
+      plan.push(row([el('b', null, ln.line), ' — ', ln.finish_line], 'Now: ' + ln.current_step + ' · ' + plural(ln.budget_lanes, 'lane') + ' budget · NOW: ' + entries(ln.now)));
+    });
+    if ((o.burn || []).length) plan.push(row(el('b', null, 'Burn'), entries(o.burn)));
+    add(panel, section('Plan', week.id ? week.id + (week.current ? '' : ' (stale: not this week)') : null, rows(plan)));
+    if (!o.ok) { add(panel, section('Admissions', 'unknown', empty('unknown: ' + (o.why || 'the admission ledger could not be read')))); return; }
+    var pending = (o.pending || []).filter(function (it) { return !overdue(it); });
+    var moved = (o.pending || []).filter(overdue);
+    admMoved = moved.length;
+    var decided = o.decided_week || [], parked = o.parked || [], standing = o.standing || {};
+    var adm = [el('h3', null, 'Pending'), pending.length ? rows(pending.map(function (it) { return admRow(it, [' ', pill(ago(it.ts), '')], it.program ? 'from ' + it.program : null); })) : empty('No pending requests.')];
+    adm.push(el('h3', null, 'Decided this week'));
+    adm.push(decided.length ? rows(decided.slice(0, ADM_CAP).map(function (it) {
+      return admRow(it, [' ', pill(it.verdict, it.verdict === 'admit' ? 'good' : 'warn'), ' by ' + it.decided_by], ceilingText(it.ceiling) + (it.rank ? ' · ' + it.rank : ''));
+    }).concat(decided.length > ADM_CAP ? [row('+' + (decided.length - ADM_CAP) + ' more', 'admit.py rulings, or admit.py mine --all per program')] : [])) : empty('No decisions this week.'));
+    if (parked.length) adm.push(el('details', null, el('summary', null, plural(parked.length, 'parked id') + ', NEXT first'),
+      rows(parked.map(function (it) { return admRow(it, [' ', pill(it.rank || 'PARKED', '')], 'revisit when: ' + (it.revisit_when || '?')); }))));
+    var counts = Object.keys(standing).map(function (k) { return k + ' ' + (standing[k] || []).length; }).join(' · ');
+    adm.push(row(el('b', null, 'Standing founder rulings'), counts || 'none'));
+    add(panel, section('Admissions', 'ledger @ row ' + o.ledger_rows + (o.bad_rows ? ', ' + plural(o.bad_rows, 'unreadable row') + ' skipped' : ''), adm));
+    var needs = moved.map(function (it) { return Object.assign({}, it, { label: 'timed-out' }); }).concat(o.needs_you || []);
+    add(panel, section('Needs you', needs.length ? String(needs.length) : null, needs.length ? rows(needs.map(function (it) {
+      return row(admMain(it, [' ', pill(it.label, 'warn')]), it.what, el('code', { class: 'mono', style: 'display:block;white-space:pre-wrap' }, it.command));
+    })) : empty('Nothing needs you.')));
+  }
+  /* The tick: a deadline passed since the page was built moves its row (a client-side rebuild only). */
+  function overseerTick() {
+    if (data.kind !== 'index' || !data.overseer || !data.overseer.ok || busy()) return;
+    if ((data.overseer.pending || []).filter(overdue).length !== admMoved) rerender();
+  }
+
   /* ---------- the index ---------- */
   function renderIndex(panel) {
+    overseerSections(panel);
     var list = data.rows || [];
     var head = ['Program', 'Lands next', 'Needs you', 'Held by', 'Open', 'Merged', 'Deployed', 'Live', 'Problems', 'Rendered'];
     add(panel, el('section', { style: 'margin-top:0' }, el('h2', null, 'Live programs', el('span', { class: 'sub' }, String(list.length))),
@@ -1008,6 +1055,7 @@
     freshEl.textContent = 'Rendered ' + span(age) + ' ago';
     freshEl.title = data.generated_at;
     freshEl.classList.toggle('stale', age > 3600);
+    overseerTick();
   }
   var RELOAD_MS = 60000;
   var live = true;
