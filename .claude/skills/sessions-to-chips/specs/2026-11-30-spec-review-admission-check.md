@@ -23,15 +23,16 @@ admission ledger holds a verdict that admits the review, a standing ruling, or a
 
 | Rule | Owner | Notes |
 |------|-------|-------|
-| What the ledger says about one (ticket, kind): the id, its derived state, the decision row and its trust, the ceiling | `admit.gate_view` in `sessions-to-chips/scripts/admit.py`, CLI `admit.py gate` (new, read-only) | The only reader of the ledger outside `admit.py`'s own verbs. Writes nothing |
-| What a review does with that answer: proceed, stop, file, bypass, override; the receipt | `stage.admission_gate` in `spec-review/scripts/stage.py` (new) | Called by `cmd_why_gate` (non-check form) and by `cmd_prepare`. It is idempotent and rereads the ledger on every call |
-| Clamping a resolved plan to a ceiling without crossing a floor | `run_dir.apply_ceiling` in `spec-review/scripts/run_dir.py` (new) | Reuses `plan_lanes`, `tier_rule_errors` and `path_floor_errors`; no floor rule is copied |
+| What the ledger says about one (ticket, kind), and filing or joining the request when it says nothing | `admit.gate_view` in `sessions-to-chips/scripts/admit.py`, CLI `admit.py gate` (new) | One operation under the ledger lock: read, then file or join only when no answer exists. With an answer it writes nothing |
+| What a review does with that answer: proceed, stop, file, override; the receipt | `stage.admission_gate` in `spec-review/scripts/stage.py` (new) | Called by `cmd_why_gate` (non-check form) and by `cmd_prepare`. It is idempotent and rereads the ledger on every call |
+| Clamping a resolved plan to a ceiling without crossing a floor | `run_dir.apply_ceiling` in `spec-review/scripts/run_dir.py` (new) | Reuses `plan_lanes`, `tier_rule_errors` and `path_floor_errors` on the resolved manifest; no floor rule is copied |
 | Self-decision refusal | `admit.decide` | One added check, §6 |
 
-**The process boundary.** `stage.py` never imports `admit.py`. It runs `python3 <admit.py> gate|request|ruling
---json` as a subprocess and reads one JSON object. The path is `$SPEC_REVIEW_ADMIT_PY`, else the sibling skill
+**The process boundary.** `stage.py` never imports `admit.py`. It runs `python3 <admit.py> gate|ruling --json` as a
+subprocess and reads one JSON object from stdout on every exit code: a writer refusal arrives as `{"ok": false}`
+with exit 1, and it is an answer, not a crash. The path is `$SPEC_REVIEW_ADMIT_PY`, else the sibling skill
 `<spec-review dir>/../sessions-to-chips/scripts/admit.py`. A JSON contract over a subprocess is the narrowest
-coupling the repo contract allows; see Founder decisions owed, item 1.
+coupling the repo contract allows; see Founder rulings, item 1.
 
 ### 2. Where the check runs
 
@@ -41,30 +42,31 @@ so no lane runs before a verdict. The check runs before the hotfix and `--docs-o
 why gate still passes admission.
 
 `stage.py prepare` calls `admission_gate` again, to catch a skipped `why-gate` and a `--prior` re-review, which
-never runs it. A stop exits 1 with `hardStop: true`, `hardStopReasons: ["admission"]`. Every later gate already
-refuses without a `prepare` state, so no third call site is needed.
+never runs it. A stop exits 1 with `hardStop: true`, `hardStopReasons: ["admission"]`.
+
+**A stop is final for the run's later stages.** A stop writes `admission: stopped` into `state.json` and removes
+`prompts/why-gate.md`. `why-gate --check` and `finish-prepare` refuse while the state says stopped, and
+`finish-prepare` also refuses a run dir with no successful `prepare` in `state.json` (today it falls back to the
+planned labels). A later check that proceeds clears the mark. The guarantee covers the skill's own flow: a
+session that hand-launches lanes outside `stage.py` is out of scope, as it is for every other gate.
 
 ### 3. The admission key
 
-A review's key is `(ticket, kind "review")`. The ticket comes from one place: a new `admission` block in
-`<runDir>/inputs/frame.json`, the file Step 1 already writes.
+A review's key is `(ticket, kind "review")`. The ticket comes from `why-gate --ticket`, the flag that exists
+today. `why-gate` gains one optional flag, `--track <line|core|none>` (default `none`), used only when a request
+is filed. The gate writes the key into its receipt (§7). `prepare` reads the key from that receipt; it gains
+`--ticket` and `--track` for the one case with no receipt, a `--prior` re-review. The requester is
+`$CLAUDE_SESSION_ID`, else `--sid` (`why-gate` gains the flag `prepare` already has; a Codex session passes its
+rollout id). With neither, the gate stops with `refused: no requester identity`.
 
-```json
-"admission": { "ticket": "<id or empty>", "track": "<line|core|none>", "program": "<slug or empty>",
-               "why_now": "<one line>", "smallest_cut": "<one line>" }
-```
-
-`why-gate --ticket` is deleted; the why prompt reads `admission.ticket` from the frame. One source, no drift. A
-missing block or a missing key refuses with `frame.admission.<key> is required`. The requester is `program` when
-set, else `$CLAUDE_SESSION_ID`.
-
-**No ticket.** The ticket string becomes `spec:<spec path relative to --root>`. That is a valid free string in
+**No ticket.** With `--ticket` absent or empty, the ticket string becomes `spec:<spec path relative to --root>`. That is a valid free string in
 the row schema, so the review files and waits like any other. Omitting a ticket cannot dodge a park on the real
 ticket: the new key has no verdict, so it waits for the Overseer.
 
 **Which id answers.** `gate_view` reads the ledger once and resolves, first match wins:
 
-1. The latest-opened id with kind `review` for the ticket, if its state is not `withdrawn`.
+1. The latest-opened id with kind `review` for the ticket whose state is not `withdrawn`. A withdrawn id is
+   skipped, and the view returns no id for it.
 2. Otherwise, the latest founder `ruling` on the ticket whose subject kind is `review` or `census`. This is the
    **standing ruling**. The census rows ruled whole items, so they cover the item's review. A ruling of kind
    `spec` or `build` does not cover a review.
@@ -72,27 +74,40 @@ ticket: the new key has no verdict, so it waits for the Overseer.
 
 An Overseer verdict on a `spec` or `build` id never admits a review. The review is its own spend.
 
+**What one admit covers.** An admitting verdict covers the review of that ticket and its re-reviews (`--prior`)
+until a later row supersedes it or its `ceiling.expires` date passes. An expired verdict reads as `none`, so the
+gate files a fresh request. The receipt names the run dir, so two runs under one admit are visible.
+
+**Existing authorizations.** A review the Overseer already authorized on a `spec` id is not read by rule 1.
+Before the gate is enabled, the Overseer records each one as a `review` decision with the same terms and tells
+the owning manager the new id.
+
 ### 4. What the gate does in each state
 
-`gate_view` returns `{source, ledger_rows, bad_rows, id, state, verdict, decided_by, decision_session, trusted,
-ceiling, changes, reason, revisit_when, deadline, ruling_cmd}`. `admission_gate` acts on it:
+`gate_view` returns `{source, ledger_rows, bad_rows, id, state, verdict, decided_by, ceiling, changes, reason,
+revisit_when, deadline, ruling_cmd}`. `admission_gate` acts on it:
 
 | State | Gate does | Prints |
 |-------|-----------|--------|
-| `admitted` (trusted) | Proceeds. If the admit carries a ceiling, applies it as for `amended` | `admission: <id> admitted by overseer` and the ceiling result |
-| `amended` (trusted) | Applies the ceiling (§5), then proceeds | The `changes` text verbatim, with `apply these to the spec before the review lanes run`; the tier and lane count before and after |
+| `admitted` | Proceeds. If the admit carries a ceiling, applies it as for `amended` | `admission: <id> admitted by overseer` and the ceiling result |
+| `amended` | Applies the ceiling (§5), then proceeds | The `changes` text verbatim, with `apply these to the spec before the review lanes run`; the tier and lane count before and after |
 | `ruled: admit` or `ruled: amend` (standing ruling) | Same as admitted or amended. No new request | `admission: <id> standing ruling (<rank>)` and the founder's quote |
-| `parked`, `killed`, `ruled: park`, `ruled: kill` | Stops | The reason, the `revisit_when` for a park, and the appeal command (`admit.py appeal --id <id> --text "…"`), which moves it to the founder |
-| `none`, or a `withdrawn` id | Files `admit.py request --kind review` (§4a), then stops as `pending` | The doorbell payload or `ledger-only: <why>`, and the deadline |
-| `pending` | Stops. It never files a second request: `request` from the same requester re-prints the payload and writes nothing | The payload again, the deadline, and `rerun stage.py why-gate when the verdict arrives` |
-| `timed-out` | Stops. A timeout never admits | `timed out at <deadline>: the founder holds it (Needs you on the index)`, then the exact override line: `stage.py why-gate --run <run> --admission-override "<the founder's words>"` |
+| `parked`, `killed` (an Overseer verdict on a review id) | Stops | The reason, the `revisit_when` for a park, and the appeal command (`admit.py appeal --id <id> --text "…"`) when the caller is a requester of the id; otherwise the override line |
+| `ruled: park`, `ruled: kill` (a standing ruling) | Stops | The reason, the `revisit_when`, and the override line. Never `appeal`: a ruled id has no requester and is not appealable |
+| `none` | `gate` files the request (§4a) in the same locked operation, then the review stops as `pending` | The doorbell payload or `ledger-only: <why>`, the deadline, and who acts next: the Overseer at its next role load, then the founder at the deadline |
+| `pending` | Stops. A caller that is not yet a requester of the id is joined to it in the same locked operation, so it gets the verdict and can appeal. A caller already on the id writes nothing | The payload again, the deadline, and the full rerun command with every flag of this call |
+| `timed-out` | Stops. A timeout never admits. A new caller is joined as for `pending` | `timed out at <deadline>: the founder holds it (Needs you on the index)`, then the exact override line: `stage.py why-gate --run <run> --admission-override "<the founder's words>"` |
 | `appealed` | Stops | `appealed: the founder holds it`, then the same override line |
-| a decision with `trusted: false` (§6) | Treated as `pending`: stops | `untrusted decision <ts>: written by a requester session; waiting for the Overseer` |
 
-**4a. The filed request.** `--ticket` and `--track` come from the frame. `--what` is `spec review: <the spec's H1>`,
-cut to 200 characters. `--why-now` and `--smallest-cut` come from the frame. `--est-lanes` is the plan's
-`planned`, the same unit as `budget.maxLanes`. `--program` is passed when set. The gate files only in state
-`none`. On an answered id it never calls `request`, because `request` opens a new id once the old one is answered.
+**4a. The filed request.** `--ticket` and `--track` come from the flags. `--what` is `spec review: <the spec's H1>`,
+cut to 200 characters. `--why-now` is the `Trigger:` line of `<runDir>/inputs/context.md`, cut to 200 characters;
+the skill now writes that file in Step 1, before the why gate. With no Trigger line it is `spec review of <spec
+path>`. `--smallest-cut` is `spec review at tier <tier>, <planned> lanes`. `--est-lanes` is the plan's
+`planned`, the same unit as `budget.maxLanes`.
+
+`stage.py` never calls `admit.py request`. Reading the answer and filing are one `gate` call under the ledger
+lock, so a verdict that lands between the two cannot leave a second pending id, and an answered id is never
+re-requested.
 
 The pending stop is real: the main loop sends the payload from a non-final message and ends the run, then
 reruns `why-gate` when the verdict arrives.
@@ -107,34 +122,34 @@ A ceiling only lowers. A `review_tier` above the plan's tier, or a `lanes_max` a
 2. **Tier.** The new tier is `max(floor, min(plan tier, ceiling.review_tier))`. When it is lower than the plan
    tier, `plan_lanes` runs again with that tier and the frame's gates and `lanePlan`. Any `add` that the lower
    tier refuses (a Fable add below critical) is dropped, with the reason recorded.
+   A `lanePlan.drop` that the lower tier does not allow is ignored, also with a recorded reason. The pass keeps
+   each lane's `floor` and `keepFrom` from the resolved manifest, and recomputes the spec's paths from the spec
+   file, so a path floor cannot pass on a stale plan.
 3. **Lanes.** If the plan still runs more than `lanes_max` lanes, droppable lanes are removed in a fixed order:
    `lanePlan.add` lanes in reverse order, then default-set lanes in reverse manifest order. A lane is never
    removed when it is a floor lane, its gate fired, `keepFrom` holds it at the tier, or it is `codex-frontier`.
-   When the protected lanes alone exceed `lanes_max`, they all run.
-4. **`legal_lane: true`** adds `legal-auditor` where the repo allows it. `false` never drops a fired legal gate.
-   `cut` and `note` are printed, never applied by code.
-5. **Record.** The original plan is kept as `plan.pre-ceiling.json`. The new `plan.json` carries
+   When the protected lanes alone exceed `lanes_max` (including `lanes_max: 0`), they all run.
+4. **Only `review_tier` and `lanes_max` are applied.** The rest of the ceiling is printed verbatim.
+5. **Record.** The first call saves the original plan as `plan.pre-ceiling.json` and no later call overwrites
+   it. Every call starts from that file, so clamps never compound, and a verdict with no ceiling (an override)
+   restores it. `prepare` uses the plan this call returns. The new `plan.json` carries
    `ceiling: {from_id, tier_before, tier_after, lanes_before, lanes_after, floor_reason, dropped}`.
    `floor_reason` names the gate or path class whenever the floor beat the ceiling.
 
-### 6. Trusting a verdict: the caller check
+### 6. The self-admit refusal
 
-Included, for one concrete mistake path. The request doorbell ends with the exact `admit.py admit --program
-overseer --id <id>` command, and the gate prints that payload into the requesting session's own context. One
-mistaken step, and the session admits its own review. Once a verdict gates spend, that row unlocks real spend.
+One check, on the writer only (founder ruling 3, below). The request doorbell ends with the exact `admit.py
+admit --program overseer --id <id>` command, and the gate prints that payload into the requesting session's own
+context. One mistaken step, and the session admits its own review. Once a verdict gates spend, that row unlocks
+real spend.
 
-The check has two sides and needs no new designation.
+`admit.decide` refuses `refused: a requester of <id> cannot decide it` when the caller session is empty or equals
+the `session` of any `request` row on the id. The reader does not judge who wrote a row: `gate_view` carries no
+trust field. This is a mistake guard, not a forgery defense. The Overseer's own specs follow from it: the
+Overseer cannot decide a request it filed, so its review waits for the founder.
 
-- **Writer.** `admit.decide` refuses `refused: a requester of <id> cannot decide it` when the caller session is
-  empty or equals the `session` of any `request` row on the id.
-- **Reader.** `gate_view` marks a decision `trusted: false` when its `session` is empty or a requester's.
-  Rows written before this change can carry that shape, so the reader check stays.
-
-The founder-approved Overseer designation (phase 1 §2, review F-3) is not built: claiming the `overseer` role
-through role load is deliberate and visible (`claim_owner` rewrites the manifest). No mistake path needs it.
-
-Rulings are not session-checked: `--quote` needs the founder's verbatim words, so a false one is a deliberate
-lie, shown on the page.
+The founder-approved Overseer designation (phase 1 §2, review F-3) is not built. Rulings are not session-checked:
+`--quote` needs the founder's verbatim words.
 
 ### 7. Fail-open or fail-closed
 
@@ -142,42 +157,53 @@ lie, shown on the page.
 |------|------|-----------|
 | No `admit.py` at the resolved path (keel used without `sessions-to-chips`) | Open | Receipt `decision: skipped`, `why: no admission layer at <path>`; `prepare` notes print it |
 | `admit.py` present, and neither `overseer.json` nor `admissions.jsonl` exists in the programs dir (a machine with no Overseer) | Open | Receipt `decision: skipped`, `why: no Overseer program on this machine` |
-| `overseer.json` exists but the ledger is missing | Closed | `refused: ledger missing while the overseer program exists`. The gate never creates the ledger |
+| `overseer.json` exists but the ledger is missing | Closed | `refused: ledger missing while the overseer program exists`. The gate never creates the ledger. `gate_view` checks that the file exists itself: the shared reader returns the same empty list for a missing file and an empty one |
+| The ledger is readable and empty | Closed | State `none`: the gate files the request |
+| The ledger has rows that do not parse | Closed | `refused: <n> malformed ledger rows`. The page and the queue keep their tolerant reader |
 | Ledger unreadable (a source error) | Closed | `refused: ledger unreadable: <why>` |
 | Ledger not migrated | Closed | `refused: ledger not migrated: run admit.py migrate-seed --apply` |
 | No Overseer session present | Closed | The request goes `ledger-only`; the gate stops as `pending` and the Overseer decides at its next role load |
 | The deadline passes with no verdict | Closed | State `timed-out`: the founder's (§4) |
-| The subprocess fails, or its output is not one JSON object | Closed | `refused: admit.py gate failed: <exit code> <first stderr line>` |
+| The subprocess prints no JSON object on stdout | Closed | `refused: admit.py gate failed: <exit code> <first stderr line>` |
 
-**The receipt.** Every call writes `<runDir>/inputs/admission.json`, on pass, stop, skip or refusal alike:
-`{checked_at, admit_py, programs_dir, ledger_rows, bad_rows, source_error, key: {ticket, kind}, id, state,
-decided_by, decision_session, trusted, ceiling, ceiling_result, decision, why}`. `decision` is one of `proceed`,
-`stop`, `skipped`, `bypass`, `override` or `refused`. A pass and a fail-open are different values, so nobody can
-mistake a skip for an admit. `prepare` adds `admission: <decision> <id> <state>` to its notes. The run dir is
-archived by `report-check` as before, so the receipt survives the session.
+No refusal writes a ledger row.
+
+**The receipt.** Every call appends one row to `<runDir>/inputs/admission.jsonl`, on pass, stop, skip or refusal
+alike, so a later check never erases an earlier stop or override:
+`{checked_at, checkpoint, run_dir, admit_py, programs_dir, ledger_rows, bad_rows, source_error, key: {ticket,
+kind, track}, requester, id, state, decided_by, decision_ts, spec_sha, ceiling, ceiling_result, decision, why}`.
+The latest row is the current answer. When `prepare` finds a different `decision_ts` than the why gate did, it
+prints the new verdict's `changes` again. `decision` is one of `proceed`, `stop`, `skipped`,
+`override` or `refused`. A pass and a fail-open are different values, so nobody can
+mistake a skip for an admit. `prepare` adds `admission: <decision> <id> <state>` to its notes. A completed run
+is archived by `report-check` as before. A stopped run is not archived: its durable record is the ledger, which
+holds the request row and any ruling.
 
 ### 8. The founder override
 
 There is one flag, `stage.py why-gate --admission-override "<the founder's words>"`. The flag needs a value and
 refuses an empty one. It writes one ledger row through `admit.py ruling --verdict admit --quote "<words>"
---reason "spec-review override"`, using `--id <id>` when an id exists and `--new --ticket … --track … --kind
-review` when none does. The ruling carries no ceiling, so the founder's admit replaces any amend. The receipt
+--reason "spec-review override"`. It uses `--id <id>` only when the answering id is a review id that is not
+withdrawn. In every other case (no id, a withdrawn id, a standing census ruling) it uses `--new --ticket …
+--track … --kind review`, with the census id named in the reason, so the census item keeps its own verdict, rank
+and revisit condition. The ruling carries no ceiling, so the founder's admit replaces any amend. The receipt
 records `decision: override` with the new row's id. The override is refused as `override not needed` when the
 gate would proceed anyway, so it adds no noise. `prepare` has no override flag. It reads the ruling the override
 wrote.
 
+**Who may run it.** Only the session the founder typed the words in. The ruling row and the receipt record that
+session id. A quote relayed from another session is not an override: that session's run stays stopped.
+
 ### 9. Hotfix
 
-Tier `hotfix` bypasses the wait (prod down, minutes matter) and is never silent. In state `none` the gate files
-the normal `request`, with `--what "hotfix spec review: <H1>"`, and proceeds. In any other state it proceeds,
-except on `killed` or `ruled: kill`, which stop it. The receipt says `decision: bypass`. The request sits in the
-Overseer's queue for an after-the-fact verdict, and the page shows it. Hotfix runs at most 5 lanes and 3M tokens
-(`lanes.json`), which bounds what a false hotfix costs.
+No special path (founder ruling 4). Tier `hotfix` passes the same gate. A prod-down review that cannot wait uses
+the founder override (§8): one flag, with the founder's words, recorded as a ruling row. Hotfix is outside the
+tier ladder, so a ceiling never clamps it (§5).
 
 ### 10. The rule-based fast path
 
-Left out. The gate works without it: the 65 census rulings answer every planned item as standing rulings (§3).
-Only work that is new since the census waits for the Overseer, which is the point.
+Left out. The gate works without it: the census rulings answer the items they ruled as standing rulings (§3),
+admits and parks alike. Work that is new since the census waits for the Overseer, which is the point.
 
 ## What is deleted or replaced
 
@@ -187,8 +213,10 @@ Only work that is new since the census waits for the Overseer, which is the poin
 | `references/manager-contract.md` | Heading `## Admissions (advisory)`; "Nothing here gates anything: the only refusals are `admit.py`'s own writer rules"; "A manager runs `request` before a new spec, spec review or build" | Heading `## Admissions`. One enforcement bullet: the spec-review gate, its states and its override. "spec review" leaves the manual-request sentence |
 | `references/overseer.md` | "Phase 1 is advisory. … nothing refuses work that has none" | "A review verdict gates the review's spend; every other verdict is advisory." New duty: decide review requests first, because a session is waiting on each |
 | `scripts/admit.py` docstring; the `admissions_block` header | "advisory in phase 1, nothing here gates anything"; `Admissions (advisory: phase 1 gates nothing)` | "spec reviews are gated by spec-review's admission check; everything else is advisory"; `Admissions (spec reviews gated; the rest advisory)` |
-| `spec-review/scripts/stage.py` | `why-gate --ticket` and its `Linear ticket:` contract line | Deleted; the contract line reads `frame.admission.ticket` |
-| `spec-review/SKILL.md` Step 1 and Step 1b | The frame keys; `--ticket <CYN-n>` | The frame gains `admission`; Step 1b says the gate checks admission first and names the override flag |
+| `spec-review/SKILL.md` Steps 1, 1b and 2 | `why-gate --ticket <id>` with no admission step; `inputs/context.md` written in Step 2 | Step 1 writes `inputs/context.md`. Step 1b says the gate checks admission first and names `--track`, `--sid` and the override flag; Step 2 names `prepare --ticket` for a `--prior` run. The file stays under its byte ratchet |
+| `scripts/role_brief.py` manual-request line | `--kind spec|review|build|burn` | `--kind spec|build|burn`. The CLI and the row schema keep `review` for the gate's own request |
+| `AGENTS.md` cross-skill coupling rule; both SKILL.md files | "no cross-skill runtime coupling" with no exception | The rule names this one subprocess call as its exception (founder ruling 1) |
+| `specs/2026-11-29-overseer-admission.md` §2 | The promise of a founder-approved Overseer designation in phase 2 | Marked superseded: not built in the narrow phase 2 |
 | `spec-review/reference.md` | (none) | `## Admission check`: the states table, the fail modes and the receipt, with a pointer to this spec |
 | `specs/2026-11-29-overseer-admission.md` §Later phases | "Phase 2: the rule-based fast path … and the spec-review gate. `prepare` refuses an unadmitted spec" | "Phase 2 (narrow, 2026-11-29): the spec-review admission check, `2026-11-30-spec-review-admission-check.md`. The fast path is not built" |
 
@@ -198,16 +226,19 @@ Only work that is new since the census waits for the Overseer, which is the poin
 expected_files:
   - .claude/skills/sessions-to-chips/scripts/admit.py              # gate_view, `gate` verb, decide self-check
   - .claude/skills/sessions-to-chips/scripts/test_admit.py
+  - .claude/skills/sessions-to-chips/scripts/role_brief.py         # manual-request line drops `review`
   - .claude/skills/sessions-to-chips/scripts/test_role_brief.py    # pins the block header (test_role_brief.py:224)
+  - .claude/skills/sessions-to-chips/SKILL.md                      # names the subprocess exception
+  - AGENTS.md                                                      # qualifies the coupling rule
   - .claude/skills/sessions-to-chips/references/role.md
   - .claude/skills/sessions-to-chips/references/manager-contract.md
   - .claude/skills/sessions-to-chips/references/overseer.md
   - .claude/skills/sessions-to-chips/specs/2026-11-29-overseer-admission.md
-  - .claude/skills/spec-review/scripts/stage.py                    # admission_gate, override flag, --ticket gone
+  - .claude/skills/spec-review/scripts/stage.py                    # admission_gate, --track, override flag
   - .claude/skills/spec-review/scripts/run_dir.py                  # apply_ceiling
   - .claude/skills/spec-review/scripts/test_admission_gate.py      # new
   - .claude/skills/spec-review/scripts/test_run_dir.py
-  - .claude/skills/spec-review/scripts/test_stage.py               # why-gate without --ticket
+  - .claude/skills/spec-review/scripts/test_stage.py               # why-gate and prepare with the check
   - .claude/skills/spec-review/SKILL.md
   - .claude/skills/spec-review/reference.md
 ```
@@ -219,9 +250,10 @@ through `SPEC_REVIEW_ADMIT_PY`. Nothing touches the live programs dir.
 
 `test_admit.py` gains `test_23_gate_view_resolves_review_id_then_standing_ruling_then_none`,
 `test_24_gate_view_ignores_spec_and_build_verdicts_for_a_review`,
-`test_25_gate_view_marks_a_requester_written_decision_untrusted`,
-`test_26_decide_refuses_a_requester_session_and_an_empty_session` and
-`test_27_gate_verb_writes_nothing_and_reports_source_errors`.
+`test_25_decide_refuses_a_requester_session_and_an_empty_session`,
+`test_26_gate_writes_nothing_on_an_answer_or_a_refusal_and_names_each_source_outcome`,
+`test_27_gate_files_once_when_a_verdict_lands_first_and_joins_a_second_requester` and
+`test_28_expired_ceiling_reads_as_none`.
 
 `test_admission_gate.py` (new):
 
@@ -233,27 +265,38 @@ through `SPEC_REVIEW_ADMIT_PY`. Nothing touches the live programs dir.
 6. `test_6_timed_out_and_appealed_stop_and_print_the_override_line`.
 7. `test_7_census_ruling_admits_without_a_new_request`.
 8. `test_8_override_writes_one_ruling_row_and_refuses_when_not_needed`.
-9. `test_9_hotfix_files_and_proceeds_but_stops_on_kill`.
+9. `test_9_hotfix_waits_like_any_tier_and_is_never_clamped`.
 10. `test_10_prepare_with_prior_runs_the_check`.
 11. `test_11_fail_open_without_admit_py_or_overseer_and_receipt_says_skipped`.
 12. `test_12_fail_closed_on_missing_unreadable_unmigrated_ledger_and_bad_subprocess_output`.
 13. `test_13_no_ticket_keys_on_the_spec_path`.
-14. `test_14_untrusted_admit_is_treated_as_pending`.
+14. `test_14_prepare_reads_the_key_from_the_receipt`.
+15. `test_15_a_stop_at_why_or_prepare_makes_finish_prepare_and_check_refuse` (on a run dir that was runnable).
+16. `test_16_census_park_prints_the_override_line_and_never_appeal`.
+17. `test_17_override_on_a_census_or_withdrawn_id_opens_a_new_review_ruling_and_the_census_item_stays_parked`.
+18. `test_18_amend_then_override_restores_the_dropped_lanes`.
+19. `test_19_receipt_history_keeps_the_stop_row_after_a_proceed_and_reprints_changed_amend_text`.
+20. `test_20_empty_requester_identity_is_refused_by_name`.
+21. `test_21_two_runs_on_one_admit_both_proceed_and_each_receipt_names_its_run`.
 
 `test_run_dir.py` gains `test_apply_ceiling_never_lowers_below_a_fired_gate_floor`,
 `test_apply_ceiling_never_lowers_below_an_unwaived_path_floor`,
 `test_apply_ceiling_lanes_max_keeps_floor_gate_keepfrom_and_frontier_lanes` and
-`test_apply_ceiling_never_raises_and_keeps_plan_pre_ceiling`.
+`test_apply_ceiling_never_raises_and_keeps_plan_pre_ceiling`, and
+`test_apply_ceiling_keeps_the_light_runtime_floor_and_ignores_a_drop_the_lower_tier_refuses`.
 
-All existing tests pass, with `test_stage.py` updated for the deleted `--ticket` flag and `test_role_brief.py`
-for the new header.
+`test_role_brief.py` is updated for the new header and asserts the manual line has no `review`.
 
 ## Acceptance
 
 | Deliverable | Proof |
 |-------------|-------|
-| Code and tests | `python3 -m unittest discover` green in `sessions-to-chips/scripts/` and in `spec-review/scripts/` |
+| Code and tests | Both discovery suites are red on the base today. The bar is parity: `python3 -m unittest discover` in `sessions-to-chips/scripts/` and in `spec-review/scripts/`, run on the base and on the candidate with one interpreter, fails the same test ids for the same reasons, and every new test passes. Both SKILL.md edits fit their byte ratchets |
+| Entry points | The build PR lists every supported start and resume path of a review and shows each one reaches a checkpoint |
 | **Live proof** | Run through the installed skill path after the merge and pull. A real session runs `spec-review` on a new spec whose ticket has no census row. `why-gate` stops with a filed request, and its receipt says `stop`, with no `prompts/why-gate.md` in the run dir. The session sends the payload. The live `[Manager] Overseer` session sees the id in its queue and runs `admit.py amend` with `--review-tier light --lanes-max 3` on a spec that frames `standard`, with no gate fired. The requester reruns `why-gate`: the receipt says `proceed`, and `plan.json` shows tier `light`, three lanes and `plan.pre-ceiling.json` beside it. The review completes, and the report's lane plan matches. The ticket records both session ids, the skill dir and commit SHA, the admission id with its rows, both message receipts, both receipts and both plan files. A run from the worktree is a rehearsal and is labelled so |
+| Cold Overseer | On the installed skills, with the Overseer quiet for over three hours, a second manager's review stops as `ledger-only`. The ticket records who loaded the Overseer next, who decided, that the same run dir resumed, and the delay. Owner: the build owner. Close-by 2026-12-07 |
+| Carried authorizations | Before enablement the Overseer records each review it already authorized on a `spec` id as a `review` decision; `admit.py show` on the new id lists the terms. Owner: Overseer. Close-by 2026-12-07 |
+| Spend bake | For the first five gated reviews: requested and executed lanes, the floor that won, the actual `lane-spend.json` total, and the time from request to resume. Owner: the build owner. Close-by 2026-12-14 |
 | Self-admit refused | In the same proof, the requesting session runs the printed `admit` command on its own id and gets `refused: a requester of <id> cannot decide it` |
 
 ## Non-goals
@@ -269,31 +312,43 @@ Not authorized, and not specified here:
 
 | Ship | Scope items | Files and contracts | blockedBy | Dependency |
 |------|-------------|---------------------|-----------|------------|
-| 1 | `admit.py gate` and the self-decision check; `stage.admission_gate`, the override and the receipt; `run_dir.apply_ceiling`; the wording replacements | Everything in §Files; the `gate` JSON contract (§4) and the frame's `admission` block (§3) | none | none |
+| 1 | `admit.py gate` and the self-decision check; `stage.admission_gate`, the override and the receipt; `run_dir.apply_ceiling`; the wording replacements | Everything in §Files; the `gate` JSON contract (§4) and the receipt (§7) | none | none |
 
 One commit series in keel; the `gate` verb and its caller land together. It bakes through the live proof
 before any later phase is specified.
 
 ## Spec-review tier
 
-Standard. It is a behavior-bearing harness change, local files only, with no access, money, tenancy or personal
-data. This spec is itself reviewed before the gate exists, so its review runs ungated.
+Light, the ceiling on the founder's ruling. It is internal tooling, local files only, with no gate fired and no
+access, money, tenancy or personal data. This spec is itself reviewed before the gate exists, so its review runs ungated.
 
 ## Decisions taken
 
 - The check sits in `why-gate` (the first spend) and repeats in `prepare`; a ticket-less spec keys on `spec:<path>`.
 - Census rulings of kind `census` or `review` admit a review as standing rulings; spec and build verdicts do not.
 - A ceiling only lowers, the floor beats it (always recorded), and `lanes_max` counts review lanes only.
-- The override is a founder `ruling` row, and the caller check is a requester-session exclusion: no new schema.
-- The gate never creates the ledger, and `why-gate --ticket` gives way to `frame.admission.ticket`.
+- The override is a founder `ruling` row: no new schema.
+- The gate never creates the ledger. `why-gate --ticket` stays the ticket source; the receipt carries the key to `prepare`.
+- Only `review_tier` and `lanes_max` are applied from a ceiling.
+- Malformed ledger rows refuse the review. Suite acceptance is parity with the red base.
+- The receipt is an append-only history. A stopped run's durable record is the ledger.
 
-## Founder decisions owed
+## Founder rulings
 
-1. **May `spec-review` call `sessions-to-chips/scripts/admit.py` across skills?** Recommended: yes, as a
-   subprocess with a JSON contract that fails open when `admit.py` is absent, and named as the one exception to
-   the "no cross-skill runtime coupling" contract in both SKILL.md files. The alternative is a second ledger
-   reader inside spec-review, which is a second owner of the derived-state rule.
-2. **On a machine with no Overseer program, does a review fail open?** Recommended: yes, with the receipt saying
-   `skipped`. Keel is public, and failing closed would block every outside user.
-3. **Does hotfix bypass the wait?** Recommended: yes. It files the request, proceeds, and stops only on a kill.
-   The alternative makes a prod-down review wait up to the answer window, which is 24 h by default.
+Ruled 2026-11-29, founder, "Approve all four":
+
+1. `spec-review` may call `sessions-to-chips/scripts/admit.py` across skills, as a subprocess with a JSON
+   contract that fails open when `admit.py` is absent. Both SKILL.md files name it as the one exception to the
+   "no cross-skill runtime coupling" contract.
+2. On a machine with no Overseer program, a review fails open, and the receipt says `skipped`.
+3. The self-admit check is kept as the one writer-side refusal in `admit.decide`. The reader-side trust marking
+   is cut.
+4. Hotfix has no bypass. It uses the founder override.
+
+Owed, raised by the review, written above as recommended and open until ruled:
+
+5. One admit covers the ticket's review and its re-reviews until superseded or expired (§3).
+6. Reviews the Overseer already authorized on a `spec` id are carried forward as `review` decisions before
+   enablement (§3).
+7. Only the session the founder typed in may run the override; a relayed quote is refused by rule, not by code
+   (§8).
