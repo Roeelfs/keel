@@ -7,9 +7,11 @@ Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`
 `gate_view` (the `gate` verb spec-review's admission check runs as a subprocess, reading one JSON object; rules:
 ../specs/2026-11-30-spec-review-admission-check.md). The row and week schemas, derived state, pool membership and
 evidence live in admit_schema.py; the read-only views (the pool, the role-load block, the index page model) live in
-admit_views.py (both split for the 800-line cap). Ship 1 of ../specs/2026-12-01-parked-work-pool.md: every reader
-accepts the pool's rows and keys, and no writer of them exists here yet. It reuses jsonl_ledger (lock and line
-handling), coordinate.World (contact identity and fold owners) and work_state_store (key checks, timestamps).
+admit_views.py (both split for the 800-line cap). The pool's writes (../specs/2026-12-01-parked-work-pool.md §5, §7,
+§9): `join` (a `decide` verb, and `ruling --verdict join`), fused starts that name a resolved owner and a cut
+ticket, `--customer` and `--skip-pool`; delivery resolves destinations first, then deduplicates. It reuses
+jsonl_ledger (lock and line handling), coordinate.World (contact identity and fold owners) and work_state_store
+(key checks, timestamps).
 Lock order: admissions.jsonl.lock only. Manifests and the session index are read without locks.
 Rules: ../specs/2026-11-29-overseer-admission.md
 """
@@ -26,12 +28,13 @@ sys.path.insert(0, HERE)
 import jsonl_ledger as jl  # noqa: E402
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
-    CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, STARTS, STATE_OF, TIERS, _lock, controller,
-    counts_text, effective, evidence, id_line, is_pool_item, label, last_decision, ledger_path, programs_dir,
-    read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
+    CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, SKIP_POOL, STARTS, STATE_OF, TIERS, _lock,
+    controller, counts_text, effective, evidence, id_line, is_pool_item, label, last_decision, ledger_path,
+    programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
+import admit_pool as ap  # noqa: E402
 import admit_views as av  # noqa: E402
 
-VERDICTS = ("admit", "amend", "park", "kill")  # what this writer decides; ship 2 of the pool spec adds join
+VERDICTS = ("admit", "amend", "park", "kill", "join")  # the Overseer's five answers; a ruling's verdicts
 
 
 # ---------- the week file's writer ----------
@@ -122,12 +125,13 @@ def _doorbell_overseer(world, aid, who, s, what):
     if not target:
         return f"ledger-only: {OVERSEER} {why}; the row reaches the Overseer in its next role load's queue"
     msg = (f"[admission {aid}] {who} requests {s['kind']} for {s['ticket']} (track {s['track']}): {what} — decide "
-           f"with: {CMD} admit|amend|park|kill --program {OVERSEER} --id {aid} --reason \"…\"")
+           f"with: {CMD} admit|amend|park|kill|join --program {OVERSEER} --id {aid} --reason \"…\" (join: --into <pool "
+           "item>)")
     return _payload(target, msg)
 
 
 def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, program=None,
-          track_step=None, blocks=(), programs=None, rows=None):
+          track_step=None, blocks=(), programs=None, rows=None, customer=None):
     """Write one request (or join the open id) and print prior verdicts, never applying them.
     -> (id, "new" | "joined" | None for an id already open to this requester, output lines)."""
     ticket = (ticket or "").strip()
@@ -139,6 +143,7 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
     if not program and not session:
         raise Refused("no requester identity: pass --program or --session")
     who = program or session
+    ap.check_customer(customer, programs)
     with _lock(programs):
         led = Ledger(programs)
         led.refuse_writes()
@@ -157,10 +162,7 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
         r = {"ts": st.now_iso(now.timestamp()), "id": aid, "verb": "request", "session": session or "",
              "ticket": ticket, "track": track, "blocks": list(blocks), "kind": kind, "what": what,
              "why_now": why_now, "smallest_cut": smallest_cut, "est_lanes": est_lanes, "deadline": deadline}
-        if program:
-            r["program"] = program
-        if track_step:
-            r["track_step"] = track_step
+        r.update({k: v for k, v in (("program", program), ("track_step", track_step), ("customer", customer)) if v})
         try:
             jl.append(ledger_path(programs), r, validate_row)
         except st.SchemaError as exc:
@@ -237,7 +239,7 @@ def _view(aid, rs, rule, now, session, world, led=None):
              revisit_when=d.get("revisit_when"), rank=d.get("rank"), quote=d.get("quote"),
              deadline=req.get("deadline"), subject_kind=subject(rs)["kind"],
              requester=bool(session) and _same_requester(rs, None, session, world),
-             ruling_cmd=f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill --quote \"<founder's words>\" "
+             ruling_cmd=f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill|join --quote \"<founder's words>\" "
                         "--reason \"…\"")
     if v["state"] == "joined" and led is not None:
         v["joined"] = _joined(led, d["into"], controller(rs), now, world)
@@ -293,49 +295,78 @@ def _next_step(verdict, d):
             "kill": "close it with the reason"}[verdict]
 
 
-def _deliver(world, aid, rows, d):
-    """One payload or ledger-only line per requester; a ruling on an id with no request goes to the programs whose
-    bindings hold the ticket. A folded requester resolves to its terminal owner."""
-    s = subject(rows)
-    verdict = effective(d)
-    ceil = json.dumps(d["ceiling"], sort_keys=True) if d.get("ceiling") else "none"
-    msg = (f"[admission {aid}] {verdict} by {d['decided_by']} for {s['kind']} {s['ticket']}: {d['reason']}; "
-           f"ceiling {ceil}; next: {_next_step(verdict, d)}")
-    reqs = requesters(rows)
-    if not reqs:
-        reqs = [(p, "") for p, m in sorted(world.manifests.items()) if _owner(world, p) == p
-                and any(b.get("ticket") == s["ticket"] for x in world.members(p)
-                        for b in (world.manifests.get(x) or {}).get("bindings") or [])]
-        if not reqs:
-            return ["ledger-only: no requester and no program binds this ticket"]
-    out = []
-    for program, session in reqs:
-        if program:
-            owner = _owner(world, program)
-            if not owner:
-                out.append(f"ledger-only: routing problem: {program} has no terminal owner (missing or cyclic fold)")
-                continue
-            target, why = world.contact(owner)
-            name = owner
-        else:
-            target, why = world.resolve(session)
-            name = session
-        out.append(_payload(target, msg) if target else f"ledger-only: {name} {why}; the row reaches it at its next "
-                                                          "role load (mine block)")
-    return out
+def _destination(world, program, session):
+    """-> (dedup key, target session | None, the ledger-only line). A folded requester resolves to its owner."""
+    if program:
+        owner = _owner(world, program)
+        if not owner:
+            line = f"ledger-only: routing problem: {program} has no terminal owner (missing or cyclic fold)"
+            return f"broken:{program}", None, line
+        (target, why), name = world.contact(owner), owner
+    else:
+        (target, why), name = world.resolve(session), session
+    return target or f"name:{name}", target, f"ledger-only: {name} {why}; the row reaches it at its next role load " \
+                                             "(mine block)"
+
+
+def _binders(world, ticket):
+    return [(p, "") for p, m in sorted(world.manifests.items()) if _owner(world, p) == p
+            and any(b.get("ticket") == ticket for x in world.members(p)
+                    for b in (world.manifests.get(x) or {}).get("bindings") or [])]
+
+
+def _deliver(world, led, aid, d, now):
+    """One payload or ledger-only line per destination (pool spec §7). Every requester of the id, and on a fused
+    start every requester of each fused request still not withdrawn, resolves to a destination first; then
+    destinations dedupe and each message lists the ids it covers. An id with no request goes to the programs whose
+    bindings hold its ticket. `led` already holds the row `d`."""
+    rows, verdict = led.ids[aid], effective(d)
+    groups = [(aid, requesters(rows) or _binders(world, subject(rows)["ticket"]))]
+    groups += [(x, requesters(led.ids[x])) for x in d.get("fused") or []
+               if x in led.ids and state(led.ids[x], now) != "withdrawn"]
+    dests = {}
+    for x, reqs in groups:
+        for program, session in reqs:
+            key, target, line = _destination(world, program, session)
+            ids = dests.get(key, (target, line, []))[2]
+            dests[key] = (target, line, ids + ([x] if x not in ids else []))
+    if not dests:
+        return ["ledger-only: no requester and no program binds this ticket"]
+    if verdict == "join":
+        text = ap.join_text(led, aid, d, evidence(led, world, d["into"]), now)
+    elif d.get("fused"):
+        text = None
+    else:
+        s, ceil = subject(rows), json.dumps(d["ceiling"], sort_keys=True) if d.get("ceiling") else "none"
+        text = (f"[admission {aid}] {verdict} by {d['decided_by']} for {s['kind']} {s['ticket']}: {d['reason']}; "
+                f"ceiling {ceil}; next: {_next_step(verdict, d)}")
+    return [_payload(target, text or ap.start_text(aid, d, ids)) if target else line
+            for target, line, ids in dests.values()]
 
 
 def _decision_keys(r):
-    return {k: v for k, v in r.items() if k not in ("ts", "session", "supersede")}
+    """What makes two verdicts identical: the flags, never the derived `fused`."""
+    return {k: v for k, v in r.items() if k not in ("ts", "session", "supersede", "fused")}
+
+
+def _append(programs, r):
+    try:
+        jl.append(ledger_path(programs), r, validate_row)
+    except st.SchemaError as exc:
+        raise Refused(str(exc))
+    return Ledger(programs)
 
 
 def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=None, rank=None, supersede=None,
-           ceiling=None, programs=None, rows=None):
-    """The Overseer's verdict on a pending id (or, with --supersede, on one it already answered)."""
+           ceiling=None, programs=None, rows=None, into=None, customer=None, owner=None, cut_ticket=None,
+           skip_pool=None):
+    """The Overseer's verdict on a pending id (or, with --supersede, on one it already answered). A join names its
+    pool item; a start on a pool item with members is a fused start (pool spec §5, §7, §9)."""
     if verb not in VERDICTS:
         raise Refused(f"verb: one of {VERDICTS}")
     if program != OVERSEER:
         raise Refused(f"{verb} needs --program {OVERSEER}")
+    ap.check_customer(customer, programs)
     world = _world(now, programs, rows)
     with _lock(programs):
         led = Ledger(programs)
@@ -354,20 +385,30 @@ def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=
             raise Refused(f"{aid} is withdrawn")
         r = {"ts": st.now_iso(now.timestamp()), "id": aid, "verb": verb, "session": session or "",
              "decided_by": OVERSEER, "reason": reason}
-        for k, v in (("changes", changes), ("revisit_when", revisit_when), ("rank", rank), ("ceiling", ceiling),
-                     ("supersede", supersede)):
-            if v is not None:
-                r[k] = v
+        r.update({k: v for k, v in (("changes", changes), ("revisit_when", revisit_when), ("rank", rank),
+                                    ("ceiling", ceiling), ("into", into), ("customer", customer),
+                                    ("skip_pool", skip_pool), ("supersede", supersede)) if v is not None})
+        if verb == "join":
+            ap.check_join(led, aid, into, now)
+        r = ap.start_keys(led, aid, r, lambda p: _owner(world, p), owner, cut_ticket)
         d = last_decision(rs)
         if d is not None and _decision_keys(d) == _decision_keys(r):
-            return [f"{aid} already {label(rs, now)}: identical verdict, no new row"] + _deliver(world, aid, rs, d)
+            return [f"{aid} already {label(rs, now)}: identical verdict, no new row"] + _deliver(world, led, aid, d, now)
         if d is not None and not supersede:
             raise Refused(f"{aid} already answered ({label(rs, now)}); pass --supersede \"<why>\" to decide again")
-        try:
-            jl.append(ledger_path(programs), r, validate_row)
-        except st.SchemaError as exc:
-            raise Refused(str(exc))
-        return [f"{aid} {STATE_OF[verb]}"] + _deliver(world, aid, rs + [r], r) + [write_index(now, programs)]
+        led = _append(programs, r)
+        return [_receipt(led, world, aid, r, now)] + _deliver(world, led, aid, r, now) + [write_index(now, programs)]
+
+
+def _receipt(led, world, aid, r, now):
+    """The writer's first line: the new state; a join adds its target's counts, a fused start what it covers."""
+    rs, v = led.ids[aid], effective(r)
+    if v == "join":
+        return f"{aid} {label(rs, now)}; {r['into']} now has {counts_text(evidence(led, world, r['into']))}"
+    head = f"{aid} {STATE_OF[r['verb']] if r['verb'] != 'ruling' else 'ruled: ' + v}"
+    if r.get("fused"):
+        head += f"; fused {', '.join(r['fused'])}; owner {r['owner']}; cut ticket {r['cut_ticket']}"
+    return head + (f"; skip: {r['skip_pool']}" if r.get("skip_pool") else "")
 
 
 def _requester_check(rs, program, session, world):
@@ -424,10 +465,15 @@ def withdraw(now, session, aid, reason, program=None, programs=None, rows=None):
 
 
 def ruling(now, session, verdict, quote, reason, aid=None, new=None, changes=None, revisit_when=None, rank=None,
-           ceiling=None, programs=None, rows=None):
-    """Relay the founder's decision. `new` = {ticket, track, kind, blocks, track_step?, program?} opens an id."""
+           ceiling=None, programs=None, rows=None, into=None, customer=None, owner=None, cut_ticket=None,
+           skip_pool=None):
+    """Relay the founder's decision. `new` = {ticket, track, kind, blocks, track_step?, program?} opens an id. The
+    founder may join any non-withdrawn request and start a founder-controlled pool item (pool spec §5, §7)."""
     if verdict not in VERDICTS:
         raise Refused(f"verdict: one of {VERDICTS}")
+    if verdict == "join" and new is not None:
+        raise Refused("an opening ruling cannot join: name the request with --id")
+    ap.check_customer(customer, programs)
     world = _world(now, programs, rows)
     with _lock(programs):
         led = Ledger(programs)
@@ -436,25 +482,23 @@ def ruling(now, session, verdict, quote, reason, aid=None, new=None, changes=Non
              "verdict": verdict, "quote": quote, "reason": reason}
         if new is not None:
             aid = _new_id(led, now)
-            rs = []
             r.update({k: v for k, v in new.items() if v is not None})
             if "ticket" in r:
                 r["ticket"] = r["ticket"].strip()
         else:
-            rs = led.ids.get(aid)
-            if not rs:
+            if aid not in led.ids:
                 raise Refused(f"unknown id {aid}")
-            if state(rs, now) == "withdrawn":
+            if state(led.ids[aid], now) == "withdrawn":
                 raise Refused(f"{aid} is withdrawn")
         r["id"] = aid
-        for k, v in (("changes", changes), ("revisit_when", revisit_when), ("rank", rank), ("ceiling", ceiling)):
-            if v is not None:
-                r[k] = v
-        try:
-            jl.append(ledger_path(programs), r, validate_row)
-        except st.SchemaError as exc:
-            raise Refused(str(exc))
-        return [f"{aid} ruled: {verdict}"] + _deliver(world, aid, rs + [r], r) + [write_index(now, programs)]
+        r.update({k: v for k, v in (("changes", changes), ("revisit_when", revisit_when), ("rank", rank),
+                                    ("ceiling", ceiling), ("into", into), ("customer", customer),
+                                    ("skip_pool", skip_pool)) if v is not None})
+        if verdict == "join":
+            ap.check_join(led, aid, into, now)
+        r = ap.start_keys(led, aid, r, lambda p: _owner(world, p), owner, cut_ticket)
+        led = _append(programs, r)
+        return [_receipt(led, world, aid, r, now)] + _deliver(world, led, aid, r, now) + [write_index(now, programs)]
 
 
 # ---------- the one-time seed migration ----------
@@ -639,19 +683,24 @@ def _parser():
     req = {"required": True}
     ceil = {"cut": {}, "review-tier": {"choices": TIERS}, "lanes-max": {"type": int},
             "legal-lane": {"choices": ("yes", "no")}, "expires": {}, "note": {}}
-    cmd("request", ticket=req, track=req, kind={"required": True, "choices": KINDS}, what=req, **{
+    start = {"owner": {}, "cut-ticket": {}}
+    skip = {"skip-pool": {"choices": SKIP_POOL}}
+    cmd("request", ticket=req, track=req, kind={"required": True, "choices": KINDS}, what=req, customer={}, **{
         "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int}, "program": {},
         "track-step": {}, "blocks": {"default": ""}})
-    for v in VERDICTS:
+    for v in VERDICTS[:4]:
         cmd(v, program=req, id=req, reason=req, changes={}, **{"revisit-when": {}, "rank": {"choices": ("NEXT", "PARKED")},
-                                                               "supersede": {}}, **ceil)
+                                                               "supersede": {}}, **ceil,
+            **(start if v in STARTS else {}), **(skip if v == "admit" else {}))
+    cmd("join", program=req, id=req, into=req, reason=req, customer={}, supersede={})
     cmd("gate", ticket=req, track={"default": "none"}, kind={"default": "review", "choices": KINDS}, what=req, **{
         "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int}})
     cmd("appeal", id=req, text=req, program={})
     cmd("withdraw", id=req, reason=req, program={})
     cmd("ruling", id={}, new={"action": "store_true"}, verdict={"required": True, "choices": VERDICTS}, quote=req,
         reason=req, changes={}, ticket={}, track={}, kind={"choices": KINDS + ("census",)}, blocks={"default": ""},
-        program={}, rank={"choices": RANKS}, **{"revisit-when": {}, "track-step": {}}, **ceil)
+        program={}, rank={"choices": RANKS}, into={}, customer={}, **{"revisit-when": {}, "track-step": {}}, **ceil,
+        **start, **skip)
     cmd("mine", program={}, all={"action": "store_true", "dest": "all_"})
     cmd("show", id=req)
     cmd("pool", all={"action": "store_true", "dest": "all_"})
@@ -665,15 +714,15 @@ def _parser():
 def _run(a, now):
     """One CLI verb -> its output lines (or, for `pool --json`, the summary dict). Raises Refused."""
     blocks = [b.strip() for b in (getattr(a, "blocks", "") or "").split(",") if b.strip()]
-    if a.cmd in VERDICTS or a.cmd == "ruling":
-        ceiling = _ceiling(a.cut, a.review_tier, a.lanes_max, None if a.legal_lane is None else a.legal_lane == "yes",
-                           a.expires, a.note)
+    ceiling = _ceiling(a.cut, a.review_tier, a.lanes_max, None if a.legal_lane is None else a.legal_lane == "yes",
+                       a.expires, a.note) if hasattr(a, "cut") else None
+    pool_kw = {k: getattr(a, k, None) for k in ("into", "customer", "owner", "cut_ticket", "skip_pool")}
     if a.cmd == "request":
         return request(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes,
-                       a.program, a.track_step, blocks)
+                       a.program, a.track_step, blocks, customer=a.customer)
     if a.cmd in VERDICTS:
-        return decide(now, a.session, a.cmd, a.program, a.id, a.reason, a.changes, a.revisit_when, a.rank,
-                      a.supersede, ceiling)
+        return decide(now, a.session, a.cmd, a.program, a.id, a.reason, getattr(a, "changes", None),
+                      getattr(a, "revisit_when", None), getattr(a, "rank", None), a.supersede, ceiling, **pool_kw)
     if a.cmd in ("appeal", "withdraw"):
         return (appeal if a.cmd == "appeal" else withdraw)(now, a.session, a.id, getattr(a, "text", None)
                                                            or a.reason, a.program)
@@ -683,7 +732,7 @@ def _run(a, now):
         new = {"ticket": a.ticket, "track": a.track, "kind": a.kind, "blocks": blocks,
                "track_step": a.track_step, "program": a.program} if a.new else None
         return ruling(now, a.session, a.verdict, a.quote, a.reason, a.id, new, a.changes, a.revisit_when, a.rank,
-                      ceiling)
+                      ceiling, **pool_kw)
     if a.cmd == "mine":
         if not a.program and not a.session:
             raise Refused("mine needs --program or --session")

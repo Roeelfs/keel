@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for the parked-work pool, ship 1 (compatible readers and the read-only pool view): the new row shapes,
-the `joined` state, membership, evidence, the pool view, the page and the role-load block, and the authority rule.
-Rows are written directly to a temp ledger: no writer of the new rows exists in ship 1.
-Rules: ../specs/2026-12-01-parked-work-pool.md (Tests, ship 1: 1-14)."""
+"""Tests for the parked-work pool. Ship 1 (1-14, compatible readers and the read-only pool view): the new row
+shapes, the `joined` state, membership, evidence, the pool view, the page and the role-load block, and the authority
+rule, with rows written directly to a temp ledger. Ship 2 (15-23, the writes): join, fused starts, customer keys,
+delivery dedup, the missed-start recovery and skip_pool, through admit.py's writers.
+Rules: ../specs/2026-12-01-parked-work-pool.md (Tests)."""
 import ast
 import contextlib
 import datetime as dt
@@ -433,9 +434,9 @@ class Authority(Base):
         self.assertEqual(out[0], f"{aid(12)} parked")
         self.assertFalse(sc.member(self.led(), aid(12), aid(10)))
         before = self.bytes()
-        with self.assertRaisesRegex(ad.Refused, "verb: one of"):  # no join writer in ship 1
-            ad.decide(NOW, OVS, "join", "overseer", aid(12), "r", programs=self.dir, rows={})
-        with self.assertRaisesRegex(ad.Refused, "verdict: one of"):
+        with self.assertRaisesRegex(ad.Refused, "join needs --into"):
+            ad.decide(NOW, OVS, "join", "overseer", aid(12), "r", supersede="x", programs=self.dir, rows={})
+        with self.assertRaisesRegex(ad.Refused, "join needs --into"):
             ad.ruling(NOW, OVS, "join", "q", "r", aid(12), programs=self.dir, rows={})
         self.assertEqual(self.bytes(), before)
 
@@ -534,9 +535,323 @@ class Shape(unittest.TestCase):
         for name in ("admit.py", "admit_views.py", "admit_schema.py"):
             with open(os.path.join(HERE, name), encoding="utf-8") as fh:
                 self.assertLess(sum(1 for _ in fh), 800, name)
-        self.assertNotIn("join", ad.VERDICTS)
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+        self.assertIn("join", ad.VERDICTS)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):  # --into is required
             ad.main(["join", "--program", "overseer", "--id", aid(1), "--reason", "r"])
+
+
+# ---------- ship 2: the writes, through admit.py's writers ----------
+
+FRI = dt.datetime(2026, 11, 27, 15, 0, tzinfo=dt.timezone.utc)
+MON = dt.datetime(2026, 11, 30, 9, 0, tzinfo=dt.timezone.utc)  # the next ISO week
+SOLO = "local_5e55100a"
+
+
+def payloads(out):
+    return [json.loads(ln.partition("\n")[2]) for ln in out if ln.startswith("SendMessage")]
+
+
+class Writers(Base):
+    """Rows written through admit.py's writers; a fake session index makes the named managers present."""
+
+    def setUp(self):
+        super().setUp()
+        self.rows = {}
+
+    def live(self, slug, present=True, **kw):
+        sid = "local_" + (slug.encode().hex() + "00000000")[:8]
+        self.manifest(slug, manager_session=sid, **kw)
+        if present:
+            self.rows[sid] = {"sessionId": sid, "title": "[Manager] X", "lastActivityAt": iso(-60)}
+        return sid
+
+    def goal(self, customers=True):
+        section = f"## Customers\n\n- c7: {NAME}\n- c8: Quorra Labs\n" if customers else ""
+        with open(os.path.join(self.dir, sc.GOAL), "w") as fh:
+            fh.write(f"# Goal\n\n## End goal\n\nship it\n\n{section}")
+
+    def ask(self, ticket, program=None, session="", kind="spec", now=NOW, **kw):
+        out = ad.request(now, session, ticket, "core", kind, "w", "why", "cut", 1, program=program,
+                         programs=self.dir, rows=self.rows, **kw)
+        return next(ln.split()[1] for ln in out if ln.startswith("id adm-"))
+
+    def ovs(self, verb, a, now=NOW, **kw):
+        kw.setdefault("revisit_when", "after launch" if verb == "park" else None)
+        return ad.decide(now, OVS, verb, "overseer", a, kw.pop("reason", "same work"), programs=self.dir,
+                         rows=self.rows, **kw)
+
+    def founder(self, verdict, a=None, now=NOW, **kw):
+        return ad.ruling(now, OVS, verdict, "Do it", "r", a, kw.pop("new", None), programs=self.dir, rows=self.rows,
+                         **kw)
+
+    def parked(self, ticket, program="zz", **kw):
+        p = self.ask(ticket, program, **kw)
+        self.ovs("park", p, reason="not now")
+        return p
+
+    def start(self, p, now=NOW, **kw):
+        kw.setdefault("supersede", "enough reasons")
+        kw.setdefault("owner", "zz")
+        kw.setdefault("cut_ticket", "T-CUT")
+        kw.setdefault("ceiling", {"cut": "one cut"})
+        return self.ovs("admit", p, now=now, reason="start", **kw)
+
+    def refuses(self, pattern, fn, *a, **kw):
+        before = self.bytes()
+        with self.assertRaisesRegex(ad.Refused, pattern) as cm:
+            fn(*a, **kw)
+        self.assertEqual(self.bytes(), before, pattern)
+        return str(cm.exception)
+
+    def last(self, a):
+        return sc.last_decision(self.led().ids[a])
+
+    def counts_of(self, a):
+        e = sc.evidence(self.led(), self.world(), a)
+        return (e["reasons"], e["tracks"], e["customers"], e["unknown_customers"], e["requests"])
+
+
+class Join(Writers):
+    def test_15_join_needs_overseer_a_pending_request_and_a_pool_target_never_itself(self):
+        self.live("zz")
+        self.live("aa")
+        p = self.parked("T-1")
+        r = self.ask("T-2", "aa")
+        other = self.ask("T-3", "aa")
+        mine = self.ask("T-4", session=SOLO)
+        self.refuses("join needs --program overseer", ad.decide, NOW, OVS, "join", "aa", r, "r", into=p,
+                     programs=self.dir, rows=self.rows)
+        self.refuses("cannot decide it", ad.decide, NOW, SOLO, "join", "overseer", mine, "r", into=p,
+                     programs=self.dir, rows=self.rows)
+        self.refuses("cannot join itself", self.ovs, "join", r, into=r)
+        self.refuses(f"{other} is pending: not in the pool", self.ovs, "join", r, into=other)
+        self.refuses("unknown pool item adm-20991231-abcdef", self.ovs, "join", r, into="adm-20991231-abcdef")
+        late = self.ask("T-5", "aa", now=NOW - dt.timedelta(days=2))
+        self.refuses("timed-out: the founder holds it", self.ovs, "join", late, into=p)
+        out = self.ovs("join", r, into=p, reason="same work as the parked item")
+        self.assertEqual(out[0], f"{r} joined → {p} (by overseer); {p} now has 2 reasons, 1 track, 0 customers "
+                                 "(+2 unknown), 1 request")
+        msg = payloads(out)[0]
+        self.assertEqual(msg["to"], self.live("aa"))
+        self.assertIn(f"[admission {r}] joined into {p} (T-1, parked (by overseer)) by overseer: same work as the "
+                      f"parked item; {p} now has 2 reasons", msg["message"])
+        self.assertIn(f"this request counted; next: stop; you are told when {p} starts", msg["message"])
+        self.assertIn(f"appeal|withdraw --id {r}", msg["message"])
+        self.assertEqual(sc.state(self.led().ids[r], NOW + dt.timedelta(days=9)), "joined")
+        self.assertIn("identical verdict, no new row", self.ovs("join", r, into=p, reason="same work as the "
+                                                                "parked item")[0])
+        q = self.parked("T-6", "aa")
+        self.refuses("already answered", self.ovs, "join", r, into=q)
+        self.assertEqual(self.ovs("join", r, into=q, supersede="closer match")[0].split()[:3], [r, "joined", "→"])
+        self.assertEqual((sc.evidence(self.led(), self.world(), p)["requests"], sc.evidence(self.led(), self.world(), q)["requests"]), (0, 1))
+
+    def test_16_join_refuses_same_ticket_review_target_with_members_and_started_target_inside_lock(self):
+        for s in ("zz", "aa", "bb"):
+            self.live(s)
+        p = self.parked("T-1")
+        review = self.ask("T-1", "aa", kind="review")
+        self.refuses("reviews .* own ticket T-1: decide it through the review gate", self.ovs, "join", review,
+                     into=p)
+        q = self.parked("T-5", "bb")
+        m = self.ask("T-6", "aa")
+        self.ovs("join", m, into=q)
+        self.refuses(f"{q} is a pool item with joined requests", self.ovs, "join", q, into=p, supersede="fold")
+        r = self.ask("T-2", "aa")
+        real = ad._world
+
+        def racing(now, programs, rows):  # another writer starts the target after this one read its world
+            world = real(now, programs, rows)
+            self.put(id=p, verb="admit", decided_by="overseer", reason="go", supersede="start")
+            return world
+        with unittest.mock.patch.object(ad, "_world", racing), \
+                self.assertRaisesRegex(ad.Refused, f"{p} is admitted \\(by overseer\\): not in the pool"):
+            self.ovs("join", r, into=p)
+        self.assertEqual([x["verb"] for x in self.led().ids[r]], ["request"], "the target is read inside the lock")
+        self.refuses("not in the pool", self.ovs, "join", r, into=p)
+
+    def test_17_founder_ruling_joins_a_timed_out_request_and_a_requester_may_appeal_or_withdraw(self):
+        for s in ("zz", "aa", "bb"):
+            self.live(s)
+        p = self.parked("T-1")
+        late = self.ask("T-2", "aa", now=NOW - dt.timedelta(days=2))
+        self.assertEqual(sc.state(self.led().ids[late], NOW), "timed-out")
+        self.refuses("the founder holds it", self.ovs, "join", late, into=p)
+        out = self.founder("join", late, into=p)
+        self.assertEqual(out[0], f"{late} joined → {p} (ruled); {p} now has 2 reasons, 1 track, 0 customers "
+                                 "(+2 unknown), 1 request")
+        self.assertIn("by founder", payloads(out)[0]["message"])
+        self.assertEqual(sc.controller(self.led().ids[late]), "founder")
+        self.refuses("controlled by a founder ruling", self.ovs, "join", late, into=p, supersede="x")
+        other = self.ask("T-3", "bb")
+        self.ovs("join", other, into=p)
+        self.assertEqual(sc.evidence(self.led(), self.world(), p)["requests"], 2)
+        self.assertEqual(ad.appeal(NOW, "", late, "different work", program="aa", programs=self.dir,
+                                   rows=self.rows)[0], f"{late} appealed")
+        self.assertEqual(sc.evidence(self.led(), self.world(), p)["requests"], 1)
+        self.assertEqual(ad.withdraw(NOW, "", other, "done elsewhere", program="bb", programs=self.dir,
+                                     rows=self.rows)[0], f"{other} withdrawn")
+        self.assertEqual(self.counts_of(p), (1, 1, 0, 1, 0))
+        self.refuses("is withdrawn", self.founder, "join", other, into=p)
+        self.refuses("an opening ruling cannot join", self.founder, "join",
+                     new={"ticket": "T-9", "track": "core", "kind": "spec", "blocks": []}, into=p)
+
+    def test_18_customer_key_off_the_page_or_with_no_section_is_refused_without_a_name(self):
+        self.live("zz")
+        self.live("aa")
+        p = self.parked("T-1")
+        r = self.ask("T-2", "aa")
+        texts = [self.refuses("customer: not a key", self.ask, "T-3", "aa", customer="c7")]  # no goal page
+        self.goal(customers=False)
+        texts.append(self.refuses("customer: not a key", self.ovs, "join", r, into=p, customer="c7"))
+        self.goal()
+        texts.append(self.refuses("customer: not a key", self.ask, "T-3", "aa", customer="c9"))
+        texts.append(self.refuses("customer: not a key", self.founder, "join", r, into=p, customer="c12"))
+        rc, out = self.cli("request", "--session", SOLO, "--ticket", "T-4", "--track", "core", "--kind", "spec",
+                           "--what", "w", "--why-now", "y", "--smallest-cut", "c", "--est-lanes", "1",
+                           "--customer", "c9")
+        texts.append(out)
+        self.assertEqual(rc, 1)
+        for t in texts:
+            self.assertNotIn(NAME, t)
+            self.assertNotIn("Quorra", t)
+            self.assertIsNone(re.search(r"(?<![0-9a-z])c(7|8|9|12)(?![0-9a-z])", t), t)
+        s = self.ask("T-3", "aa", customer="c7")
+        self.ovs("join", s, into=p, customer="c8")
+        self.assertEqual(self.led().ids[s][0]["customer"], "c7")
+        self.assertEqual(self.last(s)["customer"], "c8")
+        self.assertEqual(self.counts_of(p)[2:4], (1, 1))  # c8 overrides c7; the item is unknown
+        self.assertNotIn(NAME, open(sc.ledger_path(self.dir)).read())
+
+    def test_19_fused_start_needs_a_resolved_owner_and_cut_ticket_and_records_members(self):
+        for s in ("zz", "aa", "bb", "own"):
+            self.live(s)
+        self.live("own2", present=False, absorbed_by="own")
+        p = self.parked("T-1")
+        r1, r2 = self.ask("T-2", "aa"), self.ask("T-3", "bb")
+        self.ovs("join", r1, into=p)
+        self.ovs("join", r2, into=p)
+        self.refuses("has 2 joined requests: a fused start needs --owner, --cut-ticket and --cut", self.start, p,
+                     owner=None)
+        self.refuses("fused start needs", self.start, p, cut_ticket=None)
+        self.refuses("fused start needs", self.start, p, ceiling={"lanes_max": 2})
+        self.refuses("owner: ghost does not resolve to one terminal program", self.start, p, owner="ghost")
+        self.refuses("--owner and --cut-ticket go on a start", self.ovs, "park", r1, supersede="x", owner="zz")
+        out = self.start(p, owner="own2")
+        self.assertEqual(out[0], f"{p} admitted; fused {r1}, {r2}; owner own; cut ticket T-CUT")
+        d = self.last(p)
+        self.assertEqual((d["fused"], d["owner"], d["cut_ticket"], d["ceiling"]["cut"]), ([r1, r2], "own", "T-CUT",
+                                                                                          "one cut"))
+        led = self.led()
+        self.assertEqual([sc.state(led.ids[x], NOW) for x in (r1, r2)], ["joined", "joined"])
+        self.assertEqual([a for a, _ in av.pool_items(led, self.world())], [])
+        r3 = self.ask("T-4", "aa")
+        self.refuses("not in the pool", self.ovs, "join", r3, into=p)
+        c = self.founder("park", new={"ticket": "T-20", "track": "core", "kind": "census", "blocks": []},
+                         revisit_when="later")[0].split()[0]
+        self.ovs("join", r3, into=c)
+        self.refuses("controlled by a founder ruling", self.start, c)
+        rc, out = self.cli("ruling", "--session", OVS, "--id", c, "--verdict", "admit", "--quote", "Start it",
+                           "--reason", "enough", "--owner", "own", "--cut-ticket", "T-20-CUT", "--cut", "one cut")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.last(c)["fused"], self.last(c)["owner"]), ([r3], "own"))
+        self.assertTrue(out.startswith(f"{c} ruled: admit; fused {r3}; owner own; cut ticket T-20-CUT"), out)
+
+    def test_20_folded_requesters_on_one_destination_get_one_message_listing_every_id(self):
+        for s in ("zz", "cc", "dd"):
+            self.live(s)
+        self.live("bb", present=False, absorbed_by="cc")
+        self.rows[SOLO] = {"sessionId": SOLO, "title": "[Manager] solo", "lastActivityAt": iso(-60)}
+        p = self.parked("T-1")
+        r1, r2, r3 = self.ask("T-2", "cc"), self.ask("T-3", "bb"), self.ask("T-4", session=SOLO)
+        for r in (r1, r2, r3):
+            self.ovs("join", r, into=p)
+        sent = payloads(self.start(p))
+        self.assertEqual([m["to"] for m in sent], [self.live("zz"), self.live("cc"), SOLO])
+        by = {m["to"]: m["message"] for m in sent}
+        self.assertIn(f"[admission {p}] started (admit by overseer) and covers your {r1}, {r2}: start; owner zz; "
+                      "cut ticket T-CUT; ceiling {\"cut\": \"one cut\"}; next: do not start these separately",
+                      by[self.live("cc")])
+        self.assertIn(f"covers your {p}:", by[self.live("zz")])
+        self.assertIn(f"covers your {r3}:", by[SOLO])
+        two = self.ask("T-8", "dd")
+        self.put(id=two, verb="request", program="cc", ticket="T-8", track="core", blocks=[], kind="spec", what="w",
+                 why_now="y", smallest_cut="c", est_lanes=1, deadline=iso(86400))
+        self.live("dd", present=False, absorbed_by="cc")  # folded after both requested: one destination now
+        out = self.ovs("kill", two, reason="dup")
+        self.assertEqual([m["to"] for m in payloads(out)], [self.live("cc")])
+
+    def test_21_missed_start_shows_at_monday_role_load_after_friday_start_and_fold(self):
+        self.live("zz")
+        self.live("aa", present=False)
+        self.live("bb")
+        p = self.parked("T-1")
+        r = self.ask("T-2", "aa")
+        s = self.ask("T-3", session="local_dead0000")
+        self.ovs("join", r, into=p)
+        self.ovs("join", s, into=p)
+        out = self.start(p, now=FRI)
+        self.assertTrue(any(ln.startswith("ledger-only: aa manager not present") for ln in out), out)
+        self.assertTrue(any(ln.startswith("ledger-only: local_dead0000 unresolved") for ln in out), out)
+        self.live("aa", present=False, absorbed_by="bb")  # the requester folds over the weekend
+        block = av.admissions_block("bb", "", MON, self.dir)
+        self.assertIn("Covered by a start (1):", block)
+        self.assertIn(f"- {r} ", block)
+        self.assertIn(f"[covered by {p} admitted (by overseer): admit.py show --id {p}]", block)
+        self.assertIn(f"- {r} covered by a start on {p}: admit.py show --id {p}",
+                      ad.mine(MON, "bb", all_=True, programs=self.dir))
+        self.assertIn(f"- {s} covered by a start on {p}: admit.py show --id {p}",
+                      ad.mine(MON, session="local_dead0000", all_=True, programs=self.dir))
+        self.ovs("park", p, now=MON, supersede="paused", reason="paused")
+        self.assertIn("Covered by a start (0):", av.admissions_block("bb", "", MON, self.dir))
+
+    def test_22_reparked_item_never_recounts_or_remessages_earlier_fused_ids(self):
+        for s in ("zz", "aa", "bb"):
+            self.live(s)
+        p = self.parked("T-1")
+        r1 = self.ask("T-2", "aa")
+        self.ovs("join", r1, into=p)
+        self.start(p)
+        self.ovs("park", p, supersede="blocked again", reason="blocked")
+        self.assertEqual(self.counts_of(p), (1, 1, 0, 1, 0))
+        self.ovs("join", r1, into=p, supersede="rejoin", reason="same work again")
+        self.assertEqual(self.counts_of(p), (1, 1, 0, 1, 0), "an earlier fused id never counts again")
+        r2 = self.ask("T-3", "bb")
+        self.ovs("join", r2, into=p)
+        self.assertEqual(self.counts_of(p), (2, 1, 0, 2, 1))
+        out = self.start(p, supersede="unblocked")
+        self.assertEqual(self.last(p)["fused"], [r2])
+        self.assertEqual([m["to"] for m in payloads(out)], [self.live("zz"), self.live("bb")])
+        self.assertNotIn(r1, " ".join(m["message"] for m in payloads(out)))
+
+
+class Skip(Writers):
+    def test_23_skip_pool_on_pending_ruling_and_override_and_refused_on_a_pool_item(self):
+        self.live("zz")
+        self.live("aa")
+        r = self.ask("T-2", "aa")
+        self.assertEqual(self.ovs("admit", r, skip_pool="money")[0], f"{r} admitted; skip: money")
+        self.assertEqual(self.last(r)["skip_pool"], "money")
+        late = self.ask("T-3", "aa", now=NOW - dt.timedelta(days=2))
+        self.assertEqual(self.founder("admit", late, skip_pool="customer-broken")[0],
+                         f"{late} ruled: admit; skip: customer-broken")
+        c = self.founder("park", new={"ticket": "T-9", "track": "core", "kind": "census", "blocks": []},
+                         revisit_when="later")[0].split()[0]
+        rc, out = self.cli("ruling", "--json", "--session", OVS, "--new", "--ticket", "T-9", "--track", "core",
+                           "--kind", "review", "--verdict", "admit", "--quote", "Prod is down", "--reason", "override",
+                           "--skip-pool", "money")
+        self.assertEqual(rc, 0, out)
+        new = json.loads(out)["output"][0].split()[0]
+        self.assertEqual((self.last(new)["skip_pool"], sc.state(self.led().ids[c], NOW)), ("money", "ruled"))
+        self.assertTrue(sc.is_pool_item(self.led().ids[c]), "the census park stands")
+        p = self.parked("T-1")
+        self.refuses(f"skip_pool: {p} was a pool item; starting it is a fused start", self.ovs, "admit", p,
+                     supersede="urgent", skip_pool="money")
+        self.refuses("was a pool item", self.founder, "admit", p, skip_pool="customer-broken")
+        self.refuses("was a pool item", self.founder, "admit", c, skip_pool="money")
+        q = self.ask("T-4", "aa")
+        self.refuses("skip_pool: on an admit only", self.ovs, "amend", q, changes="c", skip_pool="money")
+        decided = {i["id"]: i["skip_pool"] for i in av.page_model(NOW, self.dir)["decided_week"]}
+        self.assertEqual((decided[r], decided[late], decided[new]), ("money", "customer-broken", "money"))
 
 
 if __name__ == "__main__":

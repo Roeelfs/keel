@@ -265,7 +265,7 @@ def _item(aid, rs, now):
             "verdict": effective(d) if d else None, "decided_by": d.get("decided_by"), "decided_at": d.get("ts"),
             "ceiling": d.get("ceiling"), "rank": d.get("rank"), "revisit_when": d.get("revisit_when"),
             "into": d.get("into"), "fused": len(d.get("fused") or []), "skip_pool": d.get("skip_pool"),
-            "command": f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill --quote \"<founder's words>\" "
+            "command": f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill|join --quote \"<founder's words>\" "
                        "--reason \"…\""}
 
 
