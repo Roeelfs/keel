@@ -353,6 +353,43 @@ money, security, tenancy or credential change still gets the tier floor, only th
 reason is printed once. Spend: the lane's prompt starts `ROLE: why-gate` and names the run dir, so `lane_spend.py`
 lists it in `lane-spend.json` and counts it in the tier's `tokenCeiling` accounting; the ceilings are unchanged.
 
+## Admission check
+
+`stage.py why-gate` (before the why prompt is written, and before the hotfix and `--docs-only` skips) and
+`stage.py prepare` (also with `--prior`) run `sessions-to-chips/scripts/admit.py gate --json` as a subprocess:
+`$SPEC_REVIEW_ADMIT_PY`, else the sibling skill's path. It is the one cross-skill call (AGENTS.md). The key is
+`(ticket, review)`: `--ticket`, else `spec:<spec path under --root>`; `--track` is used only when a request is
+filed. The requester is `$CLAUDE_SESSION_ID`, else `--sid`. `prepare` reads the key from the latest receipt.
+Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
+
+| Answer | The review |
+|--------|------------|
+| admitted, amended, or a standing founder ruling (admit/amend, incl. a census row) | Proceeds. A ceiling's `review_tier` and `lanes_max` lower the plan via `run_dir.apply_ceiling`, never below the floor (fired gate: `standard`; unwaived path floor: `critical`); `hotfix` is never clamped. An amend's `changes` print with "apply these to the spec before the review lanes run" |
+| no answer | `gate` files the review's request under the ledger lock and the review stops as pending: send the printed payload (or note `ledger-only`), rerun when the verdict lands |
+| pending, timed-out | Stops; a caller not yet on the id is joined to it. A timed-out id is the founder's |
+| parked, killed (an Overseer verdict) | Stops with the reason and `revisit_when`, plus the appeal command for a requester |
+| appealed, or a standing park/kill ruling | Stops with the override line; never `appeal` |
+
+**Override.** `why-gate … --admission-override "<the founder's words>"`, only in the session the founder typed
+them in. It writes one founder `ruling` (verdict admit, no ceiling, so the plan returns to `plan.pre-ceiling.json`):
+`--id` on the answering review id, else `--new --kind review` naming the census id, which keeps its own verdict.
+It is refused as `override not needed` when the review would proceed anyway.
+
+**Fail modes.** Open (receipt `skipped`): no `admit.py` at the path; no `overseer.json` and no ledger in the
+programs dir. Closed (`refused: …`, no ledger row written): ledger missing while the program exists, unreadable,
+not migrated, malformed rows, no requester identity, or no JSON object on the subprocess's stdout.
+
+**Stop is final for the run.** A stop or refusal writes `admission: stopped` to `state.json` and removes
+`prompts/why-gate.md`; `why-gate --check` and `finish-prepare` refuse until a check proceeds, and `finish-prepare`
+also needs a successful `prepare`.
+
+**Receipt.** Every check appends one row to `<runDir>/inputs/admission.jsonl`: `checked_at, checkpoint, run_dir,
+admit_py, programs_dir, ledger_rows, bad_rows, source_error, key, requester, id, state, verdict, decided_by,
+decision_ts, filed, changes, spec_sha, ceiling, ceiling_result, decision, why`. `decision` is `proceed`, `stop`,
+`skipped`, `override` or `refused`; the latest row is the current answer. `prepare` notes `admission: <decision>
+<id> <state>` and reprints changed amend text when `decision_ts` moved since `why-gate`. A stopped run is not
+archived; its durable record is the ledger.
+
 ## Run costs (what this skill spends)
 
 The measured study found Claude lanes carry 99.6% of spec-review tokens and cache reads dominate, so
