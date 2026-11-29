@@ -720,7 +720,8 @@ class Join(Writers):
         self.assertEqual(self.led().ids[s][0]["customer"], "c7")
         self.assertEqual(self.last(s)["customer"], "c8")
         self.assertEqual(self.counts_of(p)[2:4], (1, 1))  # c8 overrides c7; the item is unknown
-        self.assertNotIn(NAME, open(sc.ledger_path(self.dir)).read())
+        with open(sc.ledger_path(self.dir)) as f:
+            self.assertNotIn(NAME, f.read())
 
     def test_19_fused_start_needs_a_resolved_owner_and_cut_ticket_and_records_members(self):
         for s in ("zz", "aa", "bb", "own"):
