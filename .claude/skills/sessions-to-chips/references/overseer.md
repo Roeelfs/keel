@@ -18,25 +18,44 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
   evidence order; when the default view hides items, read `admit.py pool --all` once per batched wake before
   deciding a request matches nothing, and drill down with `admit.py show --id <id>`. Never implement, never review
   code, never read transcripts.
+- **Classify urgency first, before you read the pool for a match.** Work broken for a current customer and money
+  errors skip the pool: admit them at once and never join them. A pending id: `admit.py admit --program overseer
+  --id <id> --skip-pool customer-broken|money --reason "…"`. A timed-out, appealed or founder-controlled id: put it
+  to the founder at once and relay the answer as `ruling --verdict admit --skip-pool …` with the founder's quoted
+  words. A review stopped by a standing census park: `ruling --new --kind review --skip-pool …` (the park stands).
+  The writer refuses `--skip-pool` on an id that was ever a pool item: starting one is a fused start.
+- **Then join a request that repeats pool work.** When a pending request is the same work as a pool item, answer
+  it with `admit.py join --program overseer --id <request> --into <pool item> --reason "<why it is the same
+  work>"` (optional `--customer <key>` from the goal page's `## Customers` section) and send the printed payload.
+  The request becomes evidence on the item: it stops, and its requester is told when the item starts. The writer
+  refuses a target that is not in the pool, the request itself, a request that is a pool item with members, and a
+  review of the target's own ticket (decide that one through the gate). Undo a wrong join with `--supersede
+  "<why>"`; a founder-ruled join changes only by ruling.
+- **Start items on evidence.** No count starts an item; judge with the counts in front of you. Start an item you
+  control with `admit.py admit|amend --program overseer --id <item> --supersede "<why>" --owner <program>
+  --cut-ticket <ticket> --cut "<the one cut>"`: the row records every member in `fused`, the owner must resolve to
+  one terminal program (settle ownership through the coordination flow first), and each destination gets one
+  message listing every id it covers. A founder-controlled item (every census park) goes to the founder with its
+  counts; relay a yes as `ruling --verdict admit --owner … --cut-ticket … --cut …`. The owner then runs
+  `stage.py why-gate --ticket <cut ticket>`, which files the review request you decide.
 - **Decide review requests first.** A `review` id has a session stopped on it, waiting; decide those before the
   rest of the queue. An `amend` ceiling (`--review-tier`, `--lanes-max`) lowers the review, never below its floor.
-- **Decide every queued id in one batched turn.** For each id run `admit.py admit|amend|park|kill --program
-  overseer --id <id> --reason "…"` (plus `--changes` on an amend, `--revisit-when` on a park, and an optional
-  ceiling), then send each printed payload from a non-final message. No payload means ledger-only: the requester
+- **Decide every queued id in one batched turn.** For each id run `admit.py admit|amend|park|kill|join --program
+  overseer --id <id> --reason "…"` (plus `--changes` on an amend, `--revisit-when` on a park, `--into` on a join,
+  and an optional ceiling), then send each printed payload from a non-final message. No payload means ledger-only: the requester
   reads the verdict at its next role load.
 - **Timed-out and appealed ids are the founder's.** The writer refuses your verdict on them; they show under
   Needs you on the index. To decide again on an id you answered, pass `--supersede "<why>"`.
 - **Relay every founder answer as a ruling, in the turn it is given:** `admit.py ruling --id <id> --verdict …
   --quote "<the founder's words>" --reason "…"` (or `--new --ticket … --track … --kind …` for an item with no
-  request). A per-ticket founder answer is a `ruling` row and nothing else; standing policy (budget shares, a
+  request; `--verdict join --into <pool item>` joins, and is the only way to join a timed-out request). A per-ticket founder answer is a `ruling` row and nothing else; standing policy (budget shares, a
   not-now class) goes to the goal page as a `Revised:` line. `rulings-ledger.md` is not written.
-- **Customer-broken work and money errors are admitted by hand, at once.** Work broken for a current customer and
-  money errors get an `admit` in the turn you see them; no rule does it for you in phase 1.
 - **The week file.** Draft it, and run `admit.py week --set <draft.json>` only after the founder approves the line
   shares, the current steps and the core finish line (recorded as a `Revised:` line on the goal page).
 - **At the first weekly plan**, re-check `blocks` on every core NOW row (the census set them from titles) and
   report, from the ledger rows alone: request count, time to first verdict, amend, park and kill counts, and
-  timeouts.
+  timeouts. Each weekly report also counts joins, fused starts and each skip class (`customer-broken`, `money`)
+  from the decision rows.
 - **Wake steps.** Steps 1, 2, 5, 6, 7 and 8 of the shared wake steps apply; steps 3 to 4 become "decide the
   queue".
 - **Quiet periods.** After a batch the queue is empty. Record the forcing function as the next request message or
@@ -47,3 +66,4 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
 
 - 2026-11-29 | The Overseer's duties: read only the goal page, the week file and the queue; decide the whole queue in one batched turn; relay founder answers as `ruling` rows with `--quote`; admit customer-broken work and money errors by hand; set the week file only after founder approval.
 - 2026-11-29 | Pool ship 1: read four things, adding the pool (`admit.py pool`, `--all` when the default view hides items) to the goal page, week file and queue. The pool is read-only in this ship; no join verb exists yet.
+- 2026-11-29 | Pool ship 2: classify urgency first and admit customer-broken work and money errors with `--skip-pool` (the hand-admit bullet is gone); join a request that repeats pool work (`admit.py join`); start items on evidence with `--owner`, `--cut-ticket` and `--cut`, and put founder-controlled items to the founder with their counts; the weekly report counts joins, fused starts and both skip classes.

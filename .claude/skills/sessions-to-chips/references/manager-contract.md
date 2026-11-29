@@ -593,7 +593,7 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
 
 - **The spec-review gate** (`specs/2026-11-30-spec-review-admission-check.md`). `spec-review`'s `stage.py
   why-gate` and `prepare` run `admit.py gate`: an admit or amend proceeds (an amend's ceiling lowers the plan,
-  never below its floor), a park, kill, pending, timed-out or appealed id stops the review, and no answer files
+  never below its floor), a park, kill, joined, pending, timed-out or appealed id stops the review, and no answer files
   the review's own request and stops it as pending. A manager never runs `request --kind review` by hand. Only
   the founder's own words unblock a stopped review out of turn: `stage.py why-gate … --admission-override
   "<the founder's words>"`, recorded as a `ruling` row.
@@ -604,16 +604,26 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
 - **Verbs.** A manager runs `request` before a new spec or build (ticket, track, kind, what, why now,
   smallest cut, estimated lanes). It prints every earlier verdict on the ticket and never applies one. A request
   for a ticket and kind that is already open joins that id; the same requester gets "already open; no new row".
-  The Overseer answers with `admit`, `amend`, `park` or `kill` (`--program overseer` only). A requester may
-  `appeal` an amend, park or kill, and may `withdraw` a pending, timed-out or parked id. `ruling` relays a
+  The Overseer answers with `admit`, `amend`, `park`, `kill` or `join` (`--program overseer` only). A requester
+  may `appeal` an amend, park, kill or join, and may `withdraw` a pending, timed-out, parked or joined id. `ruling` relays a
   founder decision, with the founder's words in `--quote`. Readers: `mine`, `show`, `queue`, `rulings`.
 - **Transport: the row is the message.** Each writer prints a `SendMessage` payload (`to`, `message`,
   `notify_when_idle: true`) only when the recipient resolves to one present session; send it from a non-final
   message of the same turn. Otherwise it prints `ledger-only: <why>`, and the row reaches the recipient at its
   next role load. A verdict goes to every requester; a folded requester's goes to its terminal owner.
 - **Derived state, never stored** (first match wins): withdrawn, appealed (an appeal with no ruling after it),
-  ruled, admitted / amended / parked / killed, timed-out (past the first request's deadline, from the week file's
+  ruled, admitted / amended / parked / killed, joined, timed-out (past the first request's deadline, from the week file's
   `answer_window_h`, default 24 h), pending.
+- **The parked-work pool** (`specs/2026-12-01-parked-work-pool.md`). The pool is every parked or killed id
+  (`admit.py pool`), each with its reasons, tracks, customers and requests. A request that repeats pool work is
+  answered with `join --into <pool item>` (or a founder `ruling --verdict join`): it reads `joined`, never times
+  out, leaves the queue, and counts as evidence on the item; the requester stops and is told when the item starts,
+  and may appeal or withdraw. Starting an item is a fused start: an `admit` or `amend` (or a founder ruling on a
+  founder-controlled item) that records every member in `fused`, names one resolved `--owner` and a
+  `--cut-ticket`, and messages each destination once, listing every id it covers. A missed message shows as
+  `Covered by a start` at the requester's next role load; the owner's review files on the cut ticket. Work broken
+  for a current customer and money errors skip the pool (`--skip-pool customer-broken|money`). A request may carry
+  an opaque `--customer` key from the goal page; outputs other than the ledger and `show` print counts only.
 - **Appeals and timeouts go to the founder.** The Overseer's verdict on a timed-out, appealed or ruled id is
   refused; those ids show under Needs you on the index with the exact `admit.py ruling` command. Re-deciding an
   id the Overseer already answered needs `--supersede "<why>"`.
