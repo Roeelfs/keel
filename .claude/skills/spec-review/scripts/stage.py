@@ -6,8 +6,8 @@ A Workflow script has no shell, so nothing in it can run a command; before this 
 the deterministic work (init, lane prompts, envelope checks, merge validation, falsifier plan, spend
 ceiling, report brief) and prints ONE JSON object with the exact args of the next Workflow stage.
 
-  why-gate       pre-flight Why gate: write the lane prompt (or record a skip); --check judges its envelope
-  prepare        init the run dir (+ delta re-review setup when --prior)
+  why-gate       admission check, then the pre-flight Why gate: write the lane prompt (or record a skip); --check judges its envelope
+  prepare        admission check again, init the run dir (+ delta re-review setup when --prior)
   finish-prepare lane prompts for the lanes that run this wave
   post-review    drift briefs, question coverage, spend gate -> review2 args
   synth-prep     Codex status, substitute critics, envelope check, merge check
@@ -26,11 +26,13 @@ import argparse
 import contextlib
 import datetime
 import difflib
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -362,6 +364,8 @@ def cmd_why_gate(a):
     run = Path(a.run)
     rec = rd.read_json(why_path(run)) or {}
     if a.check:
+        if load_state(run).get("admission") == "stopped":
+            return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["admission"], "errors": [STOPPED]}, False)
         env = rd.read_json(run / "why-gate.json")
         errors = why_envelope_errors(env)
         if errors:
@@ -379,11 +383,20 @@ def cmd_why_gate(a):
             rd.write(ctx, text.rstrip() + "\n\n## Why record (Why gate: PROCEED)\n\n" + record + "\n")
         rd.write(why_path(run), json.dumps({"status": "pass", "verdict": "PROCEED", "answers": lines}, indent=1))
         return rd.emit({"ok": True, "whyGate": "pass", "verdict": "PROCEED", "answers": lines, "next": "prepare"})
+    if a.admission_override is not None and not a.admission_override.strip():
+        return rd.emit({"ok": False, "errors": ["--admission-override needs the founder's words"]}, False)
+    decision, lines, _ = admission_gate(run, a, "why-gate", a.admission_override)
+    if decision == "refused" and receipts(run)[-1]["why"] == "override not needed":
+        return rd.emit({"ok": False, "admission": decision, "output": lines}, False)
+    if decision in ("stop", "refused"):
+        return admission_stop(run, lines, decision)
+    admission_clear(run)
+    adm = {"admission": decision, "admissionOutput": lines}
     reason = why_skip_reason(run, a)
     if reason:
         first = rec.get("status") != "skipped"
         rd.write(why_path(run), json.dumps({"status": "skipped", "reason": reason}))
-        return rd.emit({"ok": True, "whyGate": "skipped", "next": "prepare", **({"skipReason": reason} if first else {})})
+        return rd.emit({"ok": True, "whyGate": "skipped", "next": "prepare", **adm, **({"skipReason": reason} if first else {})})
     entry = rd.entry_by_label(rd.read_json(run / "manifest.json") or rd.load_manifest(), "why-gate")
     body = rd.extract_body((rd.SKILL_DIR / "prompts" / entry["prompt"]).read_text(encoding="utf-8"))
     values = {"SPEC_PATH": a.spec, "PROJECT_ROOT": a.root, "CONTEXT_BLOCK": (run / "inputs" / "context.md").read_text(encoding="utf-8").strip()}
@@ -399,8 +412,193 @@ def cmd_why_gate(a):
     rd.write(run / "prompts" / "why-gate.md", "ROLE: why-gate\n" + rd.fill(body, values) + contract)
     rd.write(why_path(run), json.dumps({"status": "pending"}))
     (run / "why-gate.json").unlink(missing_ok=True)
-    return rd.emit({"ok": True, "whyGate": "pending", "workflow": {"stage": "why", "runDir": str(run), "skillDir": str(rd.SKILL_DIR), "spec": a.spec},
+    return rd.emit({"ok": True, "whyGate": "pending", **adm, "workflow": {"stage": "why", "runDir": str(run), "skillDir": str(rd.SKILL_DIR), "spec": a.spec},
                     "next": f"run that Workflow stage, then `stage.py why-gate --run {run} --check`"})
+
+
+# ---------------------------------------------------------------------------
+# admission check (sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md)
+# ---------------------------------------------------------------------------
+ADMIT_ENV = "SPEC_REVIEW_ADMIT_PY"
+OVERRIDE_HINT = '"<the founder\'s words>"'
+
+
+def admit_py():
+    """The one cross-skill call (founder ruling 1): a subprocess with a JSON contract, never an import."""
+    return Path(os.environ.get(ADMIT_ENV) or rd.SKILL_DIR.parent / "sessions-to-chips" / "scripts" / "admit.py")
+
+
+def admit_call(path, verb, args):
+    """-> (exit code, the one JSON object admit.py printed or None, first stderr line)."""
+    p = subprocess.run([sys.executable, str(path), verb, "--json", *args], capture_output=True, text=True)
+    obj = None
+    for line in reversed(p.stdout.splitlines()):
+        if line.strip().startswith("{"):
+            with contextlib.suppress(ValueError):
+                obj = json.loads(line)
+            break
+    return p.returncode, obj if isinstance(obj, dict) else None, (p.stderr.strip().splitlines() or [""])[0]
+
+
+def receipts(run):
+    path = Path(run) / "inputs" / "admission.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def append_receipt(run, row):
+    path = Path(run) / "inputs" / "admission.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def spec_file(a):
+    p = Path(a.spec)
+    return p if p.is_absolute() or not a.root else Path(a.root) / p
+
+
+def admission_key(run, a, checkpoint):
+    """why-gate: --ticket (else spec:<path>) and --track. prepare: the latest receipt's key, else its own flags."""
+    prev = (receipts(run) or [{}])[-1].get("key")
+    if checkpoint == "prepare" and prev:
+        return prev
+    ticket = (a.ticket or "").strip()
+    if not ticket:
+        spec = spec_file(a).resolve()
+        with contextlib.suppress(ValueError):
+            spec = spec.relative_to(Path(a.root or ".").resolve())
+        ticket = f"spec:{spec}"
+    return {"ticket": ticket, "kind": "review", "track": a.track or "none"}
+
+
+def filing(run, a, plan):
+    """§4a: what / why-now / smallest-cut / est-lanes, from the plan as framed (before any ceiling)."""
+    text = spec_file(a).read_text(encoding="utf-8") if spec_file(a).is_file() else ""
+    h1 = next((l[2:].strip() for l in text.splitlines() if l.startswith("# ")), a.spec)
+    ctx = Path(run) / "inputs" / "context.md"
+    trig = re.search(r"^\W*Trigger:\s*(.+)$", ctx.read_text(encoding="utf-8"), re.M) if ctx.is_file() else None
+    framed = rd.read_json(Path(run) / rd.PRE_CEILING) or plan
+    return ["--what", f"spec review: {h1}"[:200], "--why-now", (trig.group(1).strip() if trig else f"spec review of {a.spec}")[:200],
+            "--smallest-cut", f"spec review at tier {framed['tier']}, {framed['planned']} lanes", "--est-lanes", str(framed["planned"])]
+
+
+def rerun_cmd(run, a, checkpoint):
+    flags = {"why-gate": ("spec", "root", "ticket", "track", "sid", "docs_only"),
+             "prepare": ("spec", "root", "ticket", "track", "sid", "runtime", "skill_dir", "prior")}[checkpoint]
+    parts = [f"python3 {HERE / 'stage.py'} {checkpoint} --run {run}"]
+    parts += [f"--{f.replace('_', '-')} {json.dumps(getattr(a, f))}" for f in flags if getattr(a, f, "")]
+    return " ".join(parts)
+
+
+def stop_lines(v, run, a):
+    """§4: what a stopped review prints, and who acts next."""
+    override = f"{rerun_cmd(run, a, 'why-gate')} --admission-override {OVERRIDE_HINT}"
+    s, verdict = v["state"], v.get("verdict")
+    if s in ("parked", "killed") or (s == "ruled" and verdict in ("park", "kill")):
+        lines = [f"admission: {v['id']} {s if s != 'ruled' else 'ruled: ' + verdict} by {v.get('decided_by')}: {v.get('reason')}"]
+        lines += [f"revisit when: {v['revisit_when']}"] if v.get("revisit_when") else []
+        if s != "ruled" and v.get("requester"):
+            return lines + [f"appeal: python3 {admit_py()} appeal --id {v['id']} --text \"…\""]
+        return lines + [f"founder override: {override}"]
+    if s == "timed-out":
+        return [f"timed out at {v.get('deadline')}: the founder holds it (Needs you on the index)", override]
+    if s == "appealed":
+        return ["appealed: the founder holds it", override]
+    return [f"admission: {v['id']} pending ({'filed' if v.get('filed') == 'new' else 'joined' if v.get('filed') else 'already requested'})",
+            str(v.get("doorbell") or ""), f"deadline {v.get('deadline')}: the Overseer decides at its next role load, then the founder at the deadline",
+            f"rerun when the verdict lands: {rerun_cmd(run, a, 'why-gate' if a.checkpoint == 'why-gate' else 'prepare')}"]
+
+
+def admits(v):
+    return v["state"] in ("admitted", "amended") or (v["state"] == "ruled" and v.get("verdict") in ("admit", "amend"))
+
+
+def admission_gate(run, a, checkpoint, override=None):
+    """Read (and file or join) the review's admission, act on it, append one receipt.
+    -> (decision, printed lines, the plan to use). decision: proceed | stop | skipped | override | refused."""
+    run, a.checkpoint = Path(run), checkpoint
+    plan, key = load_plan(run), admission_key(run, a, checkpoint)
+    path, requester = admit_py(), os.environ.get("CLAUDE_SESSION_ID", "") or a.sid or ""
+    spec = spec_file(a)
+    prev = (receipts(run) or [{}])[-1]
+    row = {"checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "checkpoint": checkpoint,
+           "run_dir": str(run), "admit_py": str(path), "programs_dir": None, "ledger_rows": None, "bad_rows": None,
+           "source_error": None, "key": key, "requester": requester, "id": None, "state": None, "verdict": None,
+           "decided_by": None, "decision_ts": None, "filed": None, "changes": None, "ceiling": None, "ceiling_result": None,
+           "spec_sha": hashlib.sha256(spec.read_bytes()).hexdigest() if spec.is_file() else None}
+
+    def done(decision, why, lines, ceiling=None, clamp=False):
+        nonlocal plan
+        if clamp:
+            plan = rd.apply_ceiling(run, ceiling, spec, row["id"])
+            row["ceiling_result"] = plan.get("ceiling")
+            c = plan.get("ceiling")
+            if c:
+                lines.append(f"ceiling: tier {c['tier_before']} -> {c['tier_after']}, lanes {c['lanes_before']} -> {c['lanes_after']}"
+                             + (f"; held by the floor ({c['floor_reason']})" if c.get("floor_reason") else "")
+                             + (f"; {c['note']}" if c.get("note") else "") + (f"; {c['lanes_note']}" if c.get("lanes_note") else ""))
+        append_receipt(run, dict(row, decision=decision, why=why))
+        return decision, lines, plan
+
+    if not path.is_file():
+        return done("skipped", f"no admission layer at {path}", [f"admission: skipped (no admission layer at {path})"])
+    rc, v, err = admit_call(path, "gate", ["--session", requester, "--ticket", key["ticket"], "--track", key["track"],
+                                           "--kind", "review", *filing(run, a, plan)])
+    if v is None:
+        why = f"refused: admit.py gate failed: {rc} {err}".rstrip()
+        return done("refused", why, [why])
+    row.update({k: v.get(k) for k in ("programs_dir", "ledger_rows", "bad_rows", "id", "state", "verdict", "decided_by",
+                                      "decision_ts", "filed", "changes", "ceiling")})
+    if not v.get("ok"):
+        row["source_error"] = v.get("source")
+        return done("refused", v["output"][0], list(v["output"]))
+    if v["source"] == "no_overseer":
+        if override is not None:
+            return done("refused", "override not needed", ["refused: override not needed (no Overseer program: the review proceeds)"])
+        return done("skipped", "no Overseer program on this machine", ["admission: skipped (no Overseer program on this machine)"])
+    if override is not None:
+        if admits(v):
+            return done("refused", "override not needed", [f"refused: override not needed ({v['id']} {v['state']}: the review proceeds)"])
+        reason = "spec-review override" + (f"; census id {v['id']} keeps its own verdict" if v["rule"] == "standing" else "")
+        target = ["--id", v["id"]] if v["rule"] == "id" else ["--new", "--ticket", key["ticket"], "--track", key["track"], "--kind", "review"]
+        rc, out, err = admit_call(path, "ruling", ["--session", requester, "--verdict", "admit", "--quote", override, "--reason", reason, *target])
+        lines = (out or {}).get("output") or [f"refused: admit.py ruling failed: {rc} {err}"]
+        if not (out or {}).get("ok"):
+            return done("refused", lines[0], lines)
+        row.update(id=lines[0].split()[0], state="ruled", verdict="admit", decided_by="founder", ceiling=None, changes=None,
+                   decision_ts=row["checked_at"], override_of=v["id"])
+        return done("override", reason, [f"admission: founder override recorded as {row['id']} (ruling: admit)"], None, True)
+    if admits(v):
+        lines = ([f"admission: {v['id']} standing ruling ({v.get('rank')})", f"founder: \"{v.get('quote')}\""] if v["rule"] == "standing"
+                 else [f"admission: {v['id']} {v['state']} by {v.get('decided_by')}"])
+        if v.get("changes"):
+            lines.append(f"{v['changes']} -- apply these to the spec before the review lanes run")
+        if prev.get("decision_ts") and prev.get("decision_ts") != v.get("decision_ts") and v.get("changes"):
+            lines.append(f"the verdict changed since {prev.get('checkpoint')}: reread the changes above")
+        if v.get("ceiling"):
+            lines.append(f"ceiling as decided: {json.dumps(v['ceiling'], sort_keys=True)}")
+        return done("proceed", f"{v['id']} {v['state']}", lines, v.get("ceiling"), True)
+    return done("stop", f"{v['id']} {v['state']}", stop_lines(v, run, a))
+
+
+def admission_stop(run, lines, decision):
+    """A stop or refusal is final for the run's later stages until a check proceeds (§2)."""
+    st = load_state(run)
+    st["admission"] = "stopped"
+    save_state(run, st)
+    (Path(run) / "prompts" / "why-gate.md").unlink(missing_ok=True)
+    return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["admission"], "admission": decision, "output": lines}, False)
+
+
+def admission_clear(run):
+    st = load_state(run)
+    if st.pop("admission", None):
+        save_state(run, st)
+
+
+STOPPED = "the admission check stopped this run: rerun `stage.py why-gate` (or `prepare`) once the verdict lands"
 
 
 # ---------------------------------------------------------------------------
@@ -414,11 +612,15 @@ def cmd_prepare(a):
     if gate.get("status") not in ("pass", "skipped") and not a.prior:
         return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["why-gate"], "verdict": gate.get("verdict", ""),
                         "required": WHY_REQUIRED if gate.get("status") == "stop" else "run `stage.py why-gate` (then its Workflow stage and `--check`) before prepare"}, False)
+    decision, lines, plan = admission_gate(a.run, a, "prepare")
+    if decision in ("stop", "refused"):
+        return admission_stop(a.run, lines, decision)
     rc, init = sub(rd.cmd_init, run=a.run, spec=a.spec, root=a.root, sid=a.sid, runtime=a.runtime, skill_dir=a.skill_dir)
     if rc:
         return rd.emit(init, False)
-    st = {"claude": [], "codex": [], "carried": [], "prior": a.prior or None, "reviewPath": None}
-    notes = [f"decisions mining: {init['decisionsNote']}",
+    st = {"claude": [], "codex": [], "carried": [], "prior": a.prior or None, "reviewPath": None, "prepare": "ok"}
+    last = receipts(a.run)[-1]
+    notes = [f"admission: {decision} {last['id']} {last['state']}", *lines, f"decisions mining: {init['decisionsNote']}",
              f"lane plan: tier {plan['tier']}, {plan['planned']} lanes ({plan['plannedCodex']} Codex) from {', '.join(plan['files'])}"
              + (f"; over budget (advisory): {'; '.join(plan['overBudget'])}" if plan["overBudget"] else "")]
     out = {"ok": True, "decisions": init["decisions"], "notes": notes}
@@ -436,6 +638,9 @@ def cmd_prepare(a):
 def cmd_finish_prepare(a):
     run = Path(a.run)
     plan, st = load_plan(run), load_state(run)
+    if st.get("admission") == "stopped" or st.get("prepare") != "ok":
+        return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["admission"],
+                        "errors": [STOPPED if st.get("admission") == "stopped" else "no successful `stage.py prepare` in state.json: run it first"]}, False)
     labels = st.get("rerun") or [e["label"] for e in plan["run"]]
     rc, lanes = sub(rd.cmd_lanes, run=a.run, spec=a.spec, lanes=",".join(labels))
     if rc:
@@ -867,9 +1072,11 @@ def main(argv=None):
         for b in bools:
             p.add_argument(f"--{b}", action="store_true")
         p.set_defaults(fn=fn)
+        return p
 
-    add("why-gate", cmd_why_gate, "spec", "root", "ticket", "docs-only", check=True)
-    add("prepare", cmd_prepare, "spec", "root", "sid", "runtime", "skill-dir", "prior")
+    add("why-gate", cmd_why_gate, "spec", "root", "ticket", "track", "sid", "docs-only", check=True).add_argument(
+        "--admission-override", default=None)
+    add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior")
     add("finish-prepare", cmd_finish_prepare, "spec", "wiring-type")
     add("post-review", cmd_post_review, "spec", final=True)
     add("extract-plan", cmd_extract_plan)

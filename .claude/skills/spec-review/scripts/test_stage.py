@@ -4,6 +4,7 @@ miner fallback, delta re-review, uncorroborated falsifier scope, spend ceiling, 
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -16,6 +17,11 @@ sys.path.insert(0, str(HERE))
 import lane_spend  # noqa: E402
 import run_dir  # noqa: E402
 import stage  # noqa: E402
+
+# The admission check must never reach a real admit.py or programs dir from this suite: an absent admit.py fails
+# open (receipt `skipped`), and the programs dir is a throwaway. test_admission_gate.py sets both per test.
+os.environ["SPEC_REVIEW_ADMIT_PY"] = str(HERE / "no-admit-py-in-this-suite")
+os.environ["WORK_STATE_PROGRAMS"] = tempfile.mkdtemp(prefix="stage-test-programs-")
 
 MANIFEST = run_dir.load_manifest()
 SPEC_V1 = "# Title\n\n## 1. Intro\nintro text\n\n## 2. Design\nthe design\n\n## 3. Rollout\nroll out\n"
