@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -261,6 +262,29 @@ class Takeover(Base):
         finally:
             wss.ps_pids = real
 
+    def test_7e_takeover_lock_order_graph_then_coordination_and_append_reenters(self):
+        import jsonl_ledger as jl
+        self.peer([carrier("lane", "L1", pid=999999)])
+        log = []
+        g_enter, l_enter = st._GraphLock.__enter__, jl.Lock.__enter__
+
+        def graph(lk):
+            log.append(("graph", lk.path))
+            return g_enter(lk)
+
+        def coord(lk):
+            log.append(("coord", lk.path, lk._held.get(lk.path, (None, 0))[1]))
+            return l_enter(lk)
+        with unittest.mock.patch.object(st._GraphLock, "__enter__", graph), \
+                unittest.mock.patch.object(jl.Lock, "__enter__", coord):
+            ok, msg = co.takeover(self.world(), "aa", "bb", "ticket:T-4", children={"T-4"})
+        self.assertTrue(ok, msg)
+        lock = co.ledger_path(self.dir) + ".lock"
+        self.assertEqual(log[0][0], "graph")
+        self.assertEqual(log[1], ("coord", lock, 0))  # coordination lock taken second, fresh
+        self.assertEqual(log[-1], ("coord", lock, 1))  # the nested append re-enters the held lock
+        self.assertEqual(jl.Lock._held, {})
+
     def test_7d_folded_peer_refused_naming_owner(self):
         self.peer([carrier("lane", "L1", pid=999999)])
         self.manifest("cc", absorbed_by="bb", updated=-30 * 3600)
@@ -359,6 +383,25 @@ class Concurrency(Base):
         [p.start() for p in ps]
         [p.join(10) for p in ps]
         self.assertEqual(sorted([q.get(timeout=5), q.get(timeout=5)]), [False, True])
+
+
+class Resolve(Base):
+    def test_19_resolve_returns_one_session_or_why(self):
+        sid = "local_abcdef01-0000-4000-8000-000000000001"
+        self.rows = {sid: mrow(sid), "local_99999999-x": dict(mrow("local_99999999-x"), cliSessionId=
+                                                                 "12345678-1234-4234-8234-123456789012")}
+        w = self.world()
+        self.assertEqual(w.resolve("local_abcdef01"), (sid, ""))
+        self.assertEqual(w.resolve("12345678-1234-4234-8234-123456789012 (cli)"), ("local_99999999-x", ""))
+        self.assertEqual(w.resolve("local_77777777")[1], "unresolved manager id")
+        self.assertIn("not a local_ or cli id", w.resolve("codex-rollout-1")[1])
+        self.assertIn("not a local_ or cli id", w.resolve("")[1])
+        self.rows["local_abcdef01-dup"] = mrow("local_abcdef01-dup")
+        self.assertEqual(self.world().resolve("local_abcdef01")[1], "ambiguous manager id")
+        self.manifest("aa", session="local_55555555")  # contact = presence check, then resolve
+        self.assertEqual(self.world().contact("aa")[1], "manager not present")
+        self.manifest("aa", session="local_abcdef01")
+        self.assertEqual(self.world().contact("aa")[1], "ambiguous manager id")
 
 
 class Bounds(Base):

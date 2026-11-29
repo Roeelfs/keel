@@ -12,7 +12,6 @@ Rules: ../specs/2026-11-25-managers-coordinate.md
 """
 import argparse
 import datetime as dt
-import fcntl
 import json
 import os
 import re
@@ -21,6 +20,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+import jsonl_ledger as jl  # noqa: E402
 import program_family as pf  # noqa: E402
 import work_state_store as st  # noqa: E402
 
@@ -50,32 +50,9 @@ def ledger_path(programs=None):
 
 # ---------- the ledger ----------
 
-class _CoordLock:
-    """Exclusive flock on coordination.jsonl.lock; re-entrant within a process (a writer holds it across its
-    read-check-write, and append_row takes it again)."""
-    _held = {}
-
-    def __init__(self, programs=None):
-        self.path = ledger_path(programs) + ".lock"
-
-    def __enter__(self):
-        fh, n = self._held.get(self.path, (None, 0))
-        if n:
-            self._held[self.path] = (fh, n + 1)
-            return self
-        fh = open(self.path, "a")
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        self._held[self.path] = (fh, 1)
-        return self
-
-    def __exit__(self, *exc):
-        fh, n = self._held[self.path]
-        if n > 1:
-            self._held[self.path] = (fh, n - 1)
-            return
-        del self._held[self.path]
-        fcntl.flock(fh, fcntl.LOCK_UN)
-        fh.close()
+def _lock(programs=None):
+    """The coordination lock: jsonl_ledger's re-entrant flock on coordination.jsonl.lock."""
+    return jl.Lock(ledger_path(programs) + ".lock")
 
 
 def validate_row(r):
@@ -97,29 +74,13 @@ def validate_row(r):
 
 def append_row(row, programs=None):
     """Validate and append one row under the coordination lock. -> the row."""
-    validate_row(row)
-    with _CoordLock(programs):
-        with open(ledger_path(programs), "a") as fh:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
-    return row
+    return jl.append(ledger_path(programs), row, validate_row)
 
 
 def read_rows(programs=None):
-    """-> (valid rows in file order, count of skipped lines). A bad line is skipped, never fatal."""
-    rows, bad = [], 0
-    try:
-        with open(ledger_path(programs)) as fh:
-            for line in fh:
-                if not line.strip():
-                    continue
-                try:
-                    r = json.loads(line)
-                    validate_row(r)
-                    rows.append(r)
-                except (ValueError, st.SchemaError):
-                    bad += 1
-    except OSError:
-        pass
+    """-> (valid rows in file order, count of skipped lines). A bad line is skipped, never fatal; an unreadable
+    file reads as empty here (the peer view is advisory; admit.py consumes jsonl_ledger's source error)."""
+    rows, bad, _ = jl.read(ledger_path(programs), validate_row)
     return rows, bad
 
 
@@ -230,6 +191,12 @@ class World:
             return None, "no manager_session"
         if not self.manager_present(slug):
             return None, "manager not present"
+        return self.resolve(value)
+
+    def resolve(self, value):
+        """-> (full sessionId | None, why) for a `local_` id or a cli uuid naming exactly one session-index row.
+        No presence check: `contact` adds that for a program; a bare requester session is resolved as is."""
+        value = value or ""
         hit = LOCAL_RX.search(value)
         tok = re.match(r"\s*([0-9a-f]{8}-[0-9a-f-]{27,})", value)
         if hit:
@@ -558,7 +525,7 @@ def own(world, me, seam, repo, paths, session=""):
     """Record a seam. Refuses one whose paths overlap a non-abandoned peer's seam or bound paths. The check and the
     write run under the coordination lock, so two managers cannot both win. A retry keeps the original `since`."""
     import state_sources as ss
-    with _CoordLock(world.programs):
+    with _lock(world.programs):
         w = world.refresh()
         for p in w.peers(me):
             if w.abandoned(p):
@@ -615,7 +582,7 @@ def ask(world, me, to, item, text, session=""):
         raise st.SchemaError(f"{to} is folded into {owner or '(no owner)'}; ask {owner} instead")
     if world.owner(me) == to:
         raise st.SchemaError(f"{to} is your own fold family")
-    with _CoordLock(world.programs):
+    with _lock(world.programs):
         w = world.refresh()
         tid = active_thread(w, me, to, item)
         reused = bool(tid)
@@ -633,7 +600,7 @@ def ask(world, me, to, item, text, session=""):
 
 
 def answer(world, me, verb, tid, text, owner=None, session=""):
-    with _CoordLock(world.programs):
+    with _lock(world.programs):
         w = world.refresh()
         trows = _thread(w, tid)
         a, b = trows[0]["from"], trows[0]["to"]
@@ -694,7 +661,7 @@ def takeover(world, me, peer, item, text="", session="", children=None):
     owner = world.owner(peer)
     if owner != peer:
         raise st.SchemaError(f"{peer} is folded into {owner or '(no owner)'}; take over from {owner}")
-    with st._GraphLock(world.programs), _CoordLock(world.programs):
+    with st._GraphLock(world.programs), _lock(world.programs):
         w = world.refresh()
         if not w.abandoned(peer):
             raise st.SchemaError(f"{peer} is not abandoned (fresh or unreadable manifest, present manager, or a live "
