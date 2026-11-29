@@ -78,9 +78,9 @@ An Overseer verdict on a `spec` or `build` id never admits a review. The review 
 until a later row supersedes it or its `ceiling.expires` date passes. An expired verdict reads as `none`, so the
 gate files a fresh request. The receipt names the run dir, so two runs under one admit are visible.
 
-**Existing authorizations.** A review the Overseer already authorized on a `spec` id is not read by rule 1.
-Before the gate is enabled, the Overseer records each one as a `review` decision with the same terms and tells
-the owning manager the new id.
+**Existing authorizations.** A review the Overseer already authorized on a `spec` id is not read by rule 1 and
+is not carried forward: no verb lets the Overseer open a `review` decision. The gate files the request when
+that review starts, and the Overseer admits it with the terms it recorded on the `spec` id.
 
 ### 4. What the gate does in each state
 
@@ -295,7 +295,7 @@ through `SPEC_REVIEW_ADMIT_PY`. Nothing touches the live programs dir.
 | Entry points | The build PR lists every supported start and resume path of a review and shows each one reaches a checkpoint |
 | **Live proof** | Run through the installed skill path after the merge and pull. A real session runs `spec-review` on a new spec whose ticket has no census row. `why-gate` stops with a filed request, and its receipt says `stop`, with no `prompts/why-gate.md` in the run dir. The session sends the payload. The live `[Manager] Overseer` session sees the id in its queue and runs `admit.py amend` with `--review-tier light --lanes-max 3` on a spec that frames `standard`, with no gate fired. The requester reruns `why-gate`: the receipt says `proceed`, and `plan.json` shows tier `light`, three lanes and `plan.pre-ceiling.json` beside it. The review completes, and the report's lane plan matches. The ticket records both session ids, the skill dir and commit SHA, the admission id with its rows, both message receipts, both receipts and both plan files. A run from the worktree is a rehearsal and is labelled so |
 | Cold Overseer | On the installed skills, with the Overseer quiet for over three hours, a second manager's review stops as `ledger-only`. The ticket records who loaded the Overseer next, who decided, that the same run dir resumed, and the delay. Owner: the build owner. Close-by 2026-12-07 |
-| Carried authorizations | Before enablement the Overseer records each review it already authorized on a `spec` id as a `review` decision; `admit.py show` on the new id lists the terms. Owner: Overseer. Close-by 2026-12-07 |
+| Earlier authorizations | A review the Overseer authorized on a `spec` id before the gate stops once at `why-gate`; the Overseer admits the filed request with the same terms, and `admit.py show` on the new id lists them. Owner: Overseer. Close-by 2026-12-07 |
 | Spend bake | For the first five gated reviews: requested and executed lanes, the floor that won, the actual `lane-spend.json` total, and the time from request to resume. Owner: the build owner. Close-by 2026-12-14 |
 | Self-admit refused | In the same proof, the requesting session runs the printed `admit` command on its own id and gets `refused: a requester of <id> cannot decide it` |
 
@@ -348,7 +348,8 @@ Ruled 2026-11-29, founder, "Approve all four":
 Ruled 2026-11-29, founder, "Approve all three", on the decisions the review raised:
 
 5. One admit covers the ticket's review and its re-reviews until superseded or expired (§3).
-6. Reviews the Overseer already authorized on a `spec` id are carried forward as `review` decisions before
-   enablement (§3).
+6. Revised 2026-11-29, founder, "Approve": reviews the Overseer already authorized on a `spec` id are not
+   carried forward; the gate files the request and the Overseer admits it with the same terms (§3). The first
+   ruling, to carry them forward before enablement, had no verb to run it.
 7. Only the session the founder typed in may run the override; a relayed quote is refused by rule, not by code
    (§8).
