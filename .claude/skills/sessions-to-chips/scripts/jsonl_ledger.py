@@ -39,11 +39,16 @@ class Lock:
 
 
 def append(path, row, validate, lock_path=None):
-    """Validate, then append one row as a sorted-key JSON line under `lock_path` (default `<path>.lock`). -> row."""
+    """Validate, then append one row as a sorted-key JSON line under `lock_path` (default `<path>.lock`). -> row.
+    A last line without its newline gets one first, so the new row never shares a physical line with it."""
     validate(row)
+    line = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
     with Lock(lock_path or path + ".lock"):
-        with open(path, "a") as fh:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        with open(path, "ab+") as fh:
+            if fh.seek(0, 2):
+                fh.seek(-1, 2)
+                line = (b"" if fh.read(1) == b"\n" else b"\n") + line
+            fh.write(line)
     return row
 
 

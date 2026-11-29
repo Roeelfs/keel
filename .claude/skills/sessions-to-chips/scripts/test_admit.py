@@ -433,7 +433,12 @@ class Reading(Base):
         self.assertEqual((led.rows, led.bad, led.error), (1, 4, None))
         self.assertIn("4 unreadable rows skipped", ad.queue(NOW, self.dir))
         self.assertEqual(av.page_model(NOW, self.dir)["bad_rows"], 4)
-        self.assertEqual(aid_of(self.req("T-2"))[:13], "adm-20261125-")  # bad lines never refuse a write
+        with open(sc.ledger_path(self.dir), "rb") as fh:
+            before = fh.read()
+        with self.assertRaisesRegex(ad.Refused, "4 malformed ledger rows"):  # reads tolerate them; writers refuse
+            self.req("T-2")  # (pool spec 2026-12-01 §2)
+        with open(sc.ledger_path(self.dir), "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
     def test_15_reader_tells_missing_empty_malformed_and_unreadable_apart_and_writers_refuse_on_error(self):
         path = os.path.join(self.dir, "x.jsonl")

@@ -232,6 +232,8 @@ class Ledger:
             raise Refused(f"ledger unreadable: {self.error}")
         if self.legacy:
             raise Refused(NOT_MIGRATED)
+        if self.bad:
+            raise Refused(f"{self.bad} malformed ledger rows: every writer refuses until they are repaired")
 
 
 def subject(rows):
