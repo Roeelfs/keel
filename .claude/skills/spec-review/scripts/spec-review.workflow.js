@@ -76,6 +76,8 @@ function laneAgent(e, phaseName) {
   if (e.model) opts.model = e.model
   return opts
 }
+// A Fable lane carries its plan reason as the `Fable-why:` line the harness model gate requires.
+const roleHead = (e) => `ROLE: ${e.label}\n` + (e.fableWhy ? `Fable-why: ${e.fableWhy}\n` : '')
 const laneBrief = (file, extra) =>
   `Your complete, already-filled brief is the file ${file}. Read it now and follow it exactly, including its "Run contract": write your findings file and your envelope file first, then reply with the same envelope via StructuredOutput. Do not read other lanes' files.${extra || ''}`
 
@@ -114,7 +116,7 @@ async function prepare() {
 async function review() {
   phase('Review')
   const lanes = need('lanes')
-  const results = await parallel(lanes.map((e) => () => dispatch(`ROLE: ${e.label}\n${laneBrief(RUN + '/prompts/' + e.label + '.md')}`, laneAgent(e))))
+  const results = await parallel(lanes.map((e) => () => dispatch(`${roleHead(e)}${laneBrief(RUN + '/prompts/' + e.label + '.md')}`, laneAgent(e))))
   lanes.forEach((e, i) => { if (!results[i]) note(`${e.label}: FAILED (no result returned)`) })
   return { stage: 'review', runDir: RUN, returned: lanes.filter((e, i) => results[i]).map((e) => e.label), gateLog }
 }
@@ -127,7 +129,7 @@ async function review2() {
     { label: b.label, phase: 'Review', agentType: 'general-purpose', model: 'opus', schema: ENVELOPE })))
   briefs.forEach((b, i) => { if (!inv[i]) note(`${b.label}: FAILED (no result returned)`) })
   await parallel(repair.map((e) => () => dispatch(
-    `ROLE: ${e.label}\nYour earlier output ${RUN}/lanes/${e.label}.md did not answer these assigned questions: ${e.questions.join(', ')}. Read your brief ${RUN}/prompts/${e.label}.md (the question texts are in its Run contract), answer exactly those questions by appending to your findings file, then rewrite ${RUN}/envelopes/${e.label}.json with answered_questions and findings updated, and reply with it via StructuredOutput.`,
+    `${roleHead(e)}Your earlier output ${RUN}/lanes/${e.label}.md did not answer these assigned questions: ${e.questions.join(', ')}. Read your brief ${RUN}/prompts/${e.label}.md (the question texts are in its Run contract), answer exactly those questions by appending to your findings file, then rewrite ${RUN}/envelopes/${e.label}.json with answered_questions and findings updated, and reply with it via StructuredOutput.`,
     laneAgent(e))))
   return { stage: 'review2', runDir: RUN, drift: briefs.map((b) => b.label), repaired: repair.map((e) => e.label), gateLog }
 }
@@ -140,7 +142,7 @@ async function critics() {
   const cr = A.critics || []
   const ex = A.extractors || []
   const jobs = [
-    ...cr.map((e) => () => dispatch(`ROLE: ${e.label}\n${laneBrief(RUN + '/prompts/' + e.label + '.md')}`, laneAgent(e, 'Synthesize'))),
+    ...cr.map((e) => () => dispatch(`${roleHead(e)}${laneBrief(RUN + '/prompts/' + e.label + '.md')}`, laneAgent(e, 'Synthesize'))),
     // Fallback only: the Codex (luna) extraction of this lane's prose failed validation. Same prompt, run by a Claude lane.
     ...ex.map((e) => () => dispatch(
       `ROLE: codex-envelope-extractor\nYour complete brief is the file ${e.promptPath}; read it and follow it, with ONE change: ALSO write the envelope object to ${RUN}/envelopes/${e.label}.json (the file is the deliverable the pipeline checks) and reply with it via StructuredOutput.`,

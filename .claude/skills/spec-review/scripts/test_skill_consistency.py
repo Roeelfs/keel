@@ -116,12 +116,12 @@ class ManifestTests(unittest.TestCase):
         # currency runs in a hotfix only when the dependencyChange gate fired.
         self.assertEqual(hotfix, {"codebase-verifier", "critic-hotfix", "codex-frontier", "architecture-auditor"})
 
-    def test_fable_judge_is_critical_only_beside_astra(self):
-        # 2026-11-10: fable reopened for the critical-tier final-gate judge lane only.
+    def test_fable_judge_is_opt_in_only_beside_astra(self):
+        # 2026-11-29: Fable is in no tier's default set; lanePlan.add at critical with a strong reason only.
         fable = [e for e in run_dir.all_entries(MANIFEST) if e.get("model") == "fable"]
         self.assertEqual([e["label"] for e in fable], ["fable-frontier-judge"])
         e = fable[0]
-        self.assertEqual((e["kind"], e["agentType"], e["profiles"], e["gate"]), ("critic", "critic", ["full"], None))
+        self.assertEqual((e["kind"], e["agentType"], e["profiles"], e["gate"]), ("critic", "critic", [], None))
         self.assertEqual(MANIFEST["tiers"]["critical"]["profile"], "full")
         self.assertIn("full", next(x for x in MANIFEST["lanes"] if x["label"] == "codex-frontier")["profiles"])
 

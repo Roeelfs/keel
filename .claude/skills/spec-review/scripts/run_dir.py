@@ -1132,7 +1132,28 @@ def cmd_check_report(a):
 # --------------------------------------------------------------------------
 # plan: tier + gates + lanePlan -> the one resolved manifest and lane plan
 # --------------------------------------------------------------------------
-SLIM = ("label", "kind", "agentType", "model", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles")
+SLIM = ("label", "kind", "agentType", "model", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles", "fableWhy")
+
+# 2026-11-29 (founder): "fable 5.2 on spec review and in general need a very good reason to activate".
+# A Fable lane is never in a tier's default set: it runs only when lanePlan.add names it at tier
+# critical with a reason of FABLE_WHY_MIN_LEN+ chars that says why Opus 5.5 (beside Astra) is not
+# enough. The reason rides the dispatch as its `Fable-why:` line, which the harness model gate
+# (agent-prompt-normalizer.py, same length and Opus rule) requires on every Fable call.
+FABLE_WHY_MIN_LEN = 80
+
+
+def fable_add_errors(lanes, tier, add, why):
+    errors = []
+    for label in add:
+        if lanes.get(label, {}).get("model") != "fable":
+            continue
+        reason = str(why.get(label) or "")
+        if tier != "critical":
+            errors.append(f"lanePlan: {label} (Fable) runs only at tier critical")
+        if len(reason) < FABLE_WHY_MIN_LEN or "opus" not in reason.lower():
+            errors.append(f"lanePlan: {label} (Fable) needs a very good reason: lanePlan.reasons.{label} must be "
+                          f"{FABLE_WHY_MIN_LEN}+ chars and say why Opus 5.5 beside the Astra judge cannot settle this spec")
+    return errors
 
 
 FLOOR_GATES = ("security", "cutover")
@@ -1226,6 +1247,7 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
     for label in why:
         if label not in lanes:
             errors.append(f"lanePlan.reasons: unknown lane label {label}")
+    errors += fable_add_errors(lanes, tier, add, why)
     run, skipped, reasons = [], [], {}
     for e in lanes.values():
         g = fired_gate(e, gates)
@@ -1259,6 +1281,7 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
     over = [f"{len(run)} lanes planned over maxLanes {budget['maxLanes']}"] if len(run) > budget["maxLanes"] else []
     over += [f"{len(codex)} Codex lanes planned over maxCodexLanes {budget['maxCodexLanes']}"] if len(codex) > budget["maxCodexLanes"] else []
     slim = lambda e: {k: e[k] for k in SLIM if k in e}
+    run = [{**e, "fableWhy": reasons[e["label"]]} if e.get("model") == "fable" else e for e in run]
     return {"tier": tier, "profile": profile, "gates": gates, "budget": budget, "overBudget": over,
             "planned": len(run), "plannedCodex": len(codex), "laneReasons": reasons,
             "run": [slim(e) for e in run], "skipped": skipped,
