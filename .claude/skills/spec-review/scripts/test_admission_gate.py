@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for stage.admission_gate: the spec-review admission check, end to end through the real admit.py.
 Rules: ../../sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md (Tests 1-21) and
-../../sessions-to-chips/specs/2026-12-01-parked-work-pool.md (Tests 22-25).
+../../sessions-to-chips/specs/2026-12-01-parked-work-pool.md (Tests 22-27).
 
 Isolation: every test runs on its own temp programs dir (WORK_STATE_PROGRAMS), temp run dirs, and the worktree's
 admit.py through SPEC_REVIEW_ADMIT_PY. The store paths admit.py reads are pointed at a temp root before import."""
@@ -559,6 +559,12 @@ class Gate(unittest.TestCase):
         self.assertEqual((rc, out["admission"]), (1, "refused"), out)
         self.assertIn(f"skip_pool: {pid} was a pool item; starting it is a fused start", self.text(out))
         self.assertEqual(self.ledger_bytes(), before)
+        run3, _ = self.run_dir("run3")  # a fresh ticket: the override writes its ruling and nothing else
+        rc, out = self.why(run3, "--ticket", "T-24f", "--admission-override", "Prod is down", "--skip-pool", "money")
+        self.assertEqual((rc, out["admission"]), (0, "override"), out)
+        fresh = [r for r in self.rows() if r.get("ticket") == "T-24f"]
+        self.assertEqual([(r["verb"], r["skip_pool"], r["kind"]) for r in fresh], [("ruling", "money", "review")])
+        self.assertEqual(self.receipts(run3)[-1]["id"], fresh[0]["id"])
 
     def test_25_fused_start_review_is_filed_on_the_cut_ticket_and_admitted_through_the_gate(self):
         self.ready()
@@ -569,6 +575,11 @@ class Gate(unittest.TestCase):
         run, _ = self.run_dir()
         member = self.pending(run, "T-25")
         self.decide("join", member, reason="same work", into=pid)
+        before = self.ledger_bytes()
+        with self.assertRaisesRegex(ad.Refused, f"cut ticket T-25 is the ticket of fused review request {member}"):
+            self.decide("admit", pid, reason="enough reasons", supersede="start", owner="core-manager",
+                        cut_ticket="T-25", ceiling={"cut": "one cut"})
+        self.assertEqual(self.ledger_bytes(), before)
         out = self.decide("admit", pid, reason="enough reasons", supersede="start", owner="core-manager",
                           cut_ticket="T-25-cut", ceiling={"cut": "one cut"})
         self.assertEqual(out[0], f"{pid} admitted; fused {member}; owner core-manager; cut ticket T-25-cut")
@@ -585,6 +596,28 @@ class Gate(unittest.TestCase):
         self.assertEqual((rc, out["admission"]), (0, "proceed"), out)
         r = self.receipts(owner_run)[-1]
         self.assertEqual((r["id"], r["key"]["ticket"], r["decision"]), (cut, "T-25-cut", "proceed"))
+
+    def test_26_check_refuses_skip_pool_and_override_instead_of_dropping_them(self):
+        self.ready()
+        run, _ = self.run_dir()
+        ts.why_envelope(run)
+        for extra in (["--skip-pool", "money"], ["--admission-override", "Now", "--skip-pool", "money"],
+                      ["--admission-override", "Now"]):
+            rc, out = self.why(run, "--check", *extra)
+            self.assertEqual(rc, 1, (extra, out))
+            self.assertIn("--check takes neither --admission-override nor --skip-pool", out["errors"][0])
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.receipts(run), [])
+
+    def test_27_a_refused_override_on_a_fresh_ticket_leaves_the_ledger_unchanged(self):
+        self.ready()
+        for i, extra in enumerate(([], ["--skip-pool", "money"])):
+            run, _ = self.run_dir(f"run{i}")
+            before = self.ledger_bytes()
+            rc, out = self.why(run, "--ticket", f"T-27-{i}", "--admission-override", "x" * 2001, *extra)
+            self.assertEqual((rc, out["admission"]), (1, "refused"), out)
+            self.assertEqual(self.ledger_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

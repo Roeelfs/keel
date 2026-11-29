@@ -363,6 +363,9 @@ def why_skip_reason(run, a):
 def cmd_why_gate(a):
     run = Path(a.run)
     rec = rd.read_json(why_path(run)) or {}
+    if a.check and (a.skip_pool or a.admission_override is not None):
+        return rd.emit({"ok": False, "errors": ["--check takes neither --admission-override nor --skip-pool: rerun "
+                                                "why-gate without --check to record an override"]}, False)
     if a.check:
         if load_state(run).get("admission") == "stopped":
             return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["admission"], "errors": [STOPPED]}, False)
@@ -568,8 +571,10 @@ def admission_gate(run, a, checkpoint, override=None):
 
     if not path.is_file():
         return done("skipped", f"no admission layer at {path}", [f"admission: skipped (no admission layer at {path})"])
+    # An override only reads (--no-file): its one write is the ruling, so a refused ruling leaves the ledger unchanged.
     rc, v, err = admit_call(path, "gate", ["--session", requester, "--ticket", key["ticket"], "--track", key["track"],
-                                           "--kind", "review", *filing(run, a, plan)])
+                                           "--kind", "review", *filing(run, a, plan),
+                                           *(["--no-file"] if override is not None else [])])
     if v is None:
         why = f"refused: admit.py gate failed: {rc} {err}".rstrip()
         return done("refused", why, [why])
