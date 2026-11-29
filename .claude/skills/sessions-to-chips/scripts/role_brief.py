@@ -44,6 +44,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 SKILL = os.path.dirname(HERE)
 ROLE = os.path.join(SKILL, "references", "role.md")
 PUBLIC_LEDGER = os.path.join(SKILL, "references", "rulings-ledger.md")
+OVERSEER_DUTIES = os.path.join(SKILL, "references", "overseer.md")  # joins the role version for slug `overseer` only
 CHANGE = re.compile(r"^-\s+(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?Z)?)\s*\|\s*(.+)$")
 FIRST_LOAD_CHANGES = 10
 DELTA_CAP = 12
@@ -51,7 +52,7 @@ DIGEST_SHOW = 3
 DIGEST_WIDTH = 160
 PIPE_SETTLE_S = 0.3  # time for a `| head -N` reader to exit before the end-of-brief probe write
 HOLDER_WINDOW_S = 3 * 3600  # a manager seen this recently still holds its program (wakes are capped at 2700 s)
-ROLE_LABELS = ("role", "overlay")  # sources whose `## Changes` lines are role changes; the ledgers carry rulings
+ROLE_LABELS = ("role", "overlay", "overseer")  # sources whose `## Changes` lines are role changes; the ledgers carry rulings
 
 
 def overlay_dir():
@@ -64,11 +65,14 @@ def programs_dir():
                                                                  "programs")
 
 
-def role_sources():
-    """[(label, path)] in hash order. The overlay entries may be absent; an absent file hashes as `absent`."""
+def role_sources(slug=None):
+    """[(label, path)] in hash order. The overlay entries may be absent; an absent file hashes as `absent`.
+    The Overseer's duties (`overseer.md`) are a source for slug `overseer` only, so a duties change re-versions the
+    Overseer's ack and no other manager's."""
     ov = overlay_dir()
     return [("role", ROLE), ("ledger", PUBLIC_LEDGER),
-            ("rulings", os.path.join(ov, "rulings-ledger.md")), ("overlay", os.path.join(ov, "role-overlay.md"))]
+            ("rulings", os.path.join(ov, "rulings-ledger.md")), ("overlay", os.path.join(ov, "role-overlay.md"))] + \
+        ([("overseer", OVERSEER_DUTIES)] if slug == "overseer" else [])
 
 
 def _read(path):
@@ -79,10 +83,10 @@ def _read(path):
         return None
 
 
-def role_version(sources=None):
+def role_version(sources=None, slug=None):
     """-> (version, {label: sha12 | "absent"}). Pure over the files' bytes."""
     total, shas = hashlib.sha256(), {}
-    for label, path in sources or role_sources():
+    for label, path in sources or role_sources(slug):
         data = _read(path)
         shas[label] = hashlib.sha256(data).hexdigest()[:12] if data is not None else "absent"
         total.update(f"{label}\0{shas[label]}\n".encode())
@@ -355,6 +359,18 @@ def peers_lines(slug, session, now, programs=None):
                     f"`coordinate.py peers --program {slug}` by hand."], True
 
 
+def admissions_lines(slug, session, now, programs=None):
+    """admit.admissions_block: own admissions (or the Overseer's queue) and the week's NOW list. Display only;
+    phase 1 gates nothing. -> (lines, degraded)."""
+    try:
+        sys.path.insert(0, HERE)
+        import admit
+        return ["", admit.admissions_block(slug, session, now, programs or programs_dir())], False
+    except Exception as exc:  # a broken admission view degrades the load; it never blocks it
+        return ["", f"Admissions unreadable ({type(exc).__name__}: {str(exc)[:120]}); run "
+                    f"admit.py mine --program {slug} by hand."], True
+
+
 def overlay_card():
     text = _text(dict(role_sources())["overlay"])
     return _section(text, "Role card") if text else ""
@@ -362,7 +378,8 @@ def overlay_card():
 
 def brief(slug, session, now, programs=None, run=subprocess.run):
     """-> (text, version, shas, degraded). Writes nothing."""
-    version, shas = role_version()
+    version, shas = role_version(slug=slug)
+    sources = role_sources(slug)
     ack = read_ack(slug, programs)
     since = parse_when((ack or {}).get("loaded_at")) if ack and ack.get("session_id") in (None, session) else None
     role_text = _text(ROLE)
@@ -371,16 +388,21 @@ def brief(slug, session, now, programs=None, run=subprocess.run):
             else "first load in this session")
     out = [f"Manager role v{version} for {slug}, loaded {now:%Y-%m-%dT%H:%M:%SZ} ({last}); a truncated read "
            "records nothing.",
-           digest_line(since),
+           digest_line(since, sources),
            "Read top to bottom and do the wake steps in order."]
     out += health_lines(slug, programs, run, session, now)
     peers, bad_peers = peers_lines(slug, session, now, programs)
     out += peers
-    changes = delta_lines(since, kinds=("role",))  # rulings print in their own block below
+    admissions, bad_adm = admissions_lines(slug, session, now, programs)
+    out += admissions
+    changes = delta_lines(since, sources, kinds=("role",))  # rulings print in their own block below
     out += ["", f"Changes since your last load ({'all recent' if since is None else len(changes)}):"] + (changes or ["- none"])
     card = _section(role_text, "Role card") if role_text else f"ROLE CARD UNREADABLE: {ROLE}"
     ov = overlay_card()
     out += ["", "Role card:", card] + (["", "This machine's role notes:", ov] if ov else [])
+    if slug == "overseer":
+        duties = _text(OVERSEER_DUTIES)
+        out += ["", "Overseer duties:", _section(duties, "Duties") if duties else f"DUTIES UNREADABLE: {OVERSEER_DUTIES}"]
     rulings, bad = rulings_block(since)
     out += [""] + rulings
     steps = _section(role_text, "Wake steps") if role_text else ""
@@ -393,7 +415,7 @@ def brief(slug, session, now, programs=None, run=subprocess.run):
             f"python3 {HERE}/role_brief.py --check-report {programs_dir() if programs is None else programs}/{slug}.state.md)"]
     ctx, bad_ctx = context_brief(slug, since, now, run)
     out += ["", "----- context brief -----", ctx]
-    return "\n".join(out), version, shas, degraded or bad or bad_ctx or bad_peers
+    return "\n".join(out), version, shas, degraded or bad or bad_ctx or bad_peers or bad_adm
 
 
 # ---------- the load ----------
@@ -559,7 +581,7 @@ def main(argv=None):
     mode.add_argument("--check-report", metavar="STATE_FILE")
     args = ap.parse_args(argv)
     if args.version:
-        version, shas = role_version()
+        version, shas = role_version(slug=args.program)
         print(json.dumps({"version": version, "sources": shas}))
         return 0
     if args.check_staged:
@@ -570,12 +592,12 @@ def main(argv=None):
         ap.error("--program <slug> is required")
     now = dt.datetime.now(dt.timezone.utc)
     if args.status:
-        version, _ = role_version()
+        version, _ = role_version(slug=args.program)
         ack = read_ack(args.program)
         st = ack_status(ack, version, args.session or None)
         since = parse_when((ack or {}).get("loaded_at")) if st not in ("missing", "new_session") else None
         print(json.dumps({"status": st, "version": version, "ack": ack,
-                          "delta": [] if st == "current" else delta_lines(since)}))
+                          "delta": [] if st == "current" else delta_lines(since, role_sources(args.program))}))
         return 0
     text, version, shas, degraded = brief(args.program, args.session, now)
     if not emit(text, version):

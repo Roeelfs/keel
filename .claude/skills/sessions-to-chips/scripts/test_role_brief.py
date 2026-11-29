@@ -202,6 +202,71 @@ class Load(Base):
         self.assertIn("Other managers unreadable (RuntimeError: boom)", text)
         self.assertTrue(degraded)
 
+    def _admissions_brief(self, slug):
+        import coordinate
+        now = dt.datetime(2026, 11, 5, 12, tzinfo=dt.timezone.utc)
+        with mock.patch.object(coordinate, "peers_block", return_value="Other managers (0 live, 0 abandoned):"), \
+                mock.patch.object(rb, "context_brief", return_value=("ctx", False)):
+            return rb.brief(slug, "s1", now, self.programs)
+
+    def _admit(self):
+        import admit
+        _write(os.path.join(self.programs, "demo.json"), json.dumps({"program": "demo", "goal": "g"}))
+        now = dt.datetime(2026, 11, 5, 11, tzinfo=dt.timezone.utc)
+        out = admit.request(now, "", "T-1", "core", "spec", "a new spec", "why", "cut", 1, program="demo",
+                            programs=self.programs, rows={})
+        return admit, now, next(ln.split()[1] for ln in out if ln.startswith("id adm-"))
+
+    def test_the_admissions_block_prints_after_the_peer_view(self):
+        _, _, aid = self._admit()
+        text, _, _, degraded = self._admissions_brief("demo")
+        self.assertFalse(degraded)
+        self.assertIn("Admissions (advisory: phase 1 gates nothing)", text)
+        self.assertIn(f"- {aid} spec T-1 core 1h [pending] — a new spec", text)
+        self.assertLess(text.index("Other managers (0 live"), text.index("Admissions (advisory"))
+        self.assertLess(text.index("Admissions (advisory"), text.index("Role card:"))
+
+    def test_a_broken_admissions_ledger_degrades_the_load_without_blocking_it(self):
+        os.mkdir(os.path.join(self.programs, "admissions.jsonl"))
+        text, version, _, degraded = self._admissions_brief("demo")
+        self.assertTrue(degraded)
+        self.assertIn("Admissions unreadable (RuntimeError: ledger unreadable", text)
+        self.assertIn("run admit.py mine --program demo by hand.", text)
+        self.assertIn("Role card:", text)
+        self.assertIn(f"AT-WAKE line: Role: v{version}", text)
+
+    def test_the_overseer_block_lists_a_founder_ruling_on_an_id_it_answered(self):
+        admit, now, aid = self._admit()
+        admit.decide(now, "", "park", "overseer", aid, "not this week", revisit_when="next week",
+                     programs=self.programs, rows={})
+        admit.ruling(now, "", "admit", "Do it now", "the founder overrode the park", aid, programs=self.programs, rows={})
+        duties = os.path.join(self.tmp, "overseer.md")
+        _write(duties, "# Overseer\n## Duties\n- decide the queue\n## Changes\n- 2026-11-04 | duties written\n")
+        with mock.patch.object(rb, "OVERSEER_DUTIES", duties):
+            text, version, shas, degraded = self._admissions_brief("overseer")
+            self.assertEqual(version, rb.role_version(slug="overseer")[0])
+            self.assertNotEqual(version, rb.role_version(slug="demo")[0])
+        self.assertFalse(degraded)
+        self.assertIn("overseer", shas)
+        self.assertNotIn("overseer", rb.role_version(slug="demo")[1])
+        self.assertIn("Founder rulings this week on ids you answered (1):", text)
+        self.assertIn(f"- {aid} spec T-1 core 1h [ruled: admit]", text)
+        self.assertIn("Overseer duties:\n- decide the queue", text)
+        self.assertIn("[role] duties written", text)
+
+    def test_a_role_load_re_points_the_overseer_manifest_to_the_loading_session(self):
+        path = os.path.join(self.programs, "overseer.json")
+        _write(path, json.dumps({"program": "overseer", "goal": "g", "manager_session": "local_0ld0ld00",
+                                 "updated_at": "2026-11-01T00:00:00Z"}))
+        now = dt.datetime(2026, 11, 5, 12, tzinfo=dt.timezone.utc)
+        with mock.patch.object(rb, "own_ids", return_value={"local_0e0e0e0e"}):
+            self.assertEqual(rb.claim_owner("overseer", "local_0e0e0e0e", now, self.programs, rows={}),
+                             ("overseer", None))
+        with open(path) as fh:
+            m = json.load(fh)
+        self.assertEqual(m["manager_session"], "local_0e0e0e0e")
+        self.assertNotEqual(m["updated_at"], "2026-11-01T00:00:00Z")
+
     def test_page_stale_line(self):
         base = os.path.join(self.programs, "demo")
         _write(base + ".state.html", "x")
