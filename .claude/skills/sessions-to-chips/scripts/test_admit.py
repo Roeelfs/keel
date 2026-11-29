@@ -587,5 +587,154 @@ class Index(Base):
         self.assertTrue(ad.write_index(NOW, self.dir).startswith("index: not written: programs dir is not the store's"))
 
 
+S1, S2 = "local_5e551001", "local_5e551002"
+
+
+class Gate(Base):
+    """The spec-review gate's read (spec 2026-11-30-spec-review-admission-check.md §3, §4, §6, §7)."""
+
+    def ready(self):
+        self.manifest("overseer", live=False)
+        open(sc.ledger_path(self.dir), "a").close()
+
+    def gate(self, ticket="T-9", session=S1, now=NOW):
+        return ad.gate_view(now, session, ticket, "core", "review", "spec review: x", "why", "cut", 3,
+                            programs=self.dir, rows=self.rows)
+
+    def census(self, ticket, verdict="park", **kw):
+        if verdict == "park":
+            kw.setdefault("revisit_when", "later")
+            kw.setdefault("rank", "PARKED")
+        out = self.rule(verdict=verdict, new={"ticket": ticket, "track": "core", "kind": "census", "blocks": []}, **kw)
+        return out[0].split()[0]
+
+    def review_req(self, ticket, session=S1):
+        return aid_of(ad.request(NOW, session, ticket, "core", "review", "w", "why", "cut", 2, programs=self.dir,
+                                 rows=self.rows))
+
+    def ledger_bytes(self):
+        p = sc.ledger_path(self.dir)
+        if os.path.isdir(p):
+            return "dir"
+        with open(p, "rb") as fh:
+            return fh.read()
+
+    def test_23_gate_view_resolves_review_id_then_standing_ruling_then_none(self):
+        self.ready()
+        v = self.gate("T-1")
+        self.assertEqual((v["state"], v["filed"], v["rule"], v["subject_kind"]), ("pending", "new", "id", "review"))
+        cid = self.census("T-2", verdict="admit", rank="NOW")
+        v = self.gate("T-2")
+        self.assertEqual((v["id"], v["rule"], v["state"], v["verdict"], v["decided_by"]),
+                         (cid, "standing", "ruled", "admit", "founder"))
+        rid = self.review_req("T-2", session=S2)
+        self.decide("park", rid, reason="not now", revisit_when="next week")
+        v = self.gate("T-2")
+        self.assertEqual((v["id"], v["rule"], v["state"], v["revisit_when"]), (rid, "id", "parked", "next week"))
+        pid = self.census("T-3")
+        wid = self.review_req("T-3")
+        ad.withdraw(NOW, S1, wid, "dropped", programs=self.dir, rows=self.rows)
+        v = self.gate("T-3")
+        self.assertEqual((v["id"], v["rule"], v["state"], v["verdict"], v["rank"]), (pid, "standing", "ruled", "park", "PARKED"))
+
+    def test_24_gate_view_ignores_spec_and_build_verdicts_for_a_review(self):
+        self.ready()
+        sid = aid_of(self.req("T-4", kind="spec", program=None, session=S2))
+        self.decide("admit", sid)
+        self.rule(new={"ticket": "T-4", "track": "core", "kind": "build", "blocks": []})
+        v = self.gate("T-4")
+        self.assertEqual((v["state"], v["filed"], v["subject_kind"]), ("pending", "new", "review"))
+        self.assertNotEqual(v["id"], sid)
+
+    def test_25_decide_refuses_a_requester_session_and_an_empty_session(self):
+        self.ready()
+        aid = self.review_req("T-5", session=S1)
+        for session in (S1, ""):
+            with self.subTest(session=session), self.assertRaisesRegex(ad.Refused, f"a requester of {aid} cannot decide it"):
+                ad.decide(NOW, session, "admit", "overseer", aid, "r", programs=self.dir, rows=self.rows)
+        self.assertEqual(sc.state(self.led().ids[aid], NOW), "pending")
+        self.decide("admit", aid)
+        self.assertEqual(sc.state(self.led().ids[aid], NOW), "admitted")
+
+    def test_26_gate_writes_nothing_on_an_answer_or_a_refusal_and_names_each_source_outcome(self):
+        import subprocess
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty)
+        v = ad.gate_view(NOW, S1, "T-6", "core", "review", "w", "y", "c", 1, programs=empty, rows={})
+        self.assertEqual((v["source"], v["state"]), ("no_overseer", "none"))
+        self.assertEqual(os.listdir(empty), [])
+        self.manifest("overseer", live=False)
+        with self.assertRaises(ad.GateRefused) as cm:
+            self.gate("T-6")
+        self.assertEqual((cm.exception.source, str(cm.exception)),
+                         ("ledger_missing", "ledger missing while the overseer program exists"))
+        self.assertFalse(os.path.exists(sc.ledger_path(self.dir)))
+        open(sc.ledger_path(self.dir), "a").close()
+        v = self.gate("T-6")
+        self.assertEqual((v["source"], v["filed"], v["ledger_rows"]), ("ok", "new", 1))
+        aid = v["id"]
+        before = self.ledger_bytes()
+        self.assertEqual((self.gate("T-6")["filed"], self.ledger_bytes()), (None, before))
+        self.decide("admit", aid)
+        before = self.ledger_bytes()
+        v = self.gate("T-6", session=S2)
+        self.assertEqual((v["state"], self.ledger_bytes()), ("admitted", before))
+        def malformed():
+            with open(sc.ledger_path(self.dir), "a") as fh:
+                fh.write("not json\n")
+        cases = {"no_identity": lambda: None, "malformed_rows": malformed,
+                 "not_migrated": lambda: shutil.copyfile(SEED, sc.ledger_path(self.dir)),
+                 "ledger_unreadable": lambda: (os.remove(sc.ledger_path(self.dir)), os.mkdir(sc.ledger_path(self.dir)))}
+        for source, setup in cases.items():
+            with self.subTest(source=source):
+                setup()
+                before = self.ledger_bytes()
+                with self.assertRaises(ad.GateRefused) as cm:
+                    self.gate("T-7", session="" if source == "no_identity" else S1)
+                self.assertEqual(cm.exception.source, source)
+                self.assertEqual(self.ledger_bytes(), before)
+        env = dict(os.environ, WORK_STATE_PROGRAMS=self.dir)
+        args = [sys.executable, os.path.join(HERE, "admit.py"), "gate", "--json", "--session", S1, "--ticket", "T-7",
+                "--what", "w", "--why-now", "y", "--smallest-cut", "c", "--est-lanes", "1"]
+        p = subprocess.run(args, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, 1)
+        out = json.loads(p.stdout)
+        self.assertEqual((out["ok"], out["source"]), (False, "ledger_unreadable"))
+        self.assertTrue(out["output"][0].startswith("refused: ledger unreadable: "))
+        p = subprocess.run(args, capture_output=True, text=True, env=dict(env, WORK_STATE_PROGRAMS=empty), timeout=60)
+        self.assertEqual((p.returncode, json.loads(p.stdout)["source"], json.loads(p.stdout)["ok"]), (0, "no_overseer", True))
+
+    def test_27_gate_files_once_when_a_verdict_lands_first_and_joins_a_second_requester(self):
+        self.ready()
+        a = self.gate("T-8")["id"]
+        self.decide("admit", a)
+        v = self.gate("T-8", session=S2)
+        self.assertEqual((v["id"], v["state"], v["filed"]), (a, "admitted", None))
+        self.assertEqual([x for x, rs in self.led().ids.items() if sc.subject(rs)["ticket"] == "T-8"], [a])
+        b = self.gate("T-9")["id"]
+        v = self.gate("T-9", session=S2)
+        self.assertEqual((v["id"], v["state"], v["filed"], v["requester"]), (b, "pending", "joined", True))
+        self.assertEqual(sc.requesters(self.led().ids[b]), [(None, S1), (None, S2)])
+        self.assertIsNone(self.gate("T-9", session=S2)["filed"])
+        with self.assertRaisesRegex(ad.Refused, "cannot decide it"):
+            ad.decide(NOW, S2, "admit", "overseer", b, "r", programs=self.dir, rows=self.rows)
+        self.assertEqual(len([x for x, rs in self.led().ids.items() if sc.subject(rs)["ticket"] == "T-9"]), 1)
+        out = self.decide("admit", b)
+        self.assertEqual(len([ln for ln in out if ln.startswith("ledger-only: local_5e5510")]), 2)
+
+    def test_28_expired_ceiling_reads_as_none(self):
+        self.ready()
+        old = self.gate("T-10")["id"]
+        self.decide("admit", old, ceiling={"expires": "2026-11-24"})
+        v = self.gate("T-10")
+        self.assertEqual((v["state"], v["filed"]), ("pending", "new"))
+        self.assertNotEqual(v["id"], old)
+        self.assertEqual(sc.state(self.led().ids[old], NOW), "admitted")
+        today = self.gate("T-11")["id"]
+        self.decide("amend", today, ceiling={"expires": "2026-11-25", "lanes_max": 3})
+        v = self.gate("T-11")
+        self.assertEqual((v["id"], v["state"], v["ceiling"]), (today, "amended", {"expires": "2026-11-25", "lanes_max": 3}))
+
+
 if __name__ == "__main__":
     unittest.main()

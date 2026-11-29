@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""admit.py - the Overseer's admission ledger and week file: advisory in phase 1, nothing here gates anything.
+"""admit.py - the Overseer's admission ledger and week file: spec reviews are gated by spec-review's admission check
+(the `gate` verb); everything else is advisory.
 
 Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`) and of the week file
 (`<programs>/overseer.week.json`), the verbs and their transport, the role-load block
 (`admissions_block`, printed by role_brief.py), the index page model (`page_model`, read by state_index.py) and
-the one-time seed migration. The row and week schemas and derived state live in admit_schema.py (split only for
+the one-time seed migration, and `gate_view` (the `gate` verb spec-review's admission check runs as a subprocess,
+reading one JSON object; rules: ../specs/2026-11-30-spec-review-admission-check.md). The row and week schemas and derived state live in admit_schema.py (split only for
 the 800-line cap). It reuses jsonl_ledger (lock and line handling), coordinate.World (contact identity
 and fold owners) and work_state_store (key checks, timestamps).
 Lock order: admissions.jsonl.lock only. Manifests and the session index are read without locks.
@@ -122,9 +124,10 @@ def _doorbell_overseer(world, aid, who, s, what):
     return _payload(target, msg)
 
 
-def request(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, program=None,
-            track_step=None, blocks=(), programs=None, rows=None):
-    """Write one request (or join the open id) and print prior verdicts, never applying them. -> output lines."""
+def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, program=None,
+          track_step=None, blocks=(), programs=None, rows=None):
+    """Write one request (or join the open id) and print prior verdicts, never applying them.
+    -> (id, "new" | "joined" | None for an id already open to this requester, output lines)."""
     ticket = (ticket or "").strip()
     if kind not in KINDS:
         raise Refused(f"kind: one of {KINDS}")
@@ -145,7 +148,7 @@ def request(now, session, ticket, track, kind, what, why_now, smallest_cut, est_
             aid, rs = open_
             out.append(f"id {aid} already open; no new row")
             out.append(_doorbell_overseer(world, aid, who, subject(rs), what))
-            return out
+            return aid, None, out
         aid = open_[0] if open_ else _new_id(led, now)
         first = next((r for r in open_[1] if r["verb"] == "request"), None) if open_ else None
         deadline = first["deadline"] if first else st.now_iso(now.timestamp() + window_h(programs) * 3600)
@@ -167,7 +170,95 @@ def request(now, session, ticket, track, kind, what, why_now, smallest_cut, est_
             out.append(f"id {aid}")
         out.append(_doorbell_overseer(world, aid, who, r, what))
         out.append(write_index(now, programs))
-    return out
+    return aid, "joined" if open_ else "new", out
+
+
+def request(*args, **kw):
+    """Write one request (or join the open id) and print prior verdicts, never applying them. -> output lines."""
+    return _file(*args, **kw)[2]
+
+
+# ---------- the spec-review gate's read: what the ledger says about one (ticket, kind) ----------
+
+class GateRefused(Refused):
+    def __init__(self, source, text):
+        super().__init__(text)
+        self.source = source
+
+
+def _expired(d, now):
+    exp = (d.get("ceiling") or {}).get("expires")
+    return bool(exp) and effective(d) in ("admit", "amend") and now.strftime("%Y-%m-%d") > exp
+
+
+def _answer(led, ticket, kind, now):
+    """First match wins (spec 2026-11-30 §3): the latest-opened non-withdrawn id of this kind for the ticket, else
+    the latest founder ruling whose subject kind is this kind or census. -> (id, rows, rule) or (None, None, None)."""
+    mine = [(a, rs) for a, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
+    ids = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] == kind and state(rs, now) != "withdrawn"],
+                 key=lambda x: subject(x[1])["ts"])
+    if ids:
+        return ids[-1] + ("id",)
+    ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in (kind, "census") and state(rs, now) == "ruled"],
+                   key=lambda x: last_decision(x[1])["ts"])
+    return ruled[-1] + ("standing",) if ruled else (None, None, None)
+
+
+def _view(aid, rs, rule, now, session, world):
+    v = {"id": aid, "rule": rule, "state": "none", "verdict": None, "decided_by": None, "decision_ts": None,
+         "ceiling": None, "changes": None, "reason": None, "revisit_when": None, "rank": None, "quote": None,
+         "deadline": None, "subject_kind": None, "requester": False, "ruling_cmd": None}
+    if not aid:
+        return v
+    d = last_decision(rs) or {}
+    if d and _expired(d, now):
+        return dict(v, reason=f"{aid} expired on {d['ceiling']['expires']}")
+    req = next((r for r in rs if r["verb"] == "request"), {})
+    v.update(state=state(rs, now), verdict=effective(d) if d else None, decided_by=d.get("decided_by"),
+             decision_ts=d.get("ts"), ceiling=d.get("ceiling"), changes=d.get("changes"), reason=d.get("reason"),
+             revisit_when=d.get("revisit_when"), rank=d.get("rank"), quote=d.get("quote"),
+             deadline=req.get("deadline"), subject_kind=subject(rs)["kind"],
+             requester=bool(session) and _same_requester(rs, None, session, world),
+             ruling_cmd=f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill --quote \"<founder's words>\" "
+                        "--reason \"…\"")
+    return v
+
+
+def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, programs=None, rows=None):
+    """One locked operation: read what the ledger says about (ticket, kind); file the request when it says nothing,
+    join a pending or timed-out id the caller is not yet on, and write nothing otherwise. Raises GateRefused
+    (no row written) on every source problem. -> the view dict."""
+    d = programs_dir(programs)
+    base = {"source": "ok", "programs_dir": d, "ledger_rows": 0, "bad_rows": 0, "filed": None, "doorbell": None}
+    ticket = (ticket or "").strip()
+    has_ledger = os.path.exists(ledger_path(programs))
+    if not has_ledger and not os.path.isfile(os.path.join(d, f"{OVERSEER}.json")):
+        return dict(base, source="no_overseer", **_view(None, None, None, now, session, None))
+    if not has_ledger:
+        raise GateRefused("ledger_missing", "ledger missing while the overseer program exists")
+    world = _world(now, programs, rows)
+    with _lock(programs):
+        led = Ledger(programs)
+        if led.error:
+            raise GateRefused("ledger_unreadable", f"ledger unreadable: {led.error}")
+        if led.legacy:
+            raise GateRefused("not_migrated", NOT_MIGRATED)
+        if led.bad:
+            raise GateRefused("malformed_rows", f"{led.bad} malformed ledger rows")
+        if not session:
+            raise GateRefused("no_identity", "no requester identity")
+        base.update(ledger_rows=led.rows)
+        v = _view(*_answer(led, ticket, kind, now), now, session, world)
+        if v["state"] in ("none", "pending", "timed-out"):
+            filed = None
+            if v["state"] == "none" or not v["requester"]:
+                _, filed, _ = _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes,
+                                    programs=programs, rows=rows)
+                led = Ledger(programs)
+                base.update(ledger_rows=led.rows)
+                v = _view(*_answer(led, ticket, kind, now), now, session, world)
+            v.update(filed=filed, doorbell=_doorbell_overseer(world, v["id"], session, subject(led.ids[v["id"]]), what))
+    return dict(base, **v)
 
 
 def _ceiling(cut=None, review_tier=None, lanes_max=None, legal_lane=None, expires=None, note=None):
@@ -232,6 +323,8 @@ def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=
         rs = led.ids.get(aid)
         if not rs:
             raise Refused(f"unknown id {aid}")
+        if not session or any(r["verb"] == "request" and r["session"] == session for r in rs):
+            raise Refused(f"a requester of {aid} cannot decide it")
         s = state(rs, now)
         if s in ("timed-out", "appealed", "ruled"):
             raise Refused(f"{aid} is {s}: the founder holds it; only `ruling` changes it")
@@ -537,7 +630,7 @@ def admissions_block(slug, session, now, programs=None):
     if led.error:
         raise RuntimeError(f"ledger unreadable: {led.error}")
     w, problem = read_week(programs)
-    head = "Admissions (advisory: phase 1 gates nothing)" + (f"; {led.bad} unreadable rows skipped" if led.bad else "")
+    head = "Admissions (spec reviews gated; the rest advisory)" + (f"; {led.bad} unreadable rows skipped" if led.bad else "")
     out = [head] + ([f"- {NOT_MIGRATED}"] if led.legacy else [])
     more = f"admit.py mine --program {slug}"
     if slug == OVERSEER:
@@ -567,8 +660,8 @@ def admissions_block(slug, session, now, programs=None):
                                                     f"when: {last_decision(led.ids[a]).get('revisit_when', '?')}]")
                         for a in parked], CAP_PARKED, more)
     out += _now_lines(w, problem, now)
-    out.append(f"Request before a new spec, review or build: {CMD} request --program {slug} --ticket <id> --track "
-               "<line|core|none> --kind spec|review|build|burn --what \"…\" --why-now \"…\" --smallest-cut \"…\" "
+    out.append(f"Request before a new spec or build: {CMD} request --program {slug} --ticket <id> --track "
+               "<line|core|none> --kind spec|build|burn --what \"…\" --why-now \"…\" --smallest-cut \"…\" "
                "--est-lanes <n>")
     text = "\n".join(out)
     size = len(text.encode("utf-8"))
@@ -636,6 +729,19 @@ def page_model(now, programs=None):
 
 # ---------- CLI ----------
 
+def _gate_cli(a, now):
+    """One JSON object on stdout on every exit: the view (exit 0) or {ok: false, source, output} (exit 1)."""
+    try:
+        v = gate_view(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes)
+        ok, out = True, dict(v, ok=True)
+    except GateRefused as exc:
+        ok, out = False, {"ok": False, "source": exc.source, "output": [f"refused: {exc}"]}
+    except (Refused, st.SchemaError, OSError) as exc:
+        ok, out = False, {"ok": False, "source": "refused", "output": [f"refused: {exc}"]}
+    print(json.dumps(out, sort_keys=True))
+    return 0 if ok else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -656,6 +762,8 @@ def main(argv=None):
     for v in DECISIONS:
         cmd(v, program=req, id=req, reason=req, changes={}, **{"revisit-when": {}, "rank": {"choices": ("NEXT", "PARKED")},
                                                                "supersede": {}}, **ceil)
+    cmd("gate", ticket=req, track={"default": "none"}, kind={"default": "review", "choices": KINDS}, what=req, **{
+        "why-now": req, "smallest-cut": req, "est-lanes": {"required": True, "type": int}})
     cmd("appeal", id=req, text=req, program={})
     cmd("withdraw", id=req, reason=req, program={})
     cmd("ruling", id={}, new={"action": "store_true"}, verdict={"required": True, "choices": DECISIONS}, quote=req,
@@ -674,6 +782,8 @@ def main(argv=None):
         return _ceiling(a.cut, a.review_tier, a.lanes_max, None if a.legal_lane is None else a.legal_lane == "yes",
                         a.expires, a.note)
     blocks = [b.strip() for b in (getattr(a, "blocks", "") or "").split(",") if b.strip()]
+    if a.cmd == "gate":
+        return _gate_cli(a, now)
     try:
         if a.cmd == "request":
             out = request(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes,

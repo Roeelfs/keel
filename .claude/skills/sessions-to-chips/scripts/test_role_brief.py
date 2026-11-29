@@ -221,10 +221,13 @@ class Load(Base):
         _, _, aid = self._admit()
         text, _, _, degraded = self._admissions_brief("demo")
         self.assertFalse(degraded)
-        self.assertIn("Admissions (advisory: phase 1 gates nothing)", text)
+        self.assertIn("Admissions (spec reviews gated; the rest advisory)", text)
         self.assertIn(f"- {aid} spec T-1 core 1h [pending] — a new spec", text)
-        self.assertLess(text.index("Other managers (0 live"), text.index("Admissions (advisory"))
-        self.assertLess(text.index("Admissions (advisory"), text.index("Role card:"))
+        self.assertLess(text.index("Other managers (0 live"), text.index("Admissions (spec reviews gated"))
+        self.assertLess(text.index("Admissions (spec reviews gated"), text.index("Role card:"))
+        manual = next(ln for ln in text.splitlines() if ln.startswith("Request before a new spec or build:"))
+        self.assertIn("--kind spec|build|burn ", manual)
+        self.assertNotIn("review", manual.split(" request ", 1)[1])
 
     def test_a_broken_admissions_ledger_degrades_the_load_without_blocking_it(self):
         os.mkdir(os.path.join(self.programs, "admissions.jsonl"))
@@ -237,7 +240,7 @@ class Load(Base):
 
     def test_the_overseer_block_lists_a_founder_ruling_on_an_id_it_answered(self):
         admit, now, aid = self._admit()
-        admit.decide(now, "", "park", "overseer", aid, "not this week", revisit_when="next week",
+        admit.decide(now, "local_0e0e0e0e", "park", "overseer", aid, "not this week", revisit_when="next week",
                      programs=self.programs, rows={})
         admit.ruling(now, "", "admit", "Do it now", "the founder overrode the park", aid, programs=self.programs, rows={})
         duties = os.path.join(self.tmp, "overseer.md")
