@@ -93,8 +93,10 @@ There is no `actual` key in phase 1. Per-ticket actuals are a later phase, and e
 `appealed` or `ruled` ("the founder holds it; only `ruling` changes it"). On an id the Overseer already answered
 they are refused unless `--supersede "<why>"` is given; an identical repeat of the last verdict writes nothing and
 re-prints the payload. A decision on an unknown id is refused. Phase 1 does not authenticate the caller:
-`--program overseer` is a declaration, because the whole phase is advisory. The session check against a
-founder-approved Overseer designation ships with the first gate, in phase 2.
+`--program overseer` is a declaration, because the whole phase is advisory. ~~The session check against a
+founder-approved Overseer designation ships with the first gate, in phase 2.~~ Superseded 2026-11-29: the narrow
+phase 2 does not build the designation; `admit.decide` refuses a requester's own session instead
+(`2026-11-30-spec-review-admission-check.md` §6).
 
 `appeal` and `withdraw` are accepted only from a requester of the id (same `program`, or same `session` when the
 request has no program). A request with neither a program nor a session is refused as `no requester identity`.
@@ -432,9 +434,8 @@ the load without blocking it, and one where the Overseer block lists a founder r
 
 ## Later phases (out of scope here)
 
-- **Phase 2:** the rule-based fast path (NOW-list and exempt-class admits, lane accounting against budgets) and
-  the spec-review gate. `prepare` refuses an unadmitted spec; the ceiling sets tier and lanes above
-  the fired-gate floor.
+- **Phase 2 (narrow, 2026-11-29):** the spec-review admission check, `2026-11-30-spec-review-admission-check.md`.
+  The fast path is not built.
 - **Phase 3:** the headless-lane, Workflow and new-session gates, enforced in their scripts and hooks.
 - **Phase 4:** a usage reader for the Claude pools, per-ticket actuals on each admission, and token budgets in
   place of lane counts.

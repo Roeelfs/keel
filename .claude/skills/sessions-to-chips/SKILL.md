@@ -247,8 +247,7 @@ python3 -I $SCR/wrapup_status.py --date <YYYY-MM-DD>   # one-shot: which session
 Every manager loads them from disk with `/manager-role <slug>` (`scripts/role_brief.py`) at every wake,
 session start, compaction and account switch; the Stop guard checks the loaded version. Their one
 owner is [`references/role.md`](references/role.md) (role card and wake steps); never restate them
-here, in a start prompt or in a catch-up message. Depth and evidence:
-[`references/manager-contract.md`](references/manager-contract.md).
+here, in a start prompt or in a catch-up message.
 
 ## References
 
@@ -257,6 +256,7 @@ here, in a start prompt or in a catch-up message. Depth and evidence:
 - [`references/merge-and-retire.md`](references/merge-and-retire.md) — merge, post-merge proof, retire.
 - [`references/config-freshness.md`](references/config-freshness.md) — stale config in a live session: detect, refresh, restart.
 - [`references/codex-runtime.md`](references/codex-runtime.md) — when hosted by Codex CLI.
+- `scripts/admit.py gate` — `spec-review` runs it as a subprocess: the one cross-skill coupling.
 - `prompts/` — lane missions, state miner, model routing, procedural worker.
 - [REFERENCE.md](REFERENCE.md) — new managers from parked sessions (Mode 2): story structure, unit-prompt rules, completion criteria.
 - Private overlay, if present: `~/.claude/skills-overlay/sessions-to-chips/LEARNINGS.md`

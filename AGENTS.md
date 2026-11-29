@@ -55,7 +55,9 @@ install step.
   de-identified promotion (an `/improve-harness` PR), never by hand-appending at task
   end.
 - **One skill, one directory** under `.claude/skills/<name>/` with a `SKILL.md`;
-  scripts live in the skill's `scripts/`; no cross-skill runtime coupling.
+  scripts live in the skill's `scripts/`; no cross-skill runtime coupling. One exception (founder ruling,
+  2026-11-29): `spec-review/scripts/stage.py` runs `sessions-to-chips/scripts/admit.py gate|ruling --json` as a
+  subprocess for its admission check, and fails open when `admit.py` is absent. Never an import.
 - **Agents follow the same split as skills.** `.claude/agents/` holds only
   vendor-neutral engineering-craft roles — no customer names, project file paths,
   credentials, or platform-branded agents (they go machine-wide via symlink, so a

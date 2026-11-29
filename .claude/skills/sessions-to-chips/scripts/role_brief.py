@@ -360,8 +360,8 @@ def peers_lines(slug, session, now, programs=None):
 
 
 def admissions_lines(slug, session, now, programs=None):
-    """admit.admissions_block: own admissions (or the Overseer's queue) and the week's NOW list. Display only;
-    phase 1 gates nothing. -> (lines, degraded)."""
+    """admit.admissions_block: own admissions (or the Overseer's queue) and the week's NOW list. Display only:
+    the spec-review gate reads the ledger itself. -> (lines, degraded)."""
     try:
         sys.path.insert(0, HERE)
         import admit

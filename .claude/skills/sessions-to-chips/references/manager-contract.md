@@ -586,16 +586,22 @@ what its Problems panel reports. Schema and owners: `specs/2026-11-03-manager-st
 - **Scale reality:** the manifest governs *declared* lanes only. A machine can carry 100+
   worktrees across programs; isolation at that scale comes from branch-per-worktree plus CI.
 
-## Admissions (advisory)
+## Admissions
 
-Phase 1 of the Overseer (`specs/2026-11-29-overseer-admission.md`). The Overseer is the manager of the program
-`overseer`; its duties are `overseer.md`. Nothing here gates anything: the only refusals are `admit.py`'s own
-writer rules.
+The Overseer (`specs/2026-11-29-overseer-admission.md`). The Overseer is the manager of the program `overseer`; its
+duties are `overseer.md`. One verdict gates spend: a spec review's. Every other verdict is advisory.
+
+- **The spec-review gate** (`specs/2026-11-30-spec-review-admission-check.md`). `spec-review`'s `stage.py
+  why-gate` and `prepare` run `admit.py gate`: an admit or amend proceeds (an amend's ceiling lowers the plan,
+  never below its floor), a park, kill, pending, timed-out or appealed id stops the review, and no answer files
+  the review's own request and stops it as pending. A manager never runs `request --kind review` by hand. Only
+  the founder's own words unblock a stopped review out of turn: `stage.py why-gate … --admission-override
+  "<the founder's words>"`, recorded as a `ruling` row.
 
 - **One ledger, one writer.** `<programs>/admissions.jsonl` is append-only and written only by `scripts/admit.py`,
   under `admissions.jsonl.lock`. Rows are strict (an unknown, missing or mistyped key refuses the write) and carry
   a `verb`. The week plan is `<programs>/overseer.week.json` (`admit.py week --set|--show`).
-- **Verbs.** A manager runs `request` before a new spec, spec review or build (ticket, track, kind, what, why now,
+- **Verbs.** A manager runs `request` before a new spec or build (ticket, track, kind, what, why now,
   smallest cut, estimated lanes). It prints every earlier verdict on the ticket and never applies one. A request
   for a ticket and kind that is already open joins that id; the same requester gets "already open; no new row".
   The Overseer answers with `admit`, `amend`, `park` or `kill` (`--program overseer` only). A requester may

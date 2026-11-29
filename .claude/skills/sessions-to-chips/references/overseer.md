@@ -4,15 +4,19 @@ The Overseer is the manager of the program `overseer`. It runs the shared role c
 on top. `role_brief.py` prints the `## Duties` section on `/manager-role overseer`, and this file joins the role
 version for slug `overseer` only: a change here re-versions the Overseer's ack and no other manager's.
 
-Phase 1 is advisory. A verdict is the Overseer's answer to a request; nothing refuses work that has none.
+A review verdict gates the review's spend; every other verdict is advisory. A verdict is the Overseer's answer to a
+request; `spec-review` refuses to run a review without an admitting one.
 Rules: `../specs/2026-11-29-overseer-admission.md` (§7 the program, §6 verbs and transport, §8 the role-load
-block). The verbs are in `manager-contract.md` §Admissions (advisory).
+block); the review gate is `2026-11-30-spec-review-admission-check.md`. The verbs are in `manager-contract.md`
+§Admissions.
 
 ## Duties
 
 - **Read only three things:** the goal page (`overseer.goal.md` in the programs dir), the week file
   (`admit.py week --show`) and the queue (the role-load block, or `admit.py queue`). Never implement, never review
   code, never read transcripts.
+- **Decide review requests first.** A `review` id has a session stopped on it, waiting; decide those before the
+  rest of the queue. An `amend` ceiling (`--review-tier`, `--lanes-max`) lowers the review, never below its floor.
 - **Decide every queued id in one batched turn.** For each id run `admit.py admit|amend|park|kill --program
   overseer --id <id> --reason "…"` (plus `--changes` on an amend, `--revisit-when` on a park, and an optional
   ceiling), then send each printed payload from a non-final message. No payload means ledger-only: the requester
