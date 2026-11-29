@@ -180,5 +180,18 @@ def build_index(now, titles=None, programs_dir=None):
     if unnamed:
         problems.append({"source": "Name", "detail": f"{len(unnamed)} program(s) have no readable manager session title, "
                          f"so they are listed by slug: {', '.join(unnamed[:8])}", "fix": "add a `title` to each manifest"})
+    overseer = overseer_model(now, programs_dir)
+    if not overseer.get("ok"):
+        problems.append({"source": "Overseer", "detail": f"unknown: {overseer.get('why')}",
+                         "fix": "admit.py queue (and admit.py migrate-seed when the ledger is not migrated)"})
     return {"schema": SCHEMA, "kind": "index", "generated_at": utc(now), "rows": rows, "quiet": quiet,
-            "blockers": blockers, "problems": problems}
+            "blockers": blockers, "problems": problems, "overseer": overseer}
+
+
+def overseer_model(now, programs_dir):
+    """admit.page_model (Plan, Admissions, Needs you), or {ok: false, why} on any failure: the index never breaks."""
+    try:
+        import admit
+        return admit.page_model(now, programs_dir)
+    except Exception as exc:  # the admission view is one section of the index; its failure is a problem row
+        return {"ok": False, "why": f"{type(exc).__name__}: {str(exc)[:200]}"}
