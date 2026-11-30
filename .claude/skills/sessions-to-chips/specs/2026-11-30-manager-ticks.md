@@ -85,8 +85,11 @@ policy today (`SKILL.md:50-52`). Overseer ticks run Opus, the model the Overseer
 settle becomes a decision row or an admitted Opus lane.
 
 **Context budget: set from a probe, not assumed.** Measured headless lanes start with a first request of
-at least 61,950 tokens, before any work, so no budget is set until the stripped-tick probe prints the real
-floor (Unverified, owed probe 3). The probe launches one tick exactly as the pump will: from its own empty
+at least 61,950 tokens, before any work. The stripped-tick probe (2026-11-30, Evidence) printed the real
+floor: 5,748 tokens stripped against 58,269 unstripped, on sonnet, with two built-in tools and no brief.
+The stripping flags it used are `--setting-sources project --strict-mcp-config --disable-slash-commands`
+and a `--tools` list; the build re-measures with the real `TICK_TOOLS` and the brief before it writes the
+budget. The probe launches one tick exactly as the pump will: from its own empty
 working directory (`~/.claude/run/tick-cwd/`, no project instructions file), with the stripping flags the
 pump will pass named in `tick_pump.py`. `--bare` is not one of them, because it skips the per-process token
 that decision 4 injects. The budget is then the printed floor, plus the 24 KB brief, plus a growth
@@ -118,8 +121,12 @@ keychain (`env`, `printenv`, `security`). It records a dispatch intent, and the 
 commit.
 
 **How the boundary is enforced.** `tick_schema.py` holds two constants, `TICK_TOOLS` (allow) and
-`TICK_DENY` (deny). The pump launches every tick with a non-bypass permission mode (`dontAsk`, confirmed by
-owed probe 3), `--allowedTools` from `TICK_TOOLS` and `--disallowedTools` from `TICK_DENY`. Lanes are not
+`TICK_DENY` (deny). The pump launches every tick with a non-bypass permission mode (`dontAsk`, probed
+2026-11-30), `--allowedTools` from `TICK_TOOLS` and `--disallowedTools` from `TICK_DENY`. The probe showed
+what each list is for: `dontAsk` refuses a command that writes or executes and is not on the allow list,
+but it runs a read-only command (`date`, `ls`) with no allow entry. So the allow list is not a closed set
+for reads, and every read a tick must not make (the environment, the keychain, credential files) needs
+its own `TICK_DENY` entry. Lanes are not
 the precedent here: they run `bypassPermissions`, where an allow list grants and nothing denies.
 `references/tick.md` renders both lists from the constants, and `/program` (decision 5) loads them from the
 same constants. `tick_schema.py --check`, run from `.githooks/pre-commit`, fails when the rendered doc or
@@ -686,15 +693,18 @@ review report.
    `claude -p` under launchd, keeping a redacted request id and evidence of which account served it;
    capture one real cap envelope and look for a reset field. Pass: two distinct accounts and a reset
    timestamp present. Time box 4 hours.
-2. **Detached lane and headless tracker — blocks ship 1.** Whether a lane detached by the pump outlives it
-   and still fires its exit-trap enqueue, and whether a headless tick can read the pilot's tracker through
-   a CLI adapter. Probe: launch one lane with `nohup`/`setsid` from a parent that exits first and confirm
-   the inbox file appears; replay the prior exit-hook fix's fixture through `enqueue`; run the tracker
-   adapter from a bare `claude -p` with no MCP. Pass: one `lane-finished` event and adapter exit 0. Time
-   box 3 hours.
-3. **Stripped tick floor and denial — blocks ship 1.** The cold floor of a tick launched as the pump will
-   launch it, and whether the non-bypass mode denies a disallowed tool. Probe: one `claude -p` tick with
-   the named stripping flags, its own cwd, `--permission-mode dontAsk`, `--allowedTools` and
-   `--disallowedTools`; print the first request's input and cache tokens and attempt one disallowed tool.
-   Pass: a printed floor and a captured denial. Time box 2 hours.
+2. **Detached lane and headless tracker — probed 2026-11-30, two gaps left for the ship 1 build.** A lane
+   started with `nohup` and disowned by a parent that exited at once kept running under pid 1 and wrote
+   its `lane-finished` event from its EXIT trap four seconds after the parent was gone. A lane sent
+   SIGTERM also wrote its event, but its trap recorded exit code 0, so the lane wrapper must trap TERM and
+   record the signal, never trust `$?` there. A lane sent SIGKILL wrote nothing, which is the case the
+   sweep exists for. The tracker's CLI snapshot ran with no MCP server and exited 0 with a
+   `work-state-tracker/1` document. Left unproven: the same two runs started from the installed
+   LaunchAgent, and the tracker read from inside a `dontAsk` tick.
+3. **Stripped tick floor and denial — probed 2026-11-30, passed.** One cold `claude -p` on sonnet from an
+   empty directory: 58,269 first-request tokens unstripped, 5,748 with `--setting-sources project
+   --strict-mcp-config --disable-slash-commands` and two built-in tools. Under `--permission-mode dontAsk`
+   a denied command (`printenv HOME`) and two unlisted ones (`touch`, `python3 -c`) were refused and
+   listed in the envelope's `permission_denials`; unlisted read-only commands ran. `--setting-sources
+   project` also drops the user's hooks, so no hook guards a tick: the lists are the whole boundary.
 4. The 55% / 94% / 2,464 figures, which come from the commissioning RCA.
