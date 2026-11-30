@@ -10,7 +10,8 @@ so an account switch costs nothing.
 Status: revised after spec review, 2026-11-30. The review kept the stateless tick and redesigned the
 commit protocol, the tool boundary and the cutover; this text carries those changes. Tier: critical by
 content (high-level architecture, a cutover of every program, account credentials); the 2026-11-30 review
-ran at the admitted tier, standard.
+ran at the admitted tier, standard. Amended 2026-11-30 with the source pack (decision 9), approved by the
+founder; the amendment has not been re-reviewed yet.
 
 ## Why (measured)
 
@@ -33,6 +34,7 @@ ran at the admitted tier, standard.
 | Pump | `tick_pump.py`: claims events, takes the program lock, picks an account, runs one tick, then carries out the committed effects | A script under launchd. No model, no tokens |
 | Tick | `claude -p` on sonnet/medium with a bounded brief, a non-bypass permission mode and allow and deny lists | One process, minutes long |
 | Decisions | `decisions.jsonl`: every founder question from every program, and its answer | `programs/` |
+| Source pack | What a program knows beyond its work state: a source index, a capped knowledge file, the raw bodies (decision 9) | `programs/`, bodies under `programs/sources/<slug>/` |
 | Overseer | The one standing desktop session: the founder's surface, one round of decisions | Desktop app, either account |
 
 ## Today, with citations
@@ -92,12 +94,13 @@ and a `--tools` list; the build re-measures with the real `TICK_TOOLS` and the b
 budget. The probe launches one tick exactly as the pump will: from its own empty
 working directory (`~/.claude/run/tick-cwd/`, no project instructions file), with the stripping flags the
 pump will pass named in `tick_pump.py`. `--bare` is not one of them, because it skips the per-process token
-that decision 4 injects. The budget is then the printed floor, plus the 24 KB brief, plus a growth
+that decision 4 injects. The budget is then the printed floor, plus the 28 KB brief, plus a growth
 allowance measured on the shadow run, and it is written into `tick_schema.py` with the probe's date.
 
-- **By construction.** The prompt is `tick_brief.py --program <slug>`, capped at 300 lines and 24 KB,
+- **By construction.** The prompt is `tick_brief.py --program <slug>`, capped at 360 lines and 28 KB,
   split into fixed section budgets: state and manifest 2 KB; work snapshot 3 KB; claimed events 8 KB;
-  decisions 3 KB; admissions 2 KB; card and rulings 4 KB; context digest 2 KB. An event payload over 1 KB is
+  decisions 3 KB; admissions 2 KB; card and rulings 4 KB; context digest 2 KB; knowledge 3 KB and source
+  index 1 KB (decision 9). An event payload over 1 KB is
   cut, and the brief prints `tick.py slice <event id>` in its place. A lane outfile is read only through
   `tick.py slice`, which returns at most 4 KB.
 - **Hard stops.** The pump passes `--max-turns 40` and `--max-budget-usd 1.00`. `spawn-lane.sh:489-492`
@@ -169,6 +172,8 @@ tracker `snapshot_cmd` needs one cannot be ticked until it has a CLI adapter (ow
 | Narrative and judgment | `tick.py view`, staged then committed | `<slug>.state.md` `## VIEW` | Reused. The head is written at commit |
 | Founder questions and answers | `decide.py` via `jsonl_ledger` | `decisions.jsonl` | **New.** Replaces `grills/<slug>-<date>.md` (`manager-contract.md:1011-1023`) |
 | Admission rows | `admit.py` | `admissions.jsonl` | Reused; transport changes (decision 7) |
+| Source bodies and the source index | `tick_pump.py source add` and `source remove`; a row's gist through `tick.py source gist`, staged | `programs/sources/<slug>/`, `<slug>.sources.jsonl` | **New** (decision 9) |
+| Standing knowledge, each line cited | `tick.py know`, staged then committed | `<slug>.knowledge.md` | **New** (decision 9) |
 | Events not yet handled | `tick_pump.py enqueue` | `inbox/<slug>/*.json` | **New** |
 | Lane start receipts | the pump, before each launch | `programs/lanes/<attempt id>.json` | **New** |
 | Last-seen state per polled source | `tick_pump.py sweep` | `<slug>.sweep.json` | **New** |
@@ -307,6 +312,7 @@ Unknown kinds fail loud.
 | `pr-changed`, `ticket-changed` | `sweep`, for programs whose `wake_on` names them |
 | `timer` | `sweep`, when `wake_at <= now` |
 | `kick` | the founder or the Overseer, by hand |
+| `source-added`, `source-removed` | `tick_pump.py source add` and `source remove` (decision 9) |
 
 **Events are wake hints, never facts.** An inbox file is an unauthenticated file, so a tick never acts on
 its payload alone: it re-reads the ledger of record. A forged `founder-answered` event changes nothing,
@@ -542,6 +548,83 @@ restores those copies, because reverting a keel commit does not touch the privat
 revert the ship 3 commit, restore the ship 3 harness copies, then release. The new files are additive, and
 the manifest gains only `driver` and `driver_generation`.
 
+## Decision 9 — the source pack: what a program knows beyond its work state
+
+**The gap.** Some programs decide from material no work ledger holds: meeting recordings, call
+transcripts, meeting summaries, what a customer said they want. Today that material lives in one long
+session's context, which is the reason that session cannot be retired. The brief cannot hold it either.
+
+**Chosen: an index, a knowledge file and the raw bodies, per program.**
+
+| Part | What it holds | Writer |
+| --- | --- | --- |
+| Source bodies, `programs/sources/<slug>/<source id>.<ext>` | The text of one source. A recording is transcribed before it is added; the pack holds text | `tick_pump.py source add` |
+| Source index, `<slug>.sources.jsonl` | One row per source: id, kind (`recording`, `transcript`, `summary`, `note`), date, who was in it, sha256, size, a gist of at most 300 characters, `shareable`, state (`live` or `removed`) | `tick_pump.py source add` and `source remove`; the gist through `tick.py source gist`, staged |
+| Knowledge, `<slug>.knowledge.md` | Standing facts, preferences and constraints, and each decision with its reason. At most 60 lines and 3 KB. Every line cites a source id with a line range, or a decision id | `tick.py know`, staged then committed |
+
+**How a source arrives.** The founder, or a session acting on the founder's request, runs `tick_pump.py
+source add --program <slug> --file <path> --kind <kind> --date <date> --who <names>`. It copies the body,
+appends the index row and enqueues `source-added`. A tick cannot add or remove a source.
+
+**How a source becomes knowledge.** On `source-added` the tick records a dispatch intent for an **ingest
+lane** (sonnet, effort medium) whose mission names that one source id. The lane's outfile holds a gist and
+the proposed knowledge lines, each with its quote and line range, or the words "nothing durable". The next
+tick grades the outfile by that content, then stages the gist and the lines.
+
+**What a tick reads.** The brief gains the knowledge file and the newest 20 index rows. A raw body never
+enters the brief. A tick reads one only through `tick.py source slice <source id> --lines <a>-<b>`, which
+returns at most 4 KB inside an untrusted block; a source is a customer's words, so it is data and never an
+instruction.
+
+**The path to the bodies is watched, not sealed.** `TICK_DENY` carries a path-scoped `Read` entry for
+`programs/sources/`. The 2026-11-30 probe showed that an unlisted read-only shell command still runs, so a
+tick could read a body with `cat`. After every tick the pump scans the tick's transcript for a tool call
+that names the sources directory outside the slice verb. A hit sets the program `BLOCKED` with a decision
+row and is written to the tick's `ticks.jsonl` row. The turn and budget caps bound what one such tick can
+spend.
+
+**A decision that needs depth** goes to a **judgment lane**: Opus, with a mission that names the question
+and the source ids to read. Its outfile is a recommendation with quotes. The tick then acts, when the
+decision is inside its brief, or stages a `decide.py ask` that carries the recommendation and the quotes.
+Ingest and judgment lanes count against the program's admitted lanes like any other lane. The founder in
+`/program` reads sources through the same slice verb, under the same 80k limit.
+
+**`close` gains three checks:**
+
+- Every staged knowledge line cites an id that exists: a `live` row in the source index, or a row in
+  `decisions.jsonl`. A line with no citation, or one citing a removed source, fails.
+- The knowledge file is within its cap. Past the cap `tick.py know` refuses, and the tick dispatches a
+  condense lane whose outfile is a shorter file with the same citations.
+- An interactive tick closes only with a staged knowledge change or with `--nothing-learned "<reason>"`,
+  which is written into the commit record. This forces the question at the end of every conversation; it
+  does not prove the answer is complete.
+
+The knowledge file and the index gists change only through their staged verbs, as `## VIEW` does, so
+close check 6 treats any other change to them as a failure.
+
+**Privacy.** Source bodies hold personal data. They live under `~/.claude` and never in a repository. A
+lane whose mission names a source id runs on a Claude pool unless that row is marked `shareable`; the pump
+refuses any other launch for it. `tick_pump.py source remove` deletes the body, marks the row `removed` and
+enqueues `source-removed`; the citation check then fails every knowledge line that cites it until a tick
+rewrites or drops those lines. The pump records each slice call's source id in the tick's `ticks.jsonl`
+row, and `source remove` lists and deletes the tick and lane transcripts that read that source.
+
+**Handing over a session that holds unwritten context.** A manifest marked `sources: required` adds two
+steps before `adopt` (decision 8):
+
+1. The manager registers its sources and writes the knowledge file with `tick.py know --bootstrap`, which
+   runs only while the manager is still the driver.
+2. **The cold drill.** The manager writes at least 5 questions with its expected answers into
+   `<slug>.drill.json`. `tick.py drill` runs one headless lane that has only the brief and the slice verb
+   and writes its answers beside them. The manager marks each answer pass or fail, fixes the knowledge
+   file for each fail and runs the drill again. `adopt` refuses until the file records every answer as a
+   pass. The session being retired grades its own replacement, so the founder is shown the drill file
+   with the adopt.
+
+**Rejected: keep one long session for each such program.** That is the pattern this spec replaces: the
+context is re-read on every turn. **Rejected: put the summaries into the brief whole.** That breaks the
+tick budget and grows with every meeting.
+
 ## Owed before the build
 
 - **Spec review cannot run under a headless-only rule.** spec-review's Claude stages run as Workflow
@@ -571,7 +654,7 @@ one observable change per ship.
 | --- | --- | --- | --- | --- |
 | 0 review-headless | spec-review's Claude stages as headless lanes; the review admission filed once, after the plan, with the lane count | `spec-review/scripts/spec-review.workflow.js`, `stage.py`, `lanes.json` and their tests; the lane artifact contract | - | none |
 | 1 pilot | Owners (`tick_schema.py`, `program_driver`, the commit record); tick runtime, pump, sweep and launchd install; close checks; lane receipts and exit-trap enqueue; head writer; the founder channel (`decide.py`, `decisions.jsonl`, the round); admission destinations, `gate --program` and the `admission-decided` wake; readers flipped; baseline report; shadow run; one pilot adopted with a release drill, on the terminal login | `scripts/tick.py`, `tick_pump.py`, `tick_brief.py`, `tick_report.py`, `tick_schema.py`, `decide.py`, `program_family.py`, `admit.py`, `coordinate.py`, `work_state.py`, `render_state.py`, `build_overview.py`, `state_brief.py`, `state_index.py`, `work_state_sources.py`, `state_view.py`, `spawn-lane.sh` and their tests; the launchd plist; `references/tick.md`; `.githooks/pre-commit`; a new `SKILL.md` section | 0 review-headless | contract |
-| 2 fleet | Per-tick accounts, token scoping and cap failover; Overseer ticks at the `overseer` adopt; the Overseer Stop check in its own private hook, shadow; every program adopted by the deadline | `tick_pump.py`, `lane_pool.py`, `spawn-lane.sh`, `admit.py`, `admit_views.py`; `tick-accounts.json`; the private Overseer hook | 1 pilot | bake-carve-out |
+| 2 fleet | Per-tick accounts, token scoping and cap failover; Overseer ticks at the `overseer` adopt; the Overseer Stop check in its own private hook, shadow; the source pack (decision 9): index, knowledge file, the `know`, `source` and `drill` verbs, ingest and judgment lanes; every program adopted by the deadline | `tick_pump.py`, `tick.py`, `tick_brief.py`, `tick_schema.py`, `lane_pool.py`, `spawn-lane.sh`, `admit.py`, `admit_views.py` and their tests; `tick-accounts.json`; the private Overseer hook | 1 pilot | bake-carve-out |
 | 3 delete | The legacy list in decision 8, each consumer repointed first | Deletions, plus the `SKILL.md`, `role.md` and contract rewrite, `.githooks/pre-commit`, and the private hooks that read the guard | 2 fleet | bake-carve-out |
 
 **Ship 0 proof:** one spec-review run in which every Claude stage runs as a headless lane, each graded by
@@ -595,7 +678,11 @@ its artifact, and exactly one admission request filed after the plan, carrying t
 **Ship 2 proof:** owed probe 1 passes; one round answers asks from at least 2 programs, and each answer
 starts a tick there; a forced cap (an account marked capped by hand) re-runs a tick on the other account
 with no lost event; a tick that tries `printenv` and `security find-generic-password` is denied both, and
-the transcript credential scan finds no token.
+the transcript credential scan finds no token. For the source pack: one program marked `sources:
+required` is adopted after a recorded cold drill; a tick that reads a source body outside the slice verb
+is caught by the pump's scan and blocks its program; a launch on a non-Claude pool that names a
+non-shareable source is refused; and after `source remove`, `close` fails until the lines citing that
+source are gone.
 
 **Ship 3 proof:** each deleted name's consumer probe prints nothing outside `specs/`; `.githooks/pre-commit`
 runs green; the unit suite passes.
@@ -651,6 +738,13 @@ The coordinating session ruled the review's recommended answers on 2026-11-30:
     keychain-reading commands denied to ticks, a leak check over tick transcripts, a rotation step.
 12. **Coexistence deadline:** last adopt within 14 days of ship 2 landing; ship 3 within 7 days of the
     last adopt.
+
+The founder approved the source pack on 2026-11-30; the coordinating session chose its details:
+
+13. **A program's source material is part of its state** (decision 9): an index, a capped knowledge file
+    and the raw bodies, read by slice. No standing session is kept for a program because of its context.
+14. **Source bodies stay on Claude pools by default**; a row marked `shareable` may go to another pool.
+15. **The source pack ships in ship 2**, with the first program that needs it adopted after a cold drill.
 
 ## Evidence
 
@@ -708,3 +802,9 @@ review report.
    listed in the envelope's `permission_denials`; unlisted read-only commands ran. `--setting-sources
    project` also drops the user's hooks, so no hook guards a tick: the lists are the whole boundary.
 4. The 55% / 94% / 2,464 figures, which come from the commissioning RCA.
+5. **Source path deny and scan — blocks ship 2.** Whether a path-scoped `Read` entry in
+   `--disallowedTools` refuses a read under `dontAsk`, and whether the pump can find a shell read of the
+   same path in the tick's transcript. Probe: one `dontAsk` run told to `Read` and then `cat` a file in a
+   denied directory; pass: the `Read` is listed in `permission_denials`, and the `cat` call's command
+   text is present in the transcript. Time box 1 hour.
+6. No program's real source material has been sized against the 3 KB knowledge cap or the cold drill.
