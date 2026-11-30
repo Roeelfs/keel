@@ -608,6 +608,9 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
   mission declares `Role: fix` in its first lines, and `spawn-lane.sh --admission <id>` refuses it unless `<id>` is
   an admitted `fix` or `review` request (`admit.py lane-check`, read-only, fails closed). File one with `admit.py
   request --kind fix …`. Nothing detects a fix round that declares another role, so the manager declares it.
+  A re-review of an already reviewed spec runs `stage.py prepare --prior <archived run dir>` (the skill picks
+  fix-verify or delta), never a full first review. Every review request states its falsifier cap and its total
+  lane count up front; a falsifier wave past the cap stops and files a new request.
   Why: context re-read, not output, is the cost; spec-review lanes were 15% of a measured week's Claude usage.
 
 - **One ledger, one writer.** `<programs>/admissions.jsonl` is append-only and written only by `scripts/admit.py`,

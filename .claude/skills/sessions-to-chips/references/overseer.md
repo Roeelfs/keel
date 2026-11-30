@@ -48,6 +48,9 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
 - **Never raise a review's tier or lane count** unless the request quotes a floor domain from the `spec-review`
   skill's Tier list (`spec-review/SKILL.md`); record that quote in the verdict's `--reason`. Context re-read, not
   output, is the cost: review lanes were 15% of a measured week's Claude usage.
+- **Bound every review's depth.** Admit a re-review only as `stage.py prepare --prior <archived run dir>` (the
+  skill then picks fix-verify or delta), and state a falsifier cap and the total lane count in every review
+  verdict (`--changes` or `--reason`). An uncapped falsifier wave ran 59 lanes on one review.
 - **Decide every queued id in one batched turn.** For each id run `admit.py admit|amend|park|kill|join --program
   overseer --id <id> --reason "…"` (plus `--changes` on an amend, `--revisit-when` on a park, `--into` on a join,
   and an optional ceiling), then send each printed payload from a non-final message. No payload means ledger-only: the requester
@@ -76,3 +79,4 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
 - 2026-11-29 | Pool ship 1: read four things, adding the pool (`admit.py pool`, `--all` when the default view hides items) to the goal page, week file and queue. The pool is read-only in this ship; no join verb exists yet.
 - 2026-11-29 | Pool ship 2: classify urgency first and admit customer-broken work and money errors with `--skip-pool` (the hand-admit bullet is gone); join a request that repeats pool work (`admit.py join`); start items on evidence with `--owner`, `--cut-ticket` and `--cut`, and put founder-controlled items to the founder with their counts; the weekly report counts joins, fused starts and both skip classes.
 - 2026-11-30 | Reviews, re-reviews and fix rounds each need their own admitted request with a lane cap (a build verdict covers neither; fix rounds file `--kind fix`); never raise a review's tier or lane count unless the request quotes a floor domain, recorded in the reason.
+- 2026-11-30 | Bound every review's depth: a re-review is admitted only with `--prior` (fix-verify or delta), and every review verdict states a falsifier cap and the total lane count (founder 2026-11-30).
