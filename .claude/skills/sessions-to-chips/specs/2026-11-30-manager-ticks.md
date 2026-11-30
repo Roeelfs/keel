@@ -346,20 +346,22 @@ one observable change per ship.
 **Owed, outside these ships:** a headless per-account headroom reader (breakage item 7), and Auto-fix
 bindings for PRs that lanes open, since headless runs cannot call `ccd_pr`.
 
-## Open founder decisions
+## Founder decisions (ruled 2026-11-30)
 
-1. **Who wakes ticks?** *Recommended: the zero-token pump, with the Overseer as the founder's surface
-   only.* The alternative is the direction as written, where the Overseer session wakes ticks. Evidence is
-   in decision 3.
-2. **The pilot program.** *Recommended: one with an open map, a CLI tracker adapter and no production
-   deploy owed in the next 3 days.* The founder names it.
-3. **Account credentials.** *Recommended: one `claude setup-token` token per account in the macOS
-   keychain, injected per tick and lane.* This takes one human step per account. The alternative is a
-   single terminal login switched by hand.
-4. **Admission verdicts.** *Recommended: headless Opus Overseer ticks.* The alternative is the standing
-   Opus session deciding them.
-5. **Modes 2 and 3.** *Recommended: delete them in ship 3, keeping only `handoff_sweep.py` as a daily
-   sweep.* The alternative keeps `mine_all.py` for non-manager sessions.
+The founder approved all five recommended answers on 2026-11-30.
+
+1. **Who wakes ticks: the zero-token pump.** The Overseer is the founder's surface only. Rejected: the
+   Overseer session waking ticks. Evidence is in decision 3.
+2. **The pilot program: chosen by the coordinating session** from programs with an open map, a CLI
+   tracker adapter and no production deploy owed in the next 3 days. The founder is told which before
+   ship 1 is built.
+3. **Account credentials: one `claude setup-token` token per account in the macOS keychain**, injected
+   per tick and lane. This takes one human step per account. Rejected: a single terminal login switched
+   by hand.
+4. **Admission verdicts: headless Opus Overseer ticks.** Rejected: the standing Opus session deciding
+   them.
+5. **Modes 2 and 3: deleted in ship 3**, keeping only `handoff_sweep.py` as a daily sweep. Rejected:
+   keeping `mine_all.py` for non-manager sessions.
 
 ## Evidence
 
