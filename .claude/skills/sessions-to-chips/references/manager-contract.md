@@ -72,6 +72,11 @@ lanes or Codex lanes; which runtime an implementation lane gets is §Lane runtim
 haiku keep mechanical work only: mining, census, verification, grading. This section is the one
 owner of who may author what; `../prompts/model-routing.md` carries the per-lane parameters.
 
+**A manager compacts at 120k context and never runs on Fable (founder, 2026-11-30).** A manager above either
+limit says so and compacts, or hands off, before its next dispatch. Why: context re-read, not output, is the cost;
+55% of a measured week's Claude usage was managers re-reading 190k-200k contexts every turn, and a quarter was
+Fable on 7% of turns.
+
 | Role | Runs on | May | Never |
 |---|---|---|---|
 | Manager (Claude `[Manager]`) | `start_session` `model: sonnet`, `effort: medium` | read, probe, dispatch, grade, integrate (push a graded lane branch, merge on the go-ahead), state files, tracker | write spec prose or a code diff; run review panels |
@@ -597,6 +602,13 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
   the review's own request and stops it as pending. A manager never runs `request --kind review` by hand. Only
   the founder's own words unblock a stopped review out of turn: `stage.py why-gate … --admission-override
   "<the founder's words>"`, recorded as a `ruling` row.
+- **Reviews and fix rounds each need an admission (founder, 2026-11-30).** Dispatch no spec review, re-review or
+  fix round without an admitted Overseer request carrying a lane cap (`--est-lanes`, or the verdict's
+  `--lanes-max`). A build verdict covers neither. A fix round is a lane whose mission acts on review findings: its
+  mission declares `Role: fix` in its first lines, and `spawn-lane.sh --admission <id>` refuses it unless `<id>` is
+  an admitted `fix` or `review` request (`admit.py lane-check`, read-only, fails closed). File one with `admit.py
+  request --kind fix …`. Nothing detects a fix round that declares another role, so the manager declares it.
+  Why: context re-read, not output, is the cost; spec-review lanes were 15% of a measured week's Claude usage.
 
 - **One ledger, one writer.** `<programs>/admissions.jsonl` is append-only and written only by `scripts/admit.py`,
   under `admissions.jsonl.lock`. Rows are strict (an unknown, missing or mistyped key refuses the write) and carry

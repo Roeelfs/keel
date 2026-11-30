@@ -42,6 +42,12 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
   `stage.py why-gate --ticket <cut ticket>`, which files the review request you decide.
 - **Decide review requests first.** A `review` id has a session stopped on it, waiting; decide those before the
   rest of the queue. An `amend` ceiling (`--review-tier`, `--lanes-max`) lowers the review, never below its floor.
+- **Admit every review, re-review and fix round on its own request, with a lane cap.** A build verdict covers
+  neither. A fix round files `--kind fix`; `spawn-lane.sh` refuses a `Role: fix` lane without an admitted `fix` or
+  `review` id.
+- **Never raise a review's tier or lane count** unless the request quotes a floor domain from the `spec-review`
+  skill's Tier list (`spec-review/SKILL.md`); record that quote in the verdict's `--reason`. Context re-read, not
+  output, is the cost: review lanes were 15% of a measured week's Claude usage.
 - **Decide every queued id in one batched turn.** For each id run `admit.py admit|amend|park|kill|join --program
   overseer --id <id> --reason "…"` (plus `--changes` on an amend, `--revisit-when` on a park, `--into` on a join,
   and an optional ceiling), then send each printed payload from a non-final message. No payload means ledger-only: the requester
@@ -69,3 +75,4 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
 - 2026-11-29 | The Overseer's duties: read only the goal page, the week file and the queue; decide the whole queue in one batched turn; relay founder answers as `ruling` rows with `--quote`; admit customer-broken work and money errors by hand; set the week file only after founder approval.
 - 2026-11-29 | Pool ship 1: read four things, adding the pool (`admit.py pool`, `--all` when the default view hides items) to the goal page, week file and queue. The pool is read-only in this ship; no join verb exists yet.
 - 2026-11-29 | Pool ship 2: classify urgency first and admit customer-broken work and money errors with `--skip-pool` (the hand-admit bullet is gone); join a request that repeats pool work (`admit.py join`); start items on evidence with `--owner`, `--cut-ticket` and `--cut`, and put founder-controlled items to the founder with their counts; the weekly report counts joins, fused starts and both skip classes.
+- 2026-11-30 | Reviews, re-reviews and fix rounds each need their own admitted request with a lane cap (a build verdict covers neither; fix rounds file `--kind fix`); never raise a review's tier or lane count unless the request quotes a floor domain, recorded in the reason.
