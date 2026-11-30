@@ -2,7 +2,8 @@
 """admit_views.py - the admission ledger's read-only views: the pool, the role-load block and the index page model.
 
 Owner of: `pool` (the parked-work pool view, `admit.py pool`), `admissions_block` (printed by role_brief.py),
-`page_model` (read by state_index.py) and the reader helpers admit.py's `mine`, `show`, `queue` and `rulings` import
+`page_model` (read by state_index.py), `lane_check` (spawn-lane.sh's check of a `Role: fix` lane, via
+`admit.py lane-check`) and the reader helpers admit.py's `mine`, `show`, `queue` and `rulings` import
 back. It never imports admit (the writer) and writes nothing. Counts come from admit_schema.evidence only; customer
 keys never appear here, only counts. Rules: ../specs/2026-11-29-overseer-admission.md and
 ../specs/2026-12-01-parked-work-pool.md
@@ -16,8 +17,8 @@ sys.path.insert(0, HERE)
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
     BLOCK_BUDGET, CAP_DECIDED, CAP_NOW, CAP_PARKED, CMD, DECISIONS, DEFAULT_WINDOW_H, GOAL, LEDGER, Ledger,
-    NOT_MIGRATED, OVERSEER, RANKS, STARTS, WEEK, counts_text, effective, evidence, id_line, is_pool_item, iso_week,
-    join_index, label, last_decision, programs_dir, read_week, state, subject, this_week)
+    NOT_MIGRATED, OVERSEER, RANKS, STARTS, WEEK, admitted, counts_text, effective, evidence, id_line, is_pool_item,
+    iso_week, join_index, label, last_decision, ledger_path, programs_dir, read_week, state, subject, this_week)
 
 POOL_LINES, POOL_TOP, KILL_DAYS, POOL_LINE_MAX = 80, 10, 90, 160
 OPEN = ("pending", "timed-out", "appealed")
@@ -310,3 +311,44 @@ def page_model(now, programs=None):
         out["standing"].pop("unranked", None)
     out.update(ledger_rows=led.rows, bad_rows=led.bad)
     return out
+
+
+# ---------- the lane check: a role that may only run on an admission (spawn-lane.sh) ----------
+
+LANE_ROLES = {"fix": ("fix", "review")}  # the role a mission declares -> the admission kinds that cover it
+
+
+def lane_request_cmd(role):
+    return (f'{CMD} request --kind {role} --ticket <ticket> --track <track> --what "<the {role} round>" '
+            '--why-now "<why now>" --smallest-cut "<smallest cut>" --est-lanes <lane cap>')
+
+
+def lane_check(now, role, aid, programs=None):
+    """Does admission `aid` cover a lane that declares `Role: <role>`? Read-only and lock-free: it writes nothing,
+    and a missing, unreadable, unmigrated or malformed ledger refuses (fail closed). -> (ok, one line)."""
+    kinds = LANE_ROLES.get(role)
+    if kinds is None:
+        return False, f"Role: {role} has no admission rule (known: {', '.join(LANE_ROLES)})"
+    need = f"a Role: {role} lane needs --admission <id> of an admitted {' or '.join(kinds)} request"
+    file_it = f"file one: {lane_request_cmd(role)}"
+    if not aid:
+        return False, f"{need}; none given; {file_it}"
+    path = ledger_path(programs)
+    if not os.path.isfile(path):
+        return False, f"{need}; no admission ledger at {path}; {file_it}"
+    led = Ledger(programs)
+    if led.error or led.legacy or led.bad:
+        why = led.error or (NOT_MIGRATED if led.legacy else f"{led.bad} malformed ledger rows")
+        return False, f"{need}; ledger unreadable ({why})"
+    rs = led.ids.get(aid)
+    if not rs:
+        return False, f"{need}; unknown id {aid}; {file_it}"
+    kind = subject(rs)["kind"]
+    if kind not in kinds:
+        return False, f"{need}; {aid} is a {kind} admission; {file_it}"
+    if not admitted(rs, now):
+        return False, f"{need}; {aid} is {label(rs, now)}, not admitted"
+    ceiling = last_decision(rs).get("ceiling") or {}
+    asked = next((r["est_lanes"] for r in rs if r["verb"] == "request"), None)
+    cap = ceiling.get("lanes_max", asked)
+    return True, f"admission {aid} ({kind}, {label(rs, now)}, lane cap {cap if cap is not None else 'unset'}) covers it"

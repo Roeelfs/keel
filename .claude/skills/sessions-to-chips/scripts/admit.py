@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """admit.py - the Overseer's admission ledger and week file: spec reviews are gated by spec-review's admission check
-(the `gate` verb); everything else is advisory.
+(the `gate` verb), and a `Role: fix` lane by spawn-lane.sh (the read-only `lane-check` verb); everything else is
+advisory.
 
 Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`) and of the week file
 (`<programs>/overseer.week.json`), the verbs and their transport, the one-time seed migration, the CLI, and
@@ -28,7 +29,7 @@ import jsonl_ledger as jl  # noqa: E402
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
     CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, SKIP_POOL, STARTS, STATE_OF, TIERS, _lock,
-    controller, counts_text, effective, evidence, id_line, is_pool_item, label, last_decision, ledger_path,
+    controller, counts_text, effective, evidence, expired, id_line, is_pool_item, label, last_decision, ledger_path,
     programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
 import admit_pool as ap  # noqa: E402
 from admit_pool import QuietParser  # noqa: E402
@@ -190,11 +191,6 @@ class GateRefused(Refused):
         self.source = source
 
 
-def _expired(d, now):
-    exp = (d.get("ceiling") or {}).get("expires")
-    return bool(exp) and effective(d) in ("admit", "amend") and now.strftime("%Y-%m-%d") > exp
-
-
 def _answer(led, ticket, kind, now):
     """First match wins (spec 2026-11-30 §3): the latest-opened non-withdrawn id of this kind for the ticket, else
     the latest founder ruling whose subject kind is this kind or census. -> (id, rows, rule) or (None, None, None)."""
@@ -231,7 +227,7 @@ def _view(aid, rs, rule, now, session, world, led=None):
     if not aid:
         return v
     d = last_decision(rs) or {}
-    if d and _expired(d, now):
+    if d and expired(d, now):
         return dict(v, reason=f"{aid} expired on {d['ceiling']['expires']}")
     req = next((r for r in rs if r["verb"] == "request"), {})
     v.update(state=state(rs, now), verdict=effective(d) if d else None, decided_by=d.get("decided_by"),
@@ -705,6 +701,7 @@ def _parser():
         reason=req, changes={}, ticket={}, track={}, kind={"choices": KINDS + ("census",)}, blocks={"default": ""},
         program={}, rank={"choices": RANKS}, into={}, customer={}, **{"revisit-when": {}, "track-step": {}}, **ceil,
         **start, **skip)
+    cmd("lane-check", role=req, id={"default": ""})
     cmd("mine", program={}, all={"action": "store_true", "dest": "all_"})
     cmd("show", id=req)
     cmd("pool", all={"action": "store_true", "dest": "all_"})
@@ -754,6 +751,13 @@ def main(argv=None):
     now = dt.datetime.now(dt.timezone.utc)
     if a.cmd == "gate":
         return _gate_cli(a, now)
+    if a.cmd == "lane-check":  # spawn-lane.sh's read-only check: one line, exit 0 only when admitted
+        try:
+            ok, line = av.lane_check(now, a.role, a.id)
+        except (Refused, st.SchemaError, OSError) as exc:
+            ok, line = False, f"admission check failed: {exc}"
+        print(line)
+        return 0 if ok else 1
     try:
         out, ok = _run(a, now), True
     except (Refused, st.SchemaError, OSError) as exc:

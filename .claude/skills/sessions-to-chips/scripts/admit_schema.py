@@ -33,7 +33,7 @@ STARTS = ("admit", "amend")
 POOL_VERDICTS = ("park", "kill")
 SKIP_POOL = ("customer-broken", "money")
 CUSTOMER_RX = re.compile(r"^c[1-9]\d{0,2}$")
-KINDS = ("spec", "review", "build", "burn")
+KINDS = ("spec", "review", "build", "burn", "fix")  # fix: a round acting on review findings (spawn-lane Role: fix)
 RANKS = ("NOW", "NEXT", "PARKED", "BURN")
 TIERS = ("light", "standard", "critical")
 STATE_OF = {"admit": "admitted", "amend": "amended", "park": "parked", "kill": "killed", "join": "joined"}
@@ -267,6 +267,19 @@ def _held(rows):
     if effective(d) == "join":
         return "joined"
     return "ruled" if d["verb"] == "ruling" else STATE_OF[d["verb"]]
+
+
+def expired(d, now):
+    """A start whose ceiling has passed its `expires` date: it no longer admits anything."""
+    exp = (d.get("ceiling") or {}).get("expires")
+    return bool(exp) and effective(d) in ("admit", "amend") and now.strftime("%Y-%m-%d") > exp
+
+
+def admitted(rows, now):
+    """The id lets its work run: admitted or amended (by the Overseer or a founder ruling) and not expired."""
+    d = last_decision(rows)
+    return d is not None and not expired(d, now) and state(rows, now) in ("admitted", "amended", "ruled") \
+        and effective(d) in STARTS
 
 
 def state(rows, now):

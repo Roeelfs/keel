@@ -8,7 +8,7 @@
 #   spawn-lane.sh --mission <file|-> [--cwd <worktree>] [--worktree <name>]
 #                 [--runtime claude|codex] [--model <alias>] [--effort low|medium|high|xhigh|max] [--class <task-class>] [--mode <permission-mode>]
 #                 [--mcp-config <file>] [--ticket <id>]
-#                 [--max-turns <n>] [--max-budget-usd <x>] [--proof <command> <args...>]
+#                 [--max-turns <n>] [--max-budget-usd <x>] [--admission <id>] [--proof <command> <args...>]
 # --proof must be last; argv runs directly, without shell parsing. Use sh -c explicitly
 # for shell syntax. Proof rc 0 passes, 75 defers (launcher rc 75), other failures exit 4.
 # Heavy commands must name the project's heavy-lock wrapper in this argv.
@@ -32,6 +32,11 @@
 #   SPAWN_LANE_POOL_MEASUREMENTS=<file>  replaces the live measurement with a lane_pool.py input
 #                     document (tests). Live Claude readings come from usage snapshots at
 #                     $LANE_POOL_CLAUDE_USAGE_DIR (default ~/.claude/run/claude-usage).
+#
+#   --admission <id>  Required when the mission declares `Role: fix` in its first 10 lines (a round
+#                     acting on review findings). The lane is refused unless the Overseer's ledger shows
+#                     <id> as an admitted fix or review request (admit.py lane-check: read-only, fails
+#                     closed, honours WORK_STATE_PROGRAMS). No flag skips it. Other roles ignore it.
 #
 # WHY A CODEX LANE COULD NOT SHIP UNTIL NOW, and what changed (probed 2026-08-24):
 #   The Codex-first rule kept failing its metric because no Codex route could COMMIT, so
@@ -77,7 +82,7 @@ lane_script_dir() {
 LANE_SCRIPT_DIR="$(lane_script_dir)"
 
 MISSION_SRC="" ; WORKTREE="" ; MODEL="" ; MODE="bypassPermissions" ; LANE_CWD="" ; MCP_CFG="" ; LANE_EFFORT="medium"
-PROOF=() ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET=""
+PROOF=() ; ADMISSION="" ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET=""
 RUNTIME="" ; AUTO_PICKED=0 ; ALLOW_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
 GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID=""
 
@@ -156,6 +161,7 @@ while [ $# -gt 0 ]; do
     # --proof consumes the remaining argv, without eval; put launcher options first.
     --proof)      shift; [ $# -gt 0 ] || exit 2; PROOF=( "$@" ); break ;;
     --ticket)     TICKET="$2"; shift 2 ;;
+    --admission)  ADMISSION="$2"; shift 2 ;;
     --max-turns)  MAX_TURNS="$2"; shift 2 ;;
     --max-budget-usd) MAX_BUDGET="$2"; shift 2 ;;
     --mission)    MISSION_SRC="$2"; shift 2 ;;
@@ -177,6 +183,22 @@ done
 
 if [ "$MISSION_SRC" = "-" ]; then MISSION="$(cat)"; else MISSION="$(cat "$MISSION_SRC")"; fi
 [ -n "$MISSION" ] || { echo "spawn-lane.sh: empty mission" >&2; exit 2; }
+
+# ---- admission: a fix round runs only on an admitted Overseer request (manager-contract.md) --
+# The role is the mission's own `Role:` line (first 10 lines); prose is never guessed from. awk
+# reads all input, so a long mission cannot SIGPIPE the printf under pipefail.
+LANE_ROLE="$(printf '%s\n' "$MISSION" | awk 'NR <= 10 && !done && /^[[:space:]]*Role:/ {
+  sub(/^[[:space:]]*Role:[[:space:]]*/, ""); split($0, w, /[^A-Za-z-]/); print tolower(w[1]); done = 1 }')"
+if [ "$LANE_ROLE" = fix ]; then
+  ADMIT_RC=0
+  ADMIT_LINE="$(python3 -I "$LANE_SCRIPT_DIR/admit.py" lane-check --role fix --id "$ADMISSION" 2>&1 | tail -n 1)" \
+    || ADMIT_RC=$?
+  if [ "$ADMIT_RC" -ne 0 ]; then
+    echo "spawn-lane.sh: refused: ${ADMIT_LINE:-the admission check failed}" >&2
+    exit 2
+  fi
+  echo "spawn-lane.sh: $ADMIT_LINE" >&2
+fi
 
 # Repo-supplied hook: may export LANE_MCP_CONFIG (and any lane-only env).
 LANE_HOOK="${LANE_CWD:-$PWD}/.claude/lane-env.sh"
