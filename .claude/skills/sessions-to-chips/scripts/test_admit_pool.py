@@ -865,11 +865,9 @@ class Skip(Writers):
                          f"{late} ruled: admit; skip: customer-broken")
         c = self.founder("park", new={"ticket": "T-9", "track": "core", "kind": "census", "blocks": []},
                          revisit_when="later")[0].split()[0]
-        rc, out = self.cli("ruling", "--json", "--session", OVS, "--new", "--ticket", "T-9", "--track", "core",
-                           "--kind", "review", "--verdict", "admit", "--quote", "Prod is down", "--reason", "override",
-                           "--skip-pool", "money")
-        self.assertEqual(rc, 0, out)
-        new = json.loads(out)["output"][0].split()[0]
+        new = ad.ruling(NOW, OVS, "admit", "Prod is down", "override", None,
+                        {"ticket": "T-9", "track": "core", "kind": "review", "blocks": []},
+                        programs=self.dir, rows=self.rows, skip_pool="money")[0].split()[0]
         self.assertEqual((self.last(new)["skip_pool"], sc.state(self.led().ids[c], NOW)), ("money", "ruled"))
         self.assertTrue(sc.is_pool_item(self.led().ids[c]), "the census park stands")
         p = self.parked("T-1")
