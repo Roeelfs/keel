@@ -78,7 +78,7 @@ LANE_SCRIPT_DIR="$(lane_script_dir)"
 
 MISSION_SRC="" ; WORKTREE="" ; MODEL="" ; MODE="bypassPermissions" ; LANE_CWD="" ; MCP_CFG="" ; LANE_EFFORT="medium"
 PROOF=() ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET=""
-RUNTIME="" ; AUTO_PICKED=0 ; ALLOW_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0
+RUNTIME="" ; AUTO_PICKED=0 ; ALLOW_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
 GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID=""
 
 # ---- LANE RESULT: the response a tracked caller reads -------------------------------------
@@ -162,7 +162,7 @@ while [ $# -gt 0 ]; do
     --cwd)        LANE_CWD="$2"; shift 2 ;;
     --worktree)   WORKTREE="$2"; shift 2 ;;
     --model)      MODEL="$2"; shift 2 ;;
-    --effort)     LANE_EFFORT="$2"; shift 2 ;;
+    --effort)     LANE_EFFORT="$2"; EFFORT_SET=1; shift 2 ;;
     --runtime)    RUNTIME="$2"; shift 2 ;;
     --class)      CLASS="$2"; CLASS_SET=1; shift 2 ;;
     --allow-network) ALLOW_NETWORK=1; shift 1 ;;
@@ -233,7 +233,13 @@ case "$RUNTIME" in
     [ "$CLAUDE_CLASS" = 1 ] || { echo "spawn-lane.sh: claude --class must be standard|research|implementation" >&2; exit 2; }
     [ "$ALLOW_NETWORK" = 1 ] && { echo "spawn-lane.sh: --allow-network is codex-only; a claude lane's network is set by its permission mode" >&2; exit 2; }
     : "${MODEL:=sonnet}" ;;
-  codex) ;;
+  codex)
+    if [ "$EFFORT_SET" = 1 ]; then
+      case "$LANE_EFFORT" in
+        low|medium|high|xhigh) ;;
+        *) printf "spawn-lane.sh: codex --effort must be low|medium|high|xhigh (got '%s')\n" "$LANE_EFFORT" >&2; exit 2 ;;
+      esac
+    fi ;;
   *) echo "spawn-lane.sh: --runtime must be claude|codex (got '$RUNTIME')" >&2; exit 2 ;;
 esac
 
@@ -344,6 +350,12 @@ if [ "$RUNTIME" = codex ]; then
     esac
   fi
   : "${MODEL:=$ROUTED_MODEL}"
+  EFFORT_SOURCE="route for class $CLASS"
+  if [ "$EFFORT_SET" = 1 ]; then
+    EFFORT="$LANE_EFFORT"
+    EFFORT_SOURCE="explicit --effort"
+  fi
+  printf 'spawn-lane.sh: codex effort %s (%s)\n' "$EFFORT" "$EFFORT_SOURCE" >&2
 
   # ---- writable roots: BOTH git dirs, and ENCODED, never interpolated -------------------
   # Both, because in a linked worktree --absolute-git-dir is .git/worktrees/<name> (HEAD,

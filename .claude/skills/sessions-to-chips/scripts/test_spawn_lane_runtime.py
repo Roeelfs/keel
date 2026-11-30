@@ -294,6 +294,13 @@ class RuntimeTests(unittest.TestCase):
     def test_both_runtimes_record_a_full_lane_row(self):
         # The work-state engine proves a lane live by pid + start time and binds it by lane id; a
         # row with only lane/parent/ts (the legacy shape) is unevaluable.
+        # Stub the start-time lookup because sandboxed runs may deny process inspection.
+        started = "Wed Nov 25 12:00:00 2026"
+        ps = self.bin / "ps"
+        ps.write_text('#!/bin/bash\n'
+                      '[ "$#" = 4 ] && [ "$1 $2 $3" = "-o lstart= -p" ] || exit 1\n'
+                      f"printf '%s\\n' '{started}'\n")
+        ps.chmod(0o755)
         rows_path = self.home / ".claude/state/lane-parents.jsonl"
         self.run_env = {"CLAUDE_SESSION_ID": "mgr-cli-1", "LANE_RECORD_OUTFILE": str(self.root / "lane.out")}
         self.spawn(self.base, "--runtime", "claude")
@@ -303,7 +310,7 @@ class RuntimeTests(unittest.TestCase):
         for r in rows:
             self.assertEqual(r["parent"], "mgr-cli-1")
             self.assertIsInstance(r["pid"], int)
-            self.assertTrue(r["pid_start"])
+            self.assertEqual(r["pid_start"], started)
             self.assertTrue(r["lane"])
         self.assertEqual(rows[0]["outfile"], str(self.root / "lane.out"))
         self.assertTrue(rows[1]["outfile"])
@@ -618,6 +625,44 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6-sol")
         self.assertIn("model_reasoning_effort=high", argv)
         self.assertEqual(self.gate_calls(), ["--route security"])
+        self.assertEqual(r.stderr.count("codex effort high (route for class security)"), 1)
+
+    def test_explicit_effort_overrides_the_codex_route(self):
+        self.gate_env = {"STUB_ROUTE": "gpt-6-sol xhigh"}
+        for effort in ("low", "medium", "high", "xhigh"):
+            with self.subTest(effort=effort):
+                r, argv = self.spawn(self.base, "--runtime", "codex", "--effort", effort)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual([a for a in argv if a.startswith("model_reasoning_effort=")],
+                                 [f"model_reasoning_effort={effort}"])
+                self.assertEqual(r.stderr.count(f"codex effort {effort} (explicit --effort)"), 1)
+
+    def test_auto_picked_codex_honors_explicit_effort(self):
+        self.measure({"used_percent": 80.0, "verdict": "ok", "stale": False},
+                     [{"account": "a", "used_percent": 40}])
+        r, argv = self.spawn(self.base, "--effort", "high")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("model_reasoning_effort=high", argv)
+        self.assertEqual(r.stderr.count("codex effort high (explicit --effort)"), 1)
+
+    def test_codex_refuses_unsupported_explicit_effort_before_launch(self):
+        self.measure({"used_percent": 80.0, "verdict": "ok", "stale": False},
+                     [{"account": "a", "used_percent": 40}])
+        for runtime in (("--runtime", "codex"), ()):
+            for effort in ("max", "bogus"):
+                with self.subTest(runtime=runtime, effort=effort):
+                    r, argv = self.spawn(self.base, *runtime, "--effort", effort)
+                    self.assertEqual(r.returncode, 2, r.stderr)
+                    self.assertEqual(argv, [])
+                    self.assertIn(f"got '{effort}'", r.stderr)
+                    self.assertIn("low|medium|high|xhigh", r.stderr)
+
+    def test_claude_keeps_default_and_explicit_effort(self):
+        for flags, expected in (((), "medium"), (("--effort", "max"), "max")):
+            with self.subTest(flags=flags):
+                r, argv = self.spawn(self.base, "--runtime", "claude", *flags)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(argv[argv.index("--effort") + 1], expected)
 
     def test_warning_and_unknown_cap_routes_dispatch(self):
         for rc in ("0", "1"):
@@ -631,7 +676,8 @@ class RuntimeTests(unittest.TestCase):
         for rc in ("2", "3", "127"):
             with self.subTest(rc=rc):
                 self.gate_env = {"STUB_GATE_RC": rc}
-                r, argv = self.spawn(self.base, "--runtime", "codex", "--model", "gpt-6-astra")
+                r, argv = self.spawn(self.base, "--runtime", "codex", "--model", "gpt-6-astra",
+                                     "--effort", "high")
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertEqual(argv, [])
 
