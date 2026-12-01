@@ -582,7 +582,7 @@ class Index(Base):
 
         def spy(path, now):
             held.append(lock in jl.Lock._held)
-            return real(path, now)
+            return real(path, now, pool_source=lambda _: [])
         with unittest.mock.patch.object(st, "PROGRAMS", self.dir), \
                 unittest.mock.patch.object(render_state, "write_index", side_effect=spy):
             out = self.req("T-1")

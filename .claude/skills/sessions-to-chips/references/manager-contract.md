@@ -671,12 +671,10 @@ turn (nothing to diff). **Cache-diff:** if the survey matches the state file, re
 ## Lane runtimes — pick by deliverable, then by human need
 
 A lane goes interactive **only when it needs the human**. Everything else runs prompt-free.
-**Headless lanes are the default (2026-11-07); the pool closest to its limit first, native last
-(founder, 2026-11-19: "always use the closest limit possible, with native as last").** Every session
-delegates heavily, many lanes in parallel, rather than native Agent/Task/Workflow `agent()`, which runs
-the actual sessions. Each lane goes to the measured headless pool nearest its limit that still has
-room, spending the window that would otherwise expire unused: Codex (`codex-headroom.sh`) or a Claude
-headless account (two accounts, each measured). A pool at or over its limit is skipped.
+**Headless lanes are the default. Native dispatch is the last resort.** Each lane goes to the
+measured pool with room and the largest pace deficit, the elapsed share of the window minus its
+used percentage. The pools are Codex (`codex-headroom.sh`) and each Claude headless account.
+A pool at or over 100% is skipped. Ties go to Claude, then input order.
 `spawn-lane.sh` with no `--runtime` makes this pick (`scripts/lane_pool.py`, deterministic); an
 explicit `--runtime` wins. Claude accounts are read from usage snapshots
 (`~/.claude/run/claude-usage/<account>.json`, seven-day `used_percentage`); a missing, stale (>30 min),
@@ -747,7 +745,7 @@ on stderr.
    Keep it short and read-mostly;
    its reply lands in YOUR context and is re-paid every turn, so cap the return size.
 3. **Is the deliverable information** (report, verdict, census, research, mining, review,
-   falsifier pass) **with a self-contained prompt?** → **headless lane on the closest-to-limit pool**:
+   falsifier pass) **with a self-contained prompt?** → **headless lane**:
    `spawn-lane.sh --mission <file> --class research --model <sonnet|opus>` (sonnet for mining, census
    and extraction; opus for review, research and falsifiers; on a Codex pick the gate's class route
    replaces the Claude model). **Codex document lane**:
@@ -755,14 +753,14 @@ on stderr.
    astra only for one final-gate judgment per spec review. A multi-angle fan-out also uses
    headless/Codex lanes; native `Workflow agent()` needs `Native-why`.
 4. **Is the deliverable a commit/branch in ONE worktree, from a written spec or mission?** →
-   **headless lane on the closest-to-limit pool**: `spawn-lane.sh --model opus --class implementation
+   **headless lane**: `spawn-lane.sh --model opus --class implementation
    --cwd <worktree>` (no `--runtime`: the pool pick decides; no reason flag) for a spec or implementation lane (§Model policy);
    `sonnet` only for a mechanical lane. `--class implementation` makes committing nothing exit 3
    instead of reading as done. Run `scripts/lane_probe.sh <model>` first: rc 1 (refused/capped) →
    question 5; a dead lane exits 0 with 0 tokens, so the probe never replaces grading by artifact.
    It commits, never pushes; you grade the diff and push once.
 5. **Claude does not fit, or the pick is Codex?** The probe refused or capped, the Claude account is at its
-   limit, or Codex is the pool closest to its limit → **headless Codex lane**:
+   limit, or the pace-deficit pick is Codex → **headless Codex lane**:
    `spawn-lane.sh --runtime codex --class <class> --cwd <worktree>` (create the worktree first), or a
    Codex document lane for a report. It commits, never pushes; it cannot use MCP, push or run vitest
    here: give it typecheck plus a baseline/apply check and run the suite in CI order yourself.
@@ -773,9 +771,9 @@ on stderr.
 |---|---|---|---|
 | Child session (chip) | human judgment, steered work, ongoing multi-turn work (spec review, builds) | one card + its note | start from a peer/automated turn (card only) |
 | `Agent` subagent | short answer needing desktop MCP or this conversation | its whole reply, every turn | outlive your turn cheaply |
-| Headless Claude lane | report, branch/PR (when its account is the closest-to-limit pool) | its completion note | interactive-OAuth MCP, outlive its turn |
-| Codex document lane | report, verdict, census (when Codex is the closest-to-limit pool) | the slice of the outfile you read | use MCP, push, see this conversation |
-| Headless Codex lane | commits in one worktree (when Codex is the closest-to-limit pool) | the graded diff | push, run vitest, use MCP |
+| Headless Claude lane | report, branch/PR | its completion note | interactive-OAuth MCP, outlive its turn |
+| Codex document lane | report, verdict, census | the slice of the outfile you read | use MCP, push, see this conversation |
+| Headless Codex lane | commits in one worktree | the graded diff | push, run vitest, use MCP |
 | `Workflow agent()` | native exception with `Native-why`; otherwise headless/Codex fan-out | its returned paths | write files from the script itself |
 
 Grade every one by its artifact, never its completion message.
@@ -796,7 +794,7 @@ subagent that only shells out to Codex; that charges the window you are sparing.
 
 ### Which runtime a SHIPPABLE lane gets
 
-`spawn-lane.sh` with no `--runtime` picks the pool closest to its limit (founder, 2026-11-19), and
+`spawn-lane.sh` with no `--runtime` picks the open pool with the largest pace deficit and
 falls back to claude when a pool is unmeasured; a claude-only option (`--worktree`, `--mcp-config` or
 `LANE_MCP_CONFIG`, `--mode`, `--max-turns`, `--max-budget-usd`) pins claude. Name a Codex lane
 explicitly with `--runtime codex --class <task-class>` (default `standard`). A Codex lane consults
@@ -1045,7 +1043,7 @@ exception and needs a reason (a true data or ordering dependency).
   map (`work_state.py snapshot`: `frontier` plus READY_NOT_DISPATCHED), not just the seam you last
   touched, and dispatch every one in that turn's ONE message: a chip session (`start_session`) for
   ongoing or human-judged work, else a headless lane on the pool usage picks (`spawn-lane.sh` without
-  `--runtime`, so `lane_pool.py` chooses Codex or a Claude account by headroom). A node is unblocked when
+  `--runtime`, so `lane_pool.py` chooses Codex or a Claude account by pace deficit). A node is unblocked when
   its inputs are settled and no other live lane writes its files. A frontier node you leave undispatched
   gets a `Hold:` line in `## AT-WAKE` naming the dependency it waits on (§AT-WAKE); a frontier node with
   neither a dispatch nor a `Hold:` is the defect this rule exists to catch.

@@ -935,6 +935,10 @@
   /* ---------- the index ---------- */
   function renderIndex(panel) {
     overseerSections(panel);
+    var pools = data.lane_pools || [];
+    if (pools.length) add(panel, section('Lane pools', null, rows(pools.map(function (pool) {
+      return row(el('b', null, pool.label), 'Used ' + pool.used + ' · Expected ' + pool.expected + ' · Reset ' + pool.reset);
+    }))));
     var list = data.rows || [];
     var head = ['Program', 'Lands next', 'Needs you', 'Held by', 'Open', 'Merged', 'Deployed', 'Live', 'Problems', 'Rendered'];
     add(panel, el('section', { style: 'margin-top:0' }, el('h2', null, 'Live programs', el('span', { class: 'sub' }, String(list.length))),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""PreToolUse(Agent|Task|Workflow): qualifying lanes run headless on the closest-to-limit pool.
+"""PreToolUse(Agent|Task|Workflow): qualifying lanes run headless.
 
-Lane runtime (founder ruling 2026-11-19): the headless pool closest to its limit with room left,
+Lane runtime: the open headless pool with the largest pace deficit,
 Codex or a Claude headless account (spawn-lane.sh with no --runtime picks it); native is last, since
 it runs the actual sessions. The hook file keeps its historical name, kill switch and
 analytics path so existing registrations and logs keep working.
@@ -42,13 +42,13 @@ WF_AGENT_RE = re.compile(r"\bagent\s*\(")
 SCRIPT_MAX_BYTES = 512 * 1024
 
 HEADLESS_COMMANDS = (
-    "  Headless lane, closest-to-limit pool:  ~/.claude/scripts/spawn-lane.sh --mission <promptfile> "
+    "  Headless lane, automatic pool selection:  ~/.claude/scripts/spawn-lane.sh --mission <promptfile> "
     "--cwd <worktree> --model opus --class implementation\n"
     "  Codex lane, named:  ~/.claude/scripts/spawn-lane.sh --runtime codex --mission <promptfile> "
     "--cwd <worktree> --class implementation\n"
     "  Codex document or report:  ~/.claude/scripts/codex-dispatch.sh standard <promptfile> <outfile> [workdir]\n"
-    "(spawn-lane.sh with no --runtime picks Codex or a Claude account, whichever measured pool is "
-    "closest to its limit; Codex routes through codex-headroom.sh.)"
+    "(spawn-lane.sh with no --runtime picks the measured pool with room and the largest pace deficit. "
+    "Codex routes through codex-headroom.sh.)"
 )
 
 
@@ -170,8 +170,8 @@ def log(d, verdict, detail):
 def deny_reason(detail):
     return (
         "BLOCKED (headless-lane gate): native %s dispatch requires a reason. Self-contained lanes "
-        "with a document or one-worktree deliverable and no harness state run headless, on the pool "
-        "closest to its limit (Codex or a Claude account), native last, including large read-only "
+        "with a document or one-worktree deliverable and no harness state run headless (Codex or a "
+        "Claude account), native last, including large read-only "
         "research/review passes. "
         "Run:\n%s\n"
         "For a native exception, add ONE line `Native-why: <reason>` (10+ characters) to the prompt. "

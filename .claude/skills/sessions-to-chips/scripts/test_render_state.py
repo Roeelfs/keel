@@ -21,6 +21,8 @@ import tempfile
 import types
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 # One temp root shared with test_state_sources, because the store reads its paths once at import.
 TMP = os.environ.setdefault("STATE_PAGE_TEST_TMP", tempfile.mkdtemp(prefix="state-page-test-"))
@@ -155,7 +157,7 @@ class GhFake:
 
 def render(slug, fake=None, argv=()):
     buf = io.StringIO()
-    with redirect_stdout(buf):
+    with redirect_stdout(buf), mock.patch.object(si, "read_lane_pools", return_value=[]):
         rc = rs.main(["--program", slug, *argv], run=fake or GhFake())
     line = buf.getvalue().strip().splitlines()
     return rc, (json.loads(line[-1]) if line else None)
@@ -222,6 +224,42 @@ class Template(unittest.TestCase):
         for words in ("Exposure unstated", "Deploy not established", "Main health unavailable", "Red, no owner",
                       "Ticket records bake pass", "Bake canceled", "Cannot tell", "unknown"):
             self.assertIn(words, self.text)
+
+
+class LanePoolsIndex(unittest.TestCase):
+    def write_index(self, directory, result):
+        run = mock.Mock(return_value=result)
+        path = os.path.join(directory, "index.state.html")
+        source = lambda now: si.read_lane_pools(now, run=run, directory=directory)
+        self.assertEqual(rs.write_index(path, NOW, pool_source=source), path)
+        self.assertEqual(run.call_args.args[0][-1], "--json")
+        self.assertEqual(run.call_args.kwargs["env"]["CODEX_HEADROOM_LOG"], "/dev/null")
+        return payload_of(path)
+
+    def test_index_shows_both_pools_and_utc_reset_times(self):
+        with tempfile.TemporaryDirectory() as directory:
+            email = "lane@example.invalid"
+            snapshot = Path(directory, email + ".json")
+            snapshot.write_text(json.dumps({
+                "account": email, "seven_day": {"used_percentage": 11, "resets_at": NOW.timestamp() + 302400},
+                "written_at": NOW.timestamp()}))
+            os.utime(snapshot, (NOW.timestamp(), NOW.timestamp()))
+            result = types.SimpleNamespace(returncode=0, stdout=json.dumps({
+                "used_percent": 1, "expected_percent": 28, "resets_at": NOW.timestamp() + 3600}))
+            html, data = self.write_index(directory, result)
+        self.assertIn("section('Lane pools'", html)
+        codex, claude = data["lane_pools"]
+        self.assertEqual(codex, {"label": "Codex", "used": "1%", "expected": "28%", "reset": "2026-11-03T13:00:00Z"})
+        self.assertRegex(claude["label"], r"^Claude: lane-[0-9a-f]{8}$")
+        self.assertEqual((claude["used"], claude["expected"], claude["reset"]),
+                         ("11%", "50%", "2026-11-07T00:00:00Z"))
+
+    def test_failed_codex_read_shows_unknown_even_if_it_prints_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = types.SimpleNamespace(returncode=1, stdout='{"used_percent": 0, "expected_percent": 0}')
+            _, data = self.write_index(directory, result)
+        self.assertEqual(data["lane_pools"][0],
+                         {"label": "Codex", "used": "unknown", "expected": "unknown", "reset": "unknown"})
 
 
 class ViewBlock(unittest.TestCase):

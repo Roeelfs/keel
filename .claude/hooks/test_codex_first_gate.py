@@ -49,7 +49,7 @@ class GateTests(unittest.TestCase):
         pool_pick = reason.index("spawn-lane.sh --mission <promptfile> --cwd <worktree> --model opus")
         codex_named = reason.index("spawn-lane.sh --runtime codex --mission <promptfile>")
         self.assertLess(pool_pick, codex_named)
-        self.assertIn("closest to its limit", reason)
+        self.assertIn("largest pace deficit", reason)
         self.assertIn("native last", reason)
         self.assertEqual(self.log_rows()[0]["eligibility"], "headless")
 

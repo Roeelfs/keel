@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for `spawn-lane.sh` runtimes (closest-to-limit pool by default, explicit --runtime wins).
+"""Behavioral tests for `spawn-lane.sh` runtimes (largest pace deficit by default, explicit --runtime wins).
 
 Not phrase-matching: a stub `codex` earlier on PATH records the real argv, so these
 assert the command the script actually builds."""
@@ -96,15 +96,20 @@ class RuntimeTests(unittest.TestCase):
         p = self.root / "gate-args.txt"
         return p.read_text().splitlines() if p.exists() else []
 
-    def measure(self, codex=None, claude=None):
+    def measure(self, codex, *claude, verdict="ok"):
         """Inject a lane_pool.py measurement document (SPAWN_LANE_POOL_MEASUREMENTS)."""
         f = self.root / "pools.json"
-        f.write_text(json.dumps({"codex": codex, "claude": claude}))
+        used, expected = codex
+        f.write_text(json.dumps({
+            "codex": {"used_percent": used, "expected_percent": expected, "verdict": verdict, "stale": False},
+            "claude": [{"account": a, "used_percent": u, "expected_percent": e} for a, u, e in claude],
+        }))
         self.run_env = dict(self.run_env, SPAWN_LANE_POOL_MEASUREMENTS=str(f))
 
     def test_unmeasured_default_falls_back_to_claude_and_says_why(self):
         # Live path with no Claude usage snapshot: the pools cannot be compared.
-        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 21.0, "verdict": "ok", "stale": False})}
+        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 21.0, "expected_percent": 28.0,
+                                                      "verdict": "ok", "stale": False})}
         result, argv = self.spawn(self.base)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("-p", argv)
@@ -121,11 +126,12 @@ class RuntimeTests(unittest.TestCase):
         (snaps / "one@example.invalid.json").write_text(json.dumps({  # leak-check: allow (fixture address)
             "account": "one@example.invalid", "written_at": now,
             "seven_day": {"used_percentage": 90, "resets_at": now + 3600}}))
-        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 21.0, "verdict": "ok", "stale": False})}
+        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 21.0, "expected_percent": 25.0,
+                                                      "verdict": "ok", "stale": False})}
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
-        self.assertRegex(r.stderr, r"runtime claude \(pool claude:one-[0-9a-f]{8}; closest to its limit")
+        self.assertRegex(r.stderr, r"runtime claude \(pool claude:one-[0-9a-f]{8}; largest pace deficit")
 
     def test_the_codex_probe_is_not_logged_as_a_dispatch(self):
         self.run_env = {"CODEX_HEADROOM_LOG": str(self.root / "dispatch.jsonl")}
@@ -141,18 +147,16 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("-p", argv)
                 self.assertIn("fallback: codex and claude unmeasured", r.stderr)
 
-    def test_codex_closer_to_its_limit_gets_the_lane(self):
-        self.measure({"used_percent": 80.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 40}, {"account": "b", "used_percent": 10}])
+    def test_codex_with_larger_deficit_gets_the_lane(self):
+        self.measure((1, 28), ("a", 11, 28), ("b", 10, 28))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
         self.assertEqual(self.gate_calls(), ["--route standard"], "injected meter: no live probe")
-        self.assertIn("runtime codex (pool codex; closest to its limit", r.stderr)
+        self.assertIn("runtime codex (pool codex; largest pace deficit", r.stderr)
 
-    def test_claude_account_closer_to_its_limit_gets_the_lane(self):
-        self.measure({"used_percent": 30.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 70}, {"account": "b", "used_percent": 90}])
+    def test_claude_account_with_largest_deficit_gets_the_lane(self):
+        self.measure((30, 30), ("a", 70, 70), ("b", 90, 100))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
@@ -162,41 +166,37 @@ class RuntimeTests(unittest.TestCase):
 
     def test_an_auto_picked_codex_lane_drops_a_claude_model_for_the_class_route(self):
         # Every documented command passes --model opus; a model pin would make the pick dead.
-        self.measure({"used_percent": 80.0, "verdict": "ok", "stale": False}, [{"account": "a", "used_percent": 5}])
+        self.measure((5, 90), ("a", 80, 90))
         self.gate_env = {"STUB_ROUTE": "gpt-6-sol medium"}
         r, argv = self.spawn(self.base, "--model", "opus", "--class", "research")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6-sol")
         self.assertIn("claude model opus does not apply on codex", r.stderr)
         # The same Claude model on a claude pick is kept.
-        self.measure({"used_percent": 5.0, "verdict": "ok", "stale": False}, [{"account": "a", "used_percent": 80}])
+        self.measure((80, 90), ("a", 5, 90))
         r, argv = self.spawn(self.base, "--model", "opus", "--class", "research")
         self.assertEqual(argv[argv.index("--model") + 1], "opus")
 
     def test_a_pool_at_its_limit_is_skipped(self):
-        self.measure({"used_percent": 100.0, "verdict": "warn", "stale": False},
-                     [{"account": "a", "used_percent": 20}])
+        self.measure((100, 100), ("a", 20, 0), verdict="warn")
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
-        self.assertIn("skipped at limit: codex 100%", r.stderr)
+        self.assertIn("skipped at limit: codex used 100% expected 100% deficit 0", r.stderr)
 
     def test_explicit_runtime_beats_the_measurement(self):
-        self.measure({"used_percent": 90.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 5}])
+        self.measure((5, 90), ("a", 90, 90))
         r, argv = self.spawn(self.base, "--runtime", "claude")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
         self.assertNotIn("runtime claude (pool", r.stderr)
-        self.measure({"used_percent": 5.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 90}])
+        self.measure((90, 90), ("a", 5, 90))
         r, argv = self.spawn(self.base, "--runtime", "codex")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
 
-    def test_a_claude_only_option_pins_claude_even_when_codex_is_closer(self):
-        self.measure({"used_percent": 90.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 5}])
+    def test_a_claude_only_option_pins_claude_even_when_codex_has_the_larger_deficit(self):
+        self.measure((5, 90), ("a", 90, 90))
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
         for extra in (("--max-turns", "3"), ("--mode", "acceptEdits"), ("--mcp-config", str(cfg)),
                       ("--worktree", "wt-pin")):
@@ -210,8 +210,7 @@ class RuntimeTests(unittest.TestCase):
     def test_a_lane_hook_mcp_config_pins_claude(self):
         # .claude/lane-env.sh is sourced before the pick, so its LANE_MCP_CONFIG cannot be
         # handed to an auto-picked Codex lane that would then refuse it.
-        self.measure({"used_percent": 90.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 5}])
+        self.measure((5, 90), ("a", 90, 90))
         hook = self.base / ".claude/lane-env.sh"; hook.parent.mkdir()
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
         hook.write_text(f"export LANE_MCP_CONFIG={cfg}\n")
@@ -638,16 +637,14 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(r.stderr.count(f"codex effort {effort} (explicit --effort)"), 1)
 
     def test_auto_picked_codex_honors_explicit_effort(self):
-        self.measure({"used_percent": 80.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 40}])
+        self.measure((40, 90), ("a", 80, 90))
         r, argv = self.spawn(self.base, "--effort", "high")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("model_reasoning_effort=high", argv)
         self.assertEqual(r.stderr.count("codex effort high (explicit --effort)"), 1)
 
     def test_codex_refuses_unsupported_explicit_effort_before_launch(self):
-        self.measure({"used_percent": 80.0, "verdict": "ok", "stale": False},
-                     [{"account": "a", "used_percent": 40}])
+        self.measure((40, 90), ("a", 80, 90))
         for runtime in (("--runtime", "codex"), ()):
             for effort in ("max", "bogus"):
                 with self.subTest(runtime=runtime, effort=effort):

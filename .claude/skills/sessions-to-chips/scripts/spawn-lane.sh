@@ -13,9 +13,8 @@
 # for shell syntax. Proof rc 0 passes, 75 defers (launcher rc 75), other failures exit 4.
 # Heavy commands must name the project's heavy-lock wrapper in this argv.
 #
-#   No --runtime:     the measured headless pool CLOSEST to its limit with room left (founder
-#                     ruling 2026-11-19: "always use the closest limit possible, with native as
-#                     last"). Pools: Codex (codex-headroom.sh --json) and each measured Claude
+#   No --runtime:     the open headless pool with the largest pace deficit (expected usage
+#                     minus actual usage). Pools: Codex (codex-headroom.sh --json) and each measured Claude
 #                     account; one at or over its limit is skipped. scripts/lane_pool.py decides.
 #                     Unmeasured pools → claude, and stderr says which and why. A claude-only
 #                     option (--worktree, --mcp-config or LANE_MCP_CONFIG, --mode, --max-turns,
@@ -205,7 +204,7 @@ LANE_HOOK="${LANE_CWD:-$PWD}/.claude/lane-env.sh"
 if [ -r "$LANE_HOOK" ]; then . "$LANE_HOOK"; fi
 [ -z "$MCP_CFG" ] && MCP_CFG="${LANE_MCP_CONFIG:-}"
 
-# ---- runtime: the pool closest to its limit, native last (founder ruling 2026-11-19) -----
+# ---- runtime: largest pace deficit among open headless pools -----
 # Native Agent/Workflow dispatch stays gated by the codex-first-gate hook (Native-why); this
 # launcher only picks the headless runtime, and refuses an option the chosen runtime would drop.
 CLAUDE_CLASS=0

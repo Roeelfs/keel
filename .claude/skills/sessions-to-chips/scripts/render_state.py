@@ -857,9 +857,9 @@ def refresh_overview():
         return note
 
 
-def write_index(path, now):
+def write_index(path, now, *, pool_source=None):
     try:
-        write_page(path, si.build_index(now))
+        write_page(path, si.build_index(now, pool_source=si.read_lane_pools if pool_source is None else pool_source))
         return path
     except (OSError, ValueError) as exc:
         return f"not written: {exc}"

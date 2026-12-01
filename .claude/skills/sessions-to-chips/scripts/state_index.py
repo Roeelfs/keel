@@ -6,7 +6,11 @@ network. A failed source reads "unknown" on the index, never zero. Rules: ../spe
 import glob
 import json
 import os
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 
+import lane_pool
 import program_family as pf
 import work_state_store as st
 
@@ -114,7 +118,42 @@ def _held_ids(h):
     return [x for x in ids if isinstance(x, str) and x]
 
 
-def build_index(now, titles=None, programs_dir=None):
+def _read_codex(now, run):
+    gate = Path.home() / ".claude/scripts/codex-headroom.sh"
+    try:
+        result = run([str(gate), "--json"], env=dict(os.environ, CODEX_HEADROOM_LOG="/dev/null"),
+                     capture_output=True, text=True, timeout=3)
+        if result.returncode == 0:
+            return lane_pool.codex_measurement(json.loads(result.stdout), now)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def _pool_row(label, reading):
+    def percent(key):
+        value = reading.get(key)
+        return f"{value:g}%" if value is not None else "unknown"
+
+    reset = reading.get("resets_at")
+    try:
+        reset = utc(datetime.fromtimestamp(reset, timezone.utc)) if reset is not None else "unknown"
+    except (OSError, ValueError, OverflowError):
+        reset = "unknown"
+    return {"label": label, "used": percent("used_percent"), "expected": percent("expected_percent"), "reset": reset}
+
+
+def read_lane_pools(now, *, run=subprocess.run, directory=None):
+    """Read local pool measurements for the index without logging a Codex dispatch."""
+    timestamp = now.timestamp()
+    codex = _read_codex(timestamp, run)
+    accounts, _ = lane_pool.claude_snapshots(
+        directory if directory is not None else lane_pool.snapshot_directory(), timestamp, include_unmeasured=True)
+    claude_rows = [_pool_row(f"Claude: {account['account']}", account) for account in accounts]
+    return [_pool_row("Codex", codex or {}), *(claude_rows or [_pool_row("Claude", {})])]
+
+
+def build_index(now, titles=None, programs_dir=None, *, pool_source=None):
     """Every sidecar, no network. One row per live program, named as its manager session is; stale and unrendered
     ones collapse. A program whose name cannot be read keeps its slug and is counted in `problems`. Also the
     program list of the founder overview (build_overview.py), so the two never disagree on which programs are live."""
@@ -185,7 +224,8 @@ def build_index(now, titles=None, programs_dir=None):
         problems.append({"source": "Overseer", "detail": f"unknown: {overseer.get('why')}",
                          "fix": "admit.py queue (and admit.py migrate-seed when the ledger is not migrated)"})
     return {"schema": SCHEMA, "kind": "index", "generated_at": utc(now), "rows": rows, "quiet": quiet,
-            "blockers": blockers, "problems": problems, "overseer": overseer}
+            "blockers": blockers, "problems": problems, "overseer": overseer,
+            "lane_pools": pool_source(now) if pool_source is not None else []}
 
 
 def overseer_model(now, programs_dir):

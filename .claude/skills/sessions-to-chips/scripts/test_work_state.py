@@ -11,22 +11,38 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 TMP = tempfile.mkdtemp(prefix="work-state-test-")
-os.environ.update({"S2C_CLAUDE_HOME": TMP, "S2C_STORE": os.path.join(TMP, "store"),
-                   "S2C_SESSION_INDEX": os.path.join(TMP, "index.json"),
-                   "WORK_STATE_PROGRAMS": os.path.join(TMP, "programs"),
-                   "WORK_STATE_DIR": os.path.join(TMP, "ws"), "WORK_STATE_LANE_ROWS": os.path.join(TMP, "lanes.jsonl"),
-                   "WORK_STATE_ANALYTICS": os.path.join(TMP, "analytics.jsonl"),
-                   "WORK_STATE_GUARD_SCRIPT": os.path.join(TMP, "no-guard.py")})
+ENV = {"S2C_CLAUDE_HOME": TMP, "S2C_STORE": os.path.join(TMP, "store"),
+       "S2C_SESSION_INDEX": os.path.join(TMP, "index.json"),
+       "WORK_STATE_PROGRAMS": os.path.join(TMP, "programs"),
+       "WORK_STATE_DIR": os.path.join(TMP, "ws"), "WORK_STATE_LANE_ROWS": os.path.join(TMP, "lanes.jsonl"),
+       "WORK_STATE_ANALYTICS": os.path.join(TMP, "analytics.jsonl"),
+       "WORK_STATE_GUARD_SCRIPT": os.path.join(TMP, "no-guard.py")}
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import program_family as pf  # noqa: E402
-import work_state as ws  # noqa: E402
-import work_state_migrate as wm  # noqa: E402
-import work_state_sources as src  # noqa: E402
-import work_state_store as st  # noqa: E402
-import work_state_waiters as waiters  # noqa: E402
+with mock.patch.dict(os.environ, ENV):
+    import program_family as pf
+    import work_state as ws
+    import work_state_migrate as wm
+    import work_state_sources as src
+    import work_state_store as st
+    import work_state_waiters as waiters
+
+
+def setUpModule():
+    # Discovery may have imported these modules for the index tests with a different store.
+    patches = (
+        mock.patch.dict(os.environ, ENV),
+        mock.patch.multiple(pf, HOME=TMP, STORE=ENV["S2C_STORE"], INDEX=ENV["S2C_SESSION_INDEX"]),
+        mock.patch.multiple(st, HOME=TMP, PROGRAMS=ENV["WORK_STATE_PROGRAMS"], STATE_DIR=ENV["WORK_STATE_DIR"],
+                            LANE_ROWS=ENV["WORK_STATE_LANE_ROWS"]),
+        mock.patch.multiple(src, ANALYTICS=ENV["WORK_STATE_ANALYTICS"], GUARD_SCRIPT=ENV["WORK_STATE_GUARD_SCRIPT"]),
+    )
+    for patch in patches:
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
 
 FIX = os.path.join(HERE, "fixtures", "work_state")
 # The producer's own de-identified `linear-map.mjs snapshot --fixture` output (contract work-state-tracker/1),
@@ -803,7 +819,8 @@ class LaneRows(unittest.TestCase):
         cache = os.path.join(TMP, "lr-cache.json")
         with open(path, "w") as fh:
             fh.write(json.dumps({"lane": "old", "parent": "p", "ts": iso(-10)}) + "\n")
-        st.append_lane_row("L1", "cli-M", "codex", "m", os.getpid(), "/o", "/wt", path=path, now=NOW)
+        with mock.patch.object(st, "pid_start", return_value="Tue Nov 3 12:00:00 2026"):
+            st.append_lane_row("L1", "cli-M", "codex", "m", os.getpid(), "/o", "/wt", path=path, now=NOW)
         rows = st.read_lane_rows(path, cache, now=NOW)
         self.assertEqual(sorted(rows), ["L1"])
         self.assertTrue(rows["L1"]["pid_start"])
