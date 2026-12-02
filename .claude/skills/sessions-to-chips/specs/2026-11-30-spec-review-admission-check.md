@@ -65,8 +65,14 @@ ticket: the new key has no verdict, so it waits for the Overseer.
 
 **Which id answers.** `gate_view` reads the ledger once and resolves, first match wins:
 
-1. The latest-opened id with kind `spec` or `review` for the ticket whose state is not `withdrawn`. A withdrawn
-   id is skipped, and the view returns no id for it.
+1. Among the ticket's `spec` and `review` ids whose state is not `withdrawn`, the first of:
+   - the latest-opened `review` id, unless it is pending or timed out;
+   - a `spec` id whose `what` has the word "review": the latest ruled one, else the latest opened;
+   - the admitted `spec` id with the largest `lanes_max` (no `lanes_max` counts as largest), so a small
+     spec-writing row never cuts the wave;
+   - otherwise the latest-opened `review` id, else the latest-opened `spec` id.
+
+   Joining an open request picks by the same order.
 2. Otherwise, the latest founder `ruling` on the ticket whose subject kind is `spec`, `review` or `census`. This is
    the **standing ruling**. The census rows ruled whole items, so they cover the item's review.
 3. Otherwise, nothing: state `none`.
