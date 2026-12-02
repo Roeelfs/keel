@@ -358,8 +358,8 @@ lists it in `lane-spend.json` and counts it in the tier's `tokenCeiling` account
 `stage.py why-gate` (before the why prompt is written, and before the hotfix and `--docs-only` skips) and
 `stage.py prepare` (also with `--prior`) run `sessions-to-chips/scripts/admit.py gate --json` as a subprocess:
 `$SPEC_REVIEW_ADMIT_PY`, else the sibling skill's path. It is the one cross-skill call (AGENTS.md). The key is
-`(ticket, review)`: `--ticket`, else `spec:<spec path under --root>`; `--track` is used only when a request is
-filed. The requester is `$CLAUDE_SESSION_ID`, else `--sid`. `prepare` reads the key from the latest receipt.
+`(ticket, review)`, and a `spec` id answers it like a `review` id. The ticket is `--ticket`, else
+`spec:<spec path under --root>`; `--track` is used only when a request is filed. The requester is `$CLAUDE_SESSION_ID`, else `--sid`. `prepare` reads the key from the latest receipt.
 Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
 
 | Answer | The review |
@@ -373,7 +373,7 @@ Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
 
 **Override.** `why-gate … --admission-override "<the founder's words>"`, only in the session the founder typed
 them in. It writes one founder `ruling` (verdict admit, no ceiling, so the plan returns to `plan.pre-ceiling.json`):
-`--id` on the answering review id, else `--new --kind review` naming the census id, which keeps its own verdict.
+`--id` on the answering `spec` or `review` id, else `--new --kind review` naming the census id, which keeps its own verdict.
 It is refused as `override not needed` when the review would proceed anyway.
 
 **Fail modes.** Open (receipt `skipped`): no `admit.py` at the path; no `overseer.json` and no ledger in the

@@ -111,6 +111,10 @@ class Gate(unittest.TestCase):
         self.assertEqual((rc, out["hardStopReasons"]), (1, ["admission"]), out)
         return self.receipts(run)[-1]["id"]
 
+    def spec_req(self, ticket, session=S2):
+        out = ad.request(self.now, session, ticket, "core", "spec", "w", "why", "cut", 18, programs=str(self.programs), rows={})
+        return next(ln.split()[1] for ln in out if ln.startswith("id adm-"))
+
     # --- tests --------------------------------------------------------------------------------------------------
     def test_1_no_lane_prompt_written_before_an_admitting_verdict(self):
         self.ready()
@@ -617,6 +621,71 @@ class Gate(unittest.TestCase):
             rc, out = self.why(run, "--ticket", f"T-27-{i}", "--admission-override", "x" * 2001, *extra)
             self.assertEqual((rc, out["admission"]), (1, "refused"), out)
             self.assertEqual(self.ledger_bytes(), before)
+
+    def test_28_a_spec_row_answers_the_review_gate_like_a_review_row(self):
+        self.ready()
+        aid = self.spec_req("T-28")
+        self.rule("admit", aid, ceiling=ad._ceiling(lanes_max=18))
+        ruled = self.rule("admit", new={"ticket": "T-28r", "track": "core", "kind": "spec", "blocks": []})[0].split()[0]
+        before = self.ledger_bytes()
+        for name, ticket, want in (("admitted", "T-28", aid), ("ruled", "T-28r", ruled)):
+            run, _ = self.run_dir(name)
+            rc, out = self.why(run, "--ticket", ticket)
+            self.assertEqual((rc, out.get("admission"), self.receipts(run)[-1]["id"]), (0, "proceed", want), out)
+        self.assertEqual(self.ledger_bytes(), before, "no duplicate request")
+
+    def test_29_a_pending_spec_row_is_joined_never_duplicated(self):
+        self.ready()
+        aid = self.spec_req("T-29")
+        run, _ = self.run_dir()
+        self.assertEqual(self.pending(run, "T-29"), aid)
+        self.assertEqual(list(self.led().ids), [aid])
+        self.assertEqual(len(self.rows("request")), 2)
+
+    def test_30_a_build_row_never_answers_the_review_gate(self):
+        self.ready()
+        self.rule("admit", new={"ticket": "T-30", "track": "core", "kind": "build", "blocks": []})
+        run, _ = self.run_dir()
+        self.pending(run, "T-30")
+        self.assertEqual(self.receipts(run)[-1]["filed"], "new")
+
+    def spec_row(self, ticket, what, lanes=None, seconds=0):
+        """A spec request opened `seconds` after now (one ticket can hold a write row and a review row), admitted if `lanes`."""
+        at = self.now + dt.timedelta(seconds=seconds)
+        out = ad.request(at, S2, ticket, "core", "spec", what, "why", "cut", 1, programs=str(self.programs), rows={})
+        aid = next(ln.split()[1] for ln in out if ln.startswith("id adm-"))
+        if lanes:
+            ad.ruling(at, OVS, "admit", "Approve", "r", aid, ceiling=ad._ceiling(lanes_max=lanes),
+                      programs=str(self.programs), rows={})
+        return aid
+
+    def answer(self, ticket):
+        v = ad.gate_view(self.now + dt.timedelta(minutes=5), S1, ticket, "core", "review", "w", "why", "cut", 15,
+                         programs=str(self.programs), rows={}, file=False)
+        return v["id"], v["state"]
+
+    def test_31_a_review_naming_spec_row_beats_a_newer_spec_writing_row(self):
+        self.ready()
+        review = self.spec_row("T-31", "Critical-tier spec review of the jar spec", 18)
+        # decided rows are not open, so the second request opens its own id
+        self.spec_row("T-31", "Spec keeping preview jars unreviewed secrets out", 1, seconds=60)
+        self.assertEqual(self.answer("T-31"), (review, "ruled"))
+
+    def test_32_without_a_named_row_the_largest_lane_cap_wins_and_a_review_row_beats_both(self):
+        self.ready()
+        big = self.spec_row("T-32", "jar freshness wave", 18)
+        self.spec_row("T-32", "write the jar spec", 1, seconds=60)
+        self.assertEqual(self.answer("T-32"), (big, "ruled"))
+        rid = self.review_req("T-32")
+        self.assertEqual(self.answer("T-32"), (big, "ruled"), "an undecided review row hides no admission")
+        self.decide("admit", rid)
+        self.assertEqual(self.answer("T-32"), (rid, "admitted"))
+
+    def test_33_a_pending_review_naming_row_waits_rather_than_taking_the_write_row(self):
+        self.ready()
+        self.spec_row("T-33", "write the jar spec", 1)
+        pending = self.spec_row("T-33", "spec review of the jar spec", seconds=60)
+        self.assertEqual(self.answer("T-33"), (pending, "pending"))
 
 
 if __name__ == "__main__":

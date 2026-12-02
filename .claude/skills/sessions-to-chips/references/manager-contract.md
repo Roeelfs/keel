@@ -618,7 +618,7 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
   a `verb`. The week plan is `<programs>/overseer.week.json` (`admit.py week --set|--show`).
 - **Verbs.** A manager runs `request` before a new spec or build (ticket, track, kind, what, why now,
   smallest cut, estimated lanes). It prints every earlier verdict on the ticket and never applies one. A request
-  for a ticket and kind that is already open joins that id; the same requester gets "already open; no new row".
+  for a ticket and kind that is already open (`spec` and `review` are one kind) joins that id; the same requester gets "already open; no new row".
   The Overseer answers with `admit`, `amend`, `park`, `kill` or `join` (`--program overseer` only). A requester
   may `appeal` an amend, park, kill or join, and may `withdraw` a pending, timed-out, parked or joined id. `ruling` relays a
   founder decision, with the founder's words in `--quote`. Readers: `mine`, `show`, `queue`, `rulings`.

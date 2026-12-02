@@ -65,14 +65,21 @@ ticket: the new key has no verdict, so it waits for the Overseer.
 
 **Which id answers.** `gate_view` reads the ledger once and resolves, first match wins:
 
-1. The latest-opened id with kind `review` for the ticket whose state is not `withdrawn`. A withdrawn id is
-   skipped, and the view returns no id for it.
-2. Otherwise, the latest founder `ruling` on the ticket whose subject kind is `review` or `census`. This is the
-   **standing ruling**. The census rows ruled whole items, so they cover the item's review. A ruling of kind
-   `spec` or `build` does not cover a review.
+1. Among the ticket's `spec` and `review` ids whose state is not `withdrawn`, the first of:
+   - the latest-opened `review` id, unless it is pending or timed out;
+   - a `spec` id whose `what` has the word "review": the latest ruled one, else the latest opened;
+   - the admitted `spec` id with the largest `lanes_max` (no `lanes_max` counts as largest), so a small
+     spec-writing row never cuts the wave;
+   - otherwise the latest-opened `review` id, else the latest-opened `spec` id.
+
+   Joining an open request picks by the same order.
+2. Otherwise, the latest founder `ruling` on the ticket whose subject kind is `spec`, `review` or `census`. This is
+   the **standing ruling**. The census rows ruled whole items, so they cover the item's review.
 3. Otherwise, nothing: state `none`.
 
-An Overseer verdict on a `spec` or `build` id never admits a review. The review is its own spend.
+`spec` and `review` are one subject (founder, 2026-12-02): managers file a spec review under either, so
+`admit_schema.kinds_for` is the one rule for the gate's lookup, for joining an open request and for the pool's
+review checks. A `build`, `burn` or `fix` verdict never admits a review.
 
 **What one admit covers.** An admitting verdict covers the review of that ticket and its re-reviews (`--prior`)
 until a later row supersedes it or its `ceiling.expires` date passes. An expired verdict reads as `none`, so the
@@ -325,7 +332,7 @@ access, money, tenancy or personal data. This spec is itself reviewed before the
 ## Decisions taken
 
 - The check sits in `why-gate` (the first spend) and repeats in `prepare`; a ticket-less spec keys on `spec:<path>`.
-- Census rulings of kind `census` or `review` admit a review as standing rulings; spec and build verdicts do not.
+- Census, `spec` and `review` rulings admit a review as standing rulings; build verdicts do not.
 - A ceiling only lowers, the floor beats it (always recorded), and `lanes_max` counts review lanes only.
 - The override is a founder `ruling` row: no new schema.
 - The gate never creates the ledger. `why-gate --ticket` stays the ticket source; the receipt carries the key to `prepare`.

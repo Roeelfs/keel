@@ -19,6 +19,7 @@ Rules: ../specs/2026-11-29-overseer-admission.md
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -30,7 +31,7 @@ import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
     CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, SKIP_POOL, STARTS, STATE_OF, TIERS, _lock,
     controller, counts_text, effective, evidence, expired, id_line, is_pool_item, label, last_decision, ledger_path,
-    programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
+    programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h, admitted, kinds_for)
 import admit_pool as ap  # noqa: E402
 from admit_pool import QuietParser  # noqa: E402
 import admit_views as av  # noqa: E402
@@ -131,6 +132,31 @@ def _doorbell_overseer(world, aid, who, s, what):
     return _payload(target, msg)
 
 
+def _pick(found, now):
+    """Which of a ticket's (id, rows) answers, deterministically (spec 2026-11-30 §3); None when `found` is empty.
+    The latest `review` id, unless it is still undecided; then the `spec` ids: one whose `what` names a review (the
+    latest ruled, else the latest opened), else the admitted one with the most lanes (a spec-writing row is small)."""
+    found = sorted(found, key=lambda x: subject(x[1])["ts"])
+    reviews = [x for x in found if subject(x[1])["kind"] == "review"]
+    if reviews and state(reviews[-1][1], now) not in ("pending", "timed-out"):
+        return reviews[-1]
+    specs = [x for x in found if subject(x[1])["kind"] == "spec"]
+    named = [x for x in specs if re.search(r"\breview\b", subject(x[1]).get("what") or "", re.I)]
+    ruled = [x for x in named if last_decision(x[1])]
+    if ruled:
+        return max(ruled, key=lambda x: last_decision(x[1])["ts"])
+    if named:
+        return named[-1]
+    def lanes(x):
+        cap = (last_decision(x[1]).get("ceiling") or {}).get("lanes_max")
+        return float("inf") if cap is None else cap, last_decision(x[1])["ts"]
+
+    started = [x for x in specs if admitted(x[1], now)]
+    if started:
+        return max(started, key=lanes)
+    return (reviews or found or [None])[-1]
+
+
 def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, program=None,
           track_step=None, blocks=(), programs=None, rows=None, customer=None):
     """Write one request (or join the open id) and print prior verdicts, never applying them.
@@ -150,8 +176,8 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
         led.refuse_writes()
         prior = [(aid, rs) for aid, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
         out = [f"prior: {aid} {label(rs, now)}" for aid, rs in prior] or ["prior: none"]
-        open_ = next(((aid, rs) for aid, rs in prior if subject(rs)["kind"] == kind
-                      and state(rs, now) in ("pending", "timed-out")), None)
+        open_ = _pick([(aid, rs) for aid, rs in prior if subject(rs)["kind"] in kinds_for(kind)
+                       and state(rs, now) in ("pending", "timed-out")], now)
         if open_ and _same_requester(open_[1], program, session, world):
             aid, rs = open_
             out.append(f"id {aid} already open; no new row")
@@ -192,14 +218,14 @@ class GateRefused(Refused):
 
 
 def _answer(led, ticket, kind, now):
-    """First match wins (spec 2026-11-30 §3): the latest-opened non-withdrawn id of this kind for the ticket, else
-    the latest founder ruling whose subject kind is this kind or census. -> (id, rows, rule) or (None, None, None)."""
+    """First match wins (spec 2026-11-30 §3): `_pick` of the non-withdrawn ids of `kinds_for(kind)` for the ticket,
+    else the latest founder ruling whose subject kind is one of those or census. -> (id, rows, rule) or (None, None, None)."""
     mine = [(a, rs) for a, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
-    ids = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] == kind and state(rs, now) != "withdrawn"],
-                 key=lambda x: subject(x[1])["ts"])
-    if ids:
-        return ids[-1] + ("id",)
-    ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in (kind, "census") and state(rs, now) == "ruled"],
+    best = _pick([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) and state(rs, now) != "withdrawn"],
+                 now)
+    if best:
+        return best + ("id",)
+    ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) + ("census",) and state(rs, now) == "ruled"],
                    key=lambda x: last_decision(x[1])["ts"])
     return ruled[-1] + ("standing",) if ruled else (None, None, None)
 
