@@ -1,0 +1,22 @@
+{
+  "dataset": "imvladikon/hebrew_speech_kan",
+  "revision": "e0e3988bc3c78be1f697b21c8feb5b49d55d9faa",
+  "config": "default",
+  "split": "validation",
+  "offset": 0,
+  "length": 10,
+  "license_note": "The publisher does not specify a license. Fetch only for an explicit local benchmark; do not vendor or redistribute the audio.",
+  "combined_wav_sha256": "bf4b02edf4fd0d0455c95d00bc3437ac7512665fa3dcaba8dd952553faa455f3",
+  "rows": [
+    {"index": 0, "sha256": "1e049ddaec58bb993a4aa39413a6c3ae116e36981b2958fce40537c9a7faebf1", "reference": "אבל בעיקר בעיקר העייפות"},
+    {"index": 1, "sha256": "f8c65b9c6d2a9d8138d36ffae01b15f4dca6f623a17322eb264f918ac7c4d402", "reference": "הם משתינים עלינו בקשת"},
+    {"index": 2, "sha256": "cf1fa542aee0798f91a9eb53dc3749bd50e862fe0b0a3674263d56eefac2ebec", "reference": "החוב הלאומי של המדינה נאמד גם הוא באותן שנים סביב החמישה מיליארד דולר"},
+    {"index": 3, "sha256": "ef43385ed340ec0be757723a2284771e062699dbd72b30797fa3d58befbc8aaf", "reference": "מאות אלפי גולגולות של אזרחי קמבודיה"},
+    {"index": 4, "sha256": "9b850af5414030df5b8b41f1fe24f86bca98697cb5686a4afba3e58c17928b8c", "reference": "יכול להיות"},
+    {"index": 5, "sha256": "7d4e0701eaec5a818b8dc661a047394da8c9f33b70da8e81c3e51ca0fe09a066", "reference": "היא אמרה לי תקשיב לא ידעו שהייתי בהיריון ופתאום לבוא עם ילד מוכן"},
+    {"index": 6, "sha256": "a39a302d744095e7af5a1b7bfa1768f47c9ff0156fe3fe4373c645c5e879118b", "reference": "ויש לך גם מישהי שעוזרת לך היא גרה איתכם"},
+    {"index": 7, "sha256": "0d7d9794e173f26f234762dde2674148a40d2cb9bb875b06ae3bc9b60c17afdf", "reference": "זה כאילו אפוקליפסה אנשים קמו הלכו הביתה עדיין הסוודר פה וה"},
+    {"index": 8, "sha256": "a8dc16b86262a64bf202e0ea0d02a3b726cd85864b710c967f713527baba527b", "reference": "שאני לא מתכוונת להיכנס למים"},
+    {"index": 9, "sha256": "e063064f0dc850ab1280869d16fd22f3b532d761b87f487c5e21af208fa8876f", "reference": "ואחר כך לאט לאט עם טחונים ממש כמו תינוק שנולד"}
+  ]
+}
