@@ -13,6 +13,7 @@ import sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 from admit_schema import (  # noqa: E402
+    REVIEW_KINDS,
     CMD, POOL_VERDICTS, STARTS, SUBJECT, Refused, counts_text, customer_keys, effective, fused_on, is_pool_item,
     join_index, label, member, subject)
 
@@ -62,7 +63,7 @@ def check_join(led, rid, into, now):
     if fused(led, rid):
         raise Refused(f"{rid} is a pool item with joined requests: it cannot be joined elsewhere")
     s, t = subject(led.ids[rid]), subject(ps)
-    if s["kind"] == "review" and s["ticket"] == t["ticket"]:
+    if s["kind"] in REVIEW_KINDS and s["ticket"] == t["ticket"]:
         raise Refused(f"{rid} reviews {into}'s own ticket {t['ticket']}: decide it through the review gate, not a join")
 
 
@@ -81,7 +82,7 @@ def start_keys(led, aid, r, owner_of, owner=None, cut_ticket=None):
     ids = fused(led, aid)
     if ids and not (owner and cut_ticket and "cut" in (r.get("ceiling") or {})):
         raise Refused(f"{aid} has {len(ids)} joined requests: a fused start needs --owner, --cut-ticket and --cut")
-    clash = [x for x in ids if subject(led.ids[x])["kind"] == "review"
+    clash = [x for x in ids if subject(led.ids[x])["kind"] in REVIEW_KINDS
              and subject(led.ids[x])["ticket"] == (cut_ticket or "").strip()]
     if clash:
         raise Refused(f"cut ticket {cut_ticket.strip()} is the ticket of fused review request {clash[0]}: its gate "

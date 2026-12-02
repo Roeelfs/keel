@@ -111,6 +111,10 @@ class Gate(unittest.TestCase):
         self.assertEqual((rc, out["hardStopReasons"]), (1, ["admission"]), out)
         return self.receipts(run)[-1]["id"]
 
+    def spec_req(self, ticket, session=S2):
+        out = ad.request(self.now, session, ticket, "core", "spec", "w", "why", "cut", 18, programs=str(self.programs), rows={})
+        return next(ln.split()[1] for ln in out if ln.startswith("id adm-"))
+
     # --- tests --------------------------------------------------------------------------------------------------
     def test_1_no_lane_prompt_written_before_an_admitting_verdict(self):
         self.ready()
@@ -617,6 +621,33 @@ class Gate(unittest.TestCase):
             rc, out = self.why(run, "--ticket", f"T-27-{i}", "--admission-override", "x" * 2001, *extra)
             self.assertEqual((rc, out["admission"]), (1, "refused"), out)
             self.assertEqual(self.ledger_bytes(), before)
+
+    def test_28_a_spec_row_answers_the_review_gate_like_a_review_row(self):
+        self.ready()
+        aid = self.spec_req("T-28")
+        self.rule("admit", aid, ceiling=ad._ceiling(lanes_max=18))
+        ruled = self.rule("admit", new={"ticket": "T-28r", "track": "core", "kind": "spec", "blocks": []})[0].split()[0]
+        before = self.ledger_bytes()
+        for name, ticket, want in (("admitted", "T-28", aid), ("ruled", "T-28r", ruled)):
+            run, _ = self.run_dir(name)
+            rc, out = self.why(run, "--ticket", ticket)
+            self.assertEqual((rc, out.get("admission"), self.receipts(run)[-1]["id"]), (0, "proceed", want), out)
+        self.assertEqual(self.ledger_bytes(), before, "no duplicate request")
+
+    def test_29_a_pending_spec_row_is_joined_never_duplicated(self):
+        self.ready()
+        aid = self.spec_req("T-29")
+        run, _ = self.run_dir()
+        self.assertEqual(self.pending(run, "T-29"), aid)
+        self.assertEqual(list(self.led().ids), [aid])
+        self.assertEqual(len(self.rows("request")), 2)
+
+    def test_30_a_build_row_never_answers_the_review_gate(self):
+        self.ready()
+        self.rule("admit", new={"ticket": "T-30", "track": "core", "kind": "build", "blocks": []})
+        run, _ = self.run_dir()
+        self.pending(run, "T-30")
+        self.assertEqual(self.receipts(run)[-1]["filed"], "new")
 
 
 if __name__ == "__main__":

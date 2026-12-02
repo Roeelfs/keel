@@ -34,6 +34,14 @@ POOL_VERDICTS = ("park", "kill")
 SKIP_POOL = ("customer-broken", "money")
 CUSTOMER_RX = re.compile(r"^c[1-9]\d{0,2}$")
 KINDS = ("spec", "review", "build", "burn", "fix")  # fix: a round acting on review findings (spawn-lane Role: fix)
+REVIEW_KINDS = ("spec", "review")  # one subject to the spec-review gate: managers file a review under either
+
+
+def kinds_for(kind):
+    """The one lookup rule: every kind whose ids answer a request of `kind`."""
+    return REVIEW_KINDS if kind in REVIEW_KINDS else (kind,)
+
+
 RANKS = ("NOW", "NEXT", "PARKED", "BURN")
 TIERS = ("light", "standard", "critical")
 STATE_OF = {"admit": "admitted", "amend": "amended", "park": "parked", "kill": "killed", "join": "joined"}

@@ -28,6 +28,7 @@ sys.path.insert(0, HERE)
 import jsonl_ledger as jl  # noqa: E402
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
+    kinds_for,
     CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, SKIP_POOL, STARTS, STATE_OF, TIERS, _lock,
     controller, counts_text, effective, evidence, expired, id_line, is_pool_item, label, last_decision, ledger_path,
     programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h)
@@ -150,7 +151,7 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
         led.refuse_writes()
         prior = [(aid, rs) for aid, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
         out = [f"prior: {aid} {label(rs, now)}" for aid, rs in prior] or ["prior: none"]
-        open_ = next(((aid, rs) for aid, rs in prior if subject(rs)["kind"] == kind
+        open_ = next(((aid, rs) for aid, rs in prior if subject(rs)["kind"] in kinds_for(kind)
                       and state(rs, now) in ("pending", "timed-out")), None)
         if open_ and _same_requester(open_[1], program, session, world):
             aid, rs = open_
@@ -192,14 +193,14 @@ class GateRefused(Refused):
 
 
 def _answer(led, ticket, kind, now):
-    """First match wins (spec 2026-11-30 §3): the latest-opened non-withdrawn id of this kind for the ticket, else
-    the latest founder ruling whose subject kind is this kind or census. -> (id, rows, rule) or (None, None, None)."""
+    """First match wins (spec 2026-11-30 §3): the latest-opened non-withdrawn id of `kinds_for(kind)` for the ticket,
+    else the latest founder ruling whose subject kind is one of those or census. -> (id, rows, rule) or (None, None, None)."""
     mine = [(a, rs) for a, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
-    ids = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] == kind and state(rs, now) != "withdrawn"],
+    ids = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) and state(rs, now) != "withdrawn"],
                  key=lambda x: subject(x[1])["ts"])
     if ids:
         return ids[-1] + ("id",)
-    ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in (kind, "census") and state(rs, now) == "ruled"],
+    ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) + ("census",) and state(rs, now) == "ruled"],
                    key=lambda x: last_decision(x[1])["ts"])
     return ruled[-1] + ("standing",) if ruled else (None, None, None)
 

@@ -651,14 +651,13 @@ class Gate(Base):
         v = self.gate("T-3")
         self.assertEqual((v["id"], v["rule"], v["state"], v["verdict"], v["rank"]), (pid, "standing", "ruled", "park", "PARKED"))
 
-    def test_24_gate_view_ignores_spec_and_build_verdicts_for_a_review(self):
+    def test_24_gate_view_reads_a_spec_verdict_for_a_review_and_ignores_a_build_verdict(self):
         self.ready()
         sid = aid_of(self.req("T-4", kind="spec", program=None, session=S2))
         self.decide("admit", sid)
         self.rule(new={"ticket": "T-4", "track": "core", "kind": "build", "blocks": []})
         v = self.gate("T-4")
-        self.assertEqual((v["state"], v["filed"], v["subject_kind"]), ("pending", "new", "review"))
-        self.assertNotEqual(v["id"], sid)
+        self.assertEqual((v["id"], v["state"], v["filed"], v["subject_kind"]), (sid, "admitted", None, "spec"))
 
     def test_25_decide_refuses_a_requester_session_and_an_empty_session(self):
         self.ready()
