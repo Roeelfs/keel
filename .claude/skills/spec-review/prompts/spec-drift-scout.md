@@ -5,8 +5,8 @@ Finds whether the target spec is drifting from recently pushed work, in-progress
 worktrees, architecture changes, features, or sibling specs across the same
 project scope. This is a broad discovery pass, not a deep investigation.
 
-**Agent type:** `general-purpose` (read-only; Bash/Glob/Grep/Read)
-**Model:** `sonnet`
+**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract)
+**Model:** `gpt-6-sol`
 
 ```
 description: "Scout for cross-worktree spec drift and parallel-spec conflicts"

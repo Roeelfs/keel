@@ -3,8 +3,8 @@ ROLE: security-miner
 
 Audits the spec against **your project's own stated security policy** plus a set of portable, language-agnostic security categories. Distinct lane from the edge-case-miner (semantic boundaries) and the Codex Adversarial reviewer (generic infra/IAM/concurrency). The point is to catch policy violations up front with a checklist-driven security pass — anon-callable privileged functions, credentials in the wrong store, cross-tenant reads, injection sinks, and the like — before they reach production.
 
-**Agent type:** `general-purpose`
-**Model:** `opus` (security work: the Claude ceiling since founder 2026-10-24; the Codex astra frontier lane runs beside it)
+**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract)
+**Model:** `gpt-6-sol` (security work stays on Codex sol/astra or opus, never lower; the critic-security substitute backfills on opus when this lane dies)
 
 ```
 description: "Audit spec against the project's security policy + portable categories"
