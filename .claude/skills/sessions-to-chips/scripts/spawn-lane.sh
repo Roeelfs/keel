@@ -17,10 +17,11 @@
 #                     minus actual usage). Pools: Codex (codex-headroom.sh --json) and each measured Claude
 #                     account; one at or over its limit is skipped. scripts/lane_pool.py decides.
 #                     Unmeasured pools → claude, and stderr says which and why. A claude-only
-#                     option (--worktree, --mcp-config or LANE_MCP_CONFIG, --mode, --max-turns,
-#                     --max-budget-usd) pins claude. A Claude --model does not pin: on an
-#                     auto-picked Codex lane it is dropped for the gate's class route, so a
-#                     security lane names its runtime explicitly. A codex-only option
+#                     option passed for THIS lane (--worktree, --mcp-config, --mode, --max-turns,
+#                     --max-budget-usd) pins claude, loudly: stderr names the option and the
+#                     decision log records it. LANE_MCP_CONFIG never pins (see the hook below).
+#                     A Claude --model does not pin: on an auto-picked Codex lane it is dropped
+#                     for the gate's class route, so a security lane names its runtime explicitly. A codex-only option
 #                     (--allow-network, a gpt-* --model, a --class other than
 #                     standard|research|implementation) with no --runtime is refused: say which
 #                     runtime you mean, never a silent switch.
@@ -29,8 +30,10 @@
 #   --runtime codex   A separate billing pool, routed through codex-headroom.sh.
 #   Explicit --runtime always wins over the measurement.
 #   SPAWN_LANE_POOL_MEASUREMENTS=<file>  replaces the live measurement with a lane_pool.py input
-#                     document (tests). Live Claude readings come from usage snapshots at
-#                     $LANE_POOL_CLAUDE_USAGE_DIR (default ~/.claude/run/claude-usage).
+#                     document (tests). The live measurement is `lane_pool.py` itself (Codex gate +
+#                     usage snapshots at $LANE_POOL_CLAUDE_USAGE_DIR, default ~/.claude/run/claude-usage).
+#   Every runtime decision (explicit, pinned or pool) appends one JSON row to the lane decision
+#   log, $SPAWN_LANE_DECISION_LOG (default ~/.claude/analytics/lane-runtime.jsonl).
 #
 #   --admission <id>  Required when the mission declares `Role: fix` in its first 10 lines (a round
 #                     acting on review findings). The lane is refused unless the Overseer's ledger shows
@@ -61,7 +64,10 @@
 #
 # Repo-specific setup (static-credential MCP servers, secrets, env) is NOT in this
 # script. A repo supplies it as an executable hook at <lane-cwd>/.claude/lane-env.sh,
-# sourced below; it may export LANE_MCP_CONFIG=<path to an mcp-config json>.
+# sourced AFTER the runtime is chosen (it sees RUNTIME); it may export
+# LANE_MCP_CONFIG=<path to an mcp-config json>. LANE_MCP_CONFIG, whether the hook set it or it
+# was inherited from the caller's environment, is attached to a claude lane and ignored (with a
+# stderr line) on a codex lane: it never decides the runtime.
 # Interactive-OAuth MCPs do not load in -p mode — only static-credential ones work.
 set -euo pipefail
 # Follow every link, resolving relative targets against the link's own directory.
@@ -199,11 +205,6 @@ if [ "$LANE_ROLE" = fix ]; then
   echo "spawn-lane.sh: $ADMIT_LINE" >&2
 fi
 
-# Repo-supplied hook: may export LANE_MCP_CONFIG (and any lane-only env).
-LANE_HOOK="${LANE_CWD:-$PWD}/.claude/lane-env.sh"
-if [ -r "$LANE_HOOK" ]; then . "$LANE_HOOK"; fi
-[ -z "$MCP_CFG" ] && MCP_CFG="${LANE_MCP_CONFIG:-}"
-
 # ---- runtime: largest pace deficit among open headless pools -----
 # Native Agent/Workflow dispatch stays gated by the codex-first-gate hook (Native-why); this
 # launcher only picks the headless runtime, and refuses an option the chosen runtime would drop.
@@ -212,11 +213,26 @@ case "$CLASS" in standard|research|implementation) CLAUDE_CLASS=1 ;; esac
 # Measurement for lane_pool.py --measure. Codex: the headroom gate's --json reading, with its
 # consultation log pointed at /dev/null (a probe is not a dispatch). Claude: each account's usage
 # snapshot (lane_pool.py docstring); a missing, stale, expired or malformed one is unmeasured.
-lane_pool_measurements() {
-  if [ -n "${SPAWN_LANE_POOL_MEASUREMENTS:-}" ]; then cat "$SPAWN_LANE_POOL_MEASUREMENTS" 2>/dev/null; return 0; fi
-  local gate="$HOME/.claude/scripts/codex-headroom.sh" codex=""
-  [ -x "$gate" ] && codex="$(CODEX_HEADROOM_LOG=/dev/null "$gate" --json 2>/dev/null)" || codex=""
-  printf '%s' "$codex" | python3 -I "$LANE_SCRIPT_DIR/lane_pool.py" --measure
+lane_pool_pick() {
+  if [ -n "${SPAWN_LANE_POOL_MEASUREMENTS:-}" ]; then
+    python3 -I "$LANE_SCRIPT_DIR/lane_pool.py" --measurements "$SPAWN_LANE_POOL_MEASUREMENTS"
+  else
+    python3 -I "$LANE_SCRIPT_DIR/lane_pool.py"
+  fi
+}
+# One JSON row per runtime decision. Best-effort: a write failure never blocks the lane.
+DECISION_BY="" ; DECISION_REASON=""
+log_runtime_decision() {
+  local log="${SPAWN_LANE_DECISION_LOG:-$HOME/.claude/analytics/lane-runtime.jsonl}"
+  python3 -I -c '
+import json, os, sys, time
+os.makedirs(os.path.dirname(sys.argv[1]) or ".", exist_ok=True)
+keys = ("runtime", "decided_by", "pool", "reason", "class", "ticket", "session")
+row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **dict(zip(keys, sys.argv[2:]))}
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps(row) + "\n")
+' "$log" "$RUNTIME" "$DECISION_BY" "${PICK_POOL:-}" "$DECISION_REASON" "$CLASS" "$TICKET" "${CLAUDE_SESSION_ID:-}" \
+    2>/dev/null || true
 }
 if [ -z "$RUNTIME" ]; then
   CODEX_ONLY="" ; CLAUDE_ONLY=""
@@ -228,21 +244,23 @@ if [ -z "$RUNTIME" ]; then
     exit 2
   fi
   [ -n "$WORKTREE" ] && CLAUDE_ONLY="$CLAUDE_ONLY --worktree"
-  [ -n "$MCP_CFG" ] && CLAUDE_ONLY="$CLAUDE_ONLY --mcp-config"
+  [ -n "$MCP_CFG" ] && CLAUDE_ONLY="$CLAUDE_ONLY --mcp-config $MCP_CFG"
   [ "$MODE" != bypassPermissions ] && CLAUDE_ONLY="$CLAUDE_ONLY --mode"
   [ -n "$MAX_TURNS$MAX_BUDGET" ] && CLAUDE_ONLY="$CLAUDE_ONLY --max-turns/--max-budget-usd"
   if [ -n "$CLAUDE_ONLY" ]; then
-    RUNTIME=claude
-    echo "spawn-lane.sh: runtime claude (pinned by claude-only${CLAUDE_ONLY})" >&2
+    RUNTIME=claude ; DECISION_BY=pinned
+    DECISION_REASON="pinned by claude-only option passed for this lane:${CLAUDE_ONLY}; the pool measurement was not consulted"
+    echo "spawn-lane.sh: runtime claude ($DECISION_REASON)" >&2
   else
     AUTO_PICKED=1
-    PICK="$(lane_pool_measurements | python3 -I "$LANE_SCRIPT_DIR/lane_pool.py")" || PICK=""
+    PICK="$(lane_pool_pick)" || PICK=""
     PICK_RUNTIME="" ; PICK_POOL="" ; PICK_REASON=""
     { read -r PICK_RUNTIME PICK_POOL; IFS= read -r PICK_REASON; } <<< "$PICK" || true
     case "$PICK_RUNTIME" in
       claude|codex) RUNTIME="$PICK_RUNTIME" ;;
       *) RUNTIME=claude; PICK_POOL=claude; PICK_REASON="fallback: the pool picker gave no answer" ;;
     esac
+    DECISION_BY=pool ; DECISION_REASON="$PICK_REASON"
     echo "spawn-lane.sh: runtime $RUNTIME (pool $PICK_POOL; $PICK_REASON)" >&2
     case "$PICK_POOL" in claude:*)
       echo "spawn-lane.sh: spawn-lane.sh cannot select a Claude account; this lane runs on the terminal \`claude auth login\` account" >&2 ;;
@@ -263,6 +281,24 @@ case "$RUNTIME" in
     fi ;;
   *) echo "spawn-lane.sh: --runtime must be claude|codex (got '$RUNTIME')" >&2; exit 2 ;;
 esac
+[ -n "$DECISION_BY" ] || { DECISION_BY=explicit; DECISION_REASON="--runtime $RUNTIME"; }
+log_runtime_decision
+
+# ---- repo-supplied lane hook, now that the runtime is known -------------------------------
+# Sourced after the pick so its LANE_MCP_CONFIG cannot pin the runtime: on 2026-12-03 an
+# unconditional hook export pinned every lane in its repo to claude (lane cca71a7b qualified for
+# Codex). Only an explicit --mcp-config pins (above).
+LANE_HOOK="${LANE_CWD:-$PWD}/.claude/lane-env.sh"
+if [ -r "$LANE_HOOK" ]; then . "$LANE_HOOK"; fi
+if [ -n "${LANE_MCP_CONFIG:-}" ] && [ -z "$MCP_CFG" ]; then
+  if [ "$RUNTIME" = claude ]; then
+    MCP_CFG="$LANE_MCP_CONFIG"
+    echo "spawn-lane.sh: attaching LANE_MCP_CONFIG as --mcp-config (environment; it did not pick the runtime)" >&2
+  else
+    echo "spawn-lane.sh: ignoring LANE_MCP_CONFIG on a codex lane (environment, not an explicit --mcp-config; codex takes no MCP config)" >&2
+  fi
+fi
+unset LANE_MCP_CONFIG
 
 # Snapshot every existing worktree before dispatch, for every class: the commit guard and the
 # LANE RESULT artifact both resolve the lane's worktree against its own initial HEAD, never the
@@ -334,7 +370,7 @@ if [ "$RUNTIME" = codex ]; then
   # ---- parity: refuse options this path cannot honor, never accept-and-drop -------------
   # Accepting a capability-bearing option and then omitting the capability is a dead-lane
   # defect: a caller asking for a restrictive --mode would get Codex's unrelated defaults,
-  # and LANE_MCP_CONFIG (the documented product of .claude/lane-env.sh, references/manager-contract.md "Repo lane hook") would
+  # and an explicit --mcp-config (LANE_MCP_CONFIG never reaches here: it is ignored on codex) would
   # become dead data while the skill still promises the lane gets those MCPs.
   [ -n "$WORKTREE" ] && { echo "spawn-lane.sh: --worktree is claude-only; create it first and pass --cwd" >&2; exit 2; }
   [ -n "$MCP_CFG" ] && { echo "spawn-lane.sh: --mcp-config is claude-only; supplied MCP config is unsupported on codex. Keep this lane on claude." >&2; exit 2; }

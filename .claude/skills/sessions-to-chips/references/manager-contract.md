@@ -679,7 +679,8 @@ A pool at or over 100% is skipped. Ties go to Claude, then input order.
 explicit `--runtime` wins. Claude accounts are read from usage snapshots
 (`~/.claude/run/claude-usage/<account>.json`, seven-day `used_percentage`); a missing, stale (>30 min),
 expired or malformed snapshot is unmeasured, and an unmeasured pool makes the pick fall back to claude
-and say so on stderr.
+and say so on stderr. To see the pick by hand, run bare `scripts/lane_pool.py`: it measures live, exactly
+as `spawn-lane.sh` does (`--measurements <file>` picks from an injected document instead).
 A self-contained lane with a document or one-worktree deliverable and no harness state qualifies,
 regardless of its role. The `codex-first-gate` hook denies a native dispatch without one prompt line
 `Native-why: <reason>` (10+ trimmed characters). Reasons: needs harness state, MCP servers or this
@@ -795,8 +796,10 @@ subagent that only shells out to Codex; that charges the window you are sparing.
 ### Which runtime a SHIPPABLE lane gets
 
 `spawn-lane.sh` with no `--runtime` picks the open pool with the largest pace deficit and
-falls back to claude when a pool is unmeasured; a claude-only option (`--worktree`, `--mcp-config` or
-`LANE_MCP_CONFIG`, `--mode`, `--max-turns`, `--max-budget-usd`) pins claude. Name a Codex lane
+falls back to claude when a pool is unmeasured; a claude-only option passed for that lane (`--worktree`,
+`--mcp-config`, `--mode`, `--max-turns`, `--max-budget-usd`) pins claude, says so on stderr and lands in
+the decision log (`~/.claude/analytics/lane-runtime.jsonl`, one row per runtime decision).
+`LANE_MCP_CONFIG` never pins: it rides a claude lane and is ignored on a codex lane. Name a Codex lane
 explicitly with `--runtime codex --class <task-class>` (default `standard`). A Codex lane consults
 the central headroom gate even with an explicit `--model` override, and applies the class effort.
 Claude leads user interaction, task acceptance, and integration; both runtimes' lanes run through
@@ -1264,9 +1267,9 @@ invoke `--permission-mode bypassPermissions` directly. Each rule below was earne
 
 - An implementation lane with a scriptable check passes `--proof <command> <args...>` last; a proof is targeted evidence and never replaces a bake.
 - **Repo lane hook.** `<lane-cwd>/.claude/lane-env.sh` is sourced under the spawner's
-  `set -euo pipefail` with `$RUNTIME` in scope; it may export `LANE_MCP_CONFIG` (passed to a Claude
-  lane as `--mcp-config`). Export it only for `RUNTIME=claude`: a codex lane refuses supplied MCP
-  config with exit 2. The file must be TRACKED, because a worktree lane sees only tracked files.
+  `set -euo pipefail` AFTER the runtime is chosen, with `$RUNTIME` in scope; it may export
+  `LANE_MCP_CONFIG` (passed to a Claude lane as `--mcp-config`; ignored, with a stderr line, on a codex
+  lane, and never a reason to pick claude). The file must be TRACKED, because a worktree lane sees only tracked files.
 - **Never pipe the spawn; detach stdin.** `spawn-lane.sh … | tail` can exit 0 with 0 bytes and zero
   work done. `claude -p --output-format json` ALWAYS emits a final JSON blob, so **empty output plus
   exit 0 proves the lane never ran.**
