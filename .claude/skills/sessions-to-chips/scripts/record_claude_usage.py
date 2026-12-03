@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lane_pool import snapshot_directory  # noqa: E402
+from lane_pool import LABEL_RE, label, snapshot_directory  # noqa: E402
 
 EMAIL_RE = re.compile(
     r"[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@"
@@ -64,15 +64,36 @@ def write_snapshot(path, data):
         Path(tmp.name).unlink(missing_ok=True)
 
 
+def resolve_account(value, directory):
+    """The account email for an email, or for the pool id lane_pool prints (claude:<label> or <label>)."""
+    if len(value) <= 250 and EMAIL_RE.fullmatch(value):
+        return value
+    pool = value.removeprefix("claude:")
+    if LABEL_RE.fullmatch(pool):
+        try:
+            emails = [p.stem for p in Path(directory).iterdir() if p.name.endswith(".json") and "@" in p.name]
+        except OSError:
+            emails = []
+        for email in emails:
+            if label(email) == pool:
+                return email
+        raise ValueError(f"unknown pool id claude:{pool}: record it once with the account email")
+    raise ValueError("invalid account: pass the email or the claude:<label> pool id")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--account", required=True)
-    account = parser.parse_args().account
+    parser.add_argument("--account", required=True, help="the account email, or the pool id lane_pool prints")
+    value = parser.parse_args().account
+    if sys.stdin.isatty():
+        print("record_claude_usage.py: pipe the get_usage JSON on stdin", file=sys.stderr)
+        return 2
     try:
-        if len(account) > 250 or not EMAIL_RE.fullmatch(account):
-            raise ValueError("invalid account email")
+        directory = Path(snapshot_directory())
+        account = resolve_account(value, directory)
         data = snapshot(json.load(sys.stdin), account)
-        write_snapshot(Path(snapshot_directory()) / f"{account}.json", data)
+        write_snapshot(directory / f"{account}.json", data)
+        print(f"recorded claude:{label(account)} used {data['seven_day']['used_percentage']:g}%")
     except (ValueError, OSError, OverflowError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "could not record usage snapshot"
         print(f"record_claude_usage.py: {message}", file=sys.stderr)
