@@ -822,7 +822,8 @@ def cmd_synth_prep(a):
             live.append(e["label"])
         else:
             dead.append(e["label"])
-            sub_word = "backfilled by critic (opus)" if e["label"] in ("codex-adversarial", "codex-frontier") else "no substitute (investigation / dossier carry it)"
+            sub_word = ("backfilled by critic (opus)" if any(s.get("substituteFor") == e["label"] for s in plan["substitutes"])
+                        else "no substitute (investigation / dossier carry it)")
             notes.append(f"{e['label']}: timed-out/{s['status'] if s else 'NO-STATUS'} -- {sub_word}; cross-examination unavailable for it")
     sp = spend_gate(run, "synth-prep")
     sn = spend_note(sp, "synth-prep")

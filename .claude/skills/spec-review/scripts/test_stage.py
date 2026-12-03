@@ -28,6 +28,9 @@ SPEC_V1 = "# Title\n\n## 1. Intro\nintro text\n\n## 2. Design\nthe design\n\n## 
 SPEC_V2 = SPEC_V1.replace("the design", "the NEW design")
 QUESTIONS = [{"id": f"Q{i}", "lane": tag, "text": f"question {i}?"} for i, tag in
              enumerate(["completeness", "codebase", "edge-case", "edge-case", "security", "observability", "architecture", "codex-adversarial"], 1)]
+LIVE = {"liveSurface": "edits apps/backend/src/x.ts:12"}
+LIVE_Q = {"id": "Q9", "lane": "live-evidence", "text": "question 9?"}
+SYS1_Q = {"id": "Q10", "lane": "system1", "text": "question 10?"}
 GOOD_DOSSIER = "# Dossier\n" + "ground-truth fact line\n" * 100
 
 
@@ -50,12 +53,12 @@ def gates(**fired):
     return {g: {"run": g in fired, "reason": (fired[g] + " (apps/x/y.ts:1)") if g in fired else "n/a"} for g in MANIFEST["gates"]}
 
 
-def new_run(tmp, tier="standard", name="run", spec=SPEC_V1, fired=None, repo="cynap-monorepo-next", **scope):
+def new_run(tmp, tier="standard", name="run", spec=SPEC_V1, fired=None, repo="cynap-monorepo-next", add=(), **scope):
     run, root = Path(tmp) / name, Path(tmp) / "root"
     root.mkdir(exist_ok=True)
     (root / "spec.md").write_text(spec)
     frame = Path(tmp) / f"{name}-frame.json"
-    frame.write_text(json.dumps({"repo": repo, **({"floorDomain": "test floor"} if tier == "critical" else {}), **scope, "gates": gates(**(fired or {})), "lanePlan": {"tier": tier, "add": [], "drop": [], "reasons": {}}}))
+    frame.write_text(json.dumps({"repo": repo, **({"floorDomain": "test floor"} if tier == "critical" else {}), **scope, "gates": gates(**(fired or {})), "lanePlan": {"tier": tier, "add": list(add), "drop": [], "reasons": {l: "test fixture adds it" for l in add}}}))
     rc, out = rcall("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(root / "spec.md"))
     assert rc == 0, out
     for d in ("inputs", "envelopes", "lanes", "codex", "prompts", "falsifiers"):
@@ -81,9 +84,9 @@ def envelope(run, label, findings, answered=(), **extra):
          "findings": [{"id": i, "severity": s, "title": "t " + i} for i, s in findings], **extra}))
 
 
-def full_prepare(run, root):
+def full_prepare(run, root, questions=QUESTIONS):
     prepare(run, root)
-    write_codex_miner(run)
+    write_codex_miner(run, questions=questions)
     rc, out = rcall("extract-finish", "--run", str(run))
     assert rc == 0 and out["fallback"] == [], out
     rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
@@ -162,28 +165,29 @@ class ExtractTests(unittest.TestCase):
 class ReviewFlowTests(unittest.TestCase):
     def test_finish_prepare_post_review_and_coverage_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, root = new_run(tmp)
-            out = full_prepare(run, root)
+            run, root = new_run(tmp, fired=LIVE)
+            out = full_prepare(run, root, QUESTIONS + [LIVE_Q])
             labels = {m["label"]: m for m in out["reviewLanes"]}
-            self.assertIn("edge-case-miner", labels)
-            self.assertEqual(labels["edge-case-miner"]["agentType"], "general-purpose")
+            self.assertIn("live-evidence-auditor", labels)
+            self.assertNotIn("edge-case-miner", labels, "a Codex lane is never launched as a Claude agent")
+            self.assertEqual(labels["live-evidence-auditor"]["agentType"], "general-purpose")
             self.assertIn("codebase-verifier", out["codexLanes"])
             self.assertIn("bash ", out["codexCommand"])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md")
             self.assertFalse(out["ok"], "a lane with no envelope must fail the gate loudly")
             self.assertEqual(rc, 1)
-            self.assertIn("edge-case-miner", out["failed"])
+            self.assertIn("live-evidence-auditor", out["failed"])
             self.assertEqual(out["relaunch"]["stage"], "review")
             self.assertIn("FAILED (no envelope written)", out["errors"][0])
-            # edge-case-miner answers nothing -> a repair job is asked for
+            # live-evidence-auditor answers nothing -> a repair job is asked for
             assign = json.loads((run / "assignments.json").read_text())
             for label in stage.load_state(run)["claude"]:
-                envelope(run, label, [], [] if label == "edge-case-miner" else assign[label])
+                envelope(run, label, [], [] if label == "live-evidence-auditor" else assign[label])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md")
             self.assertTrue(out["needReview2"], out)
-            self.assertEqual(out["repair"][0]["label"], "edge-case-miner")
+            self.assertEqual(out["repair"][0]["label"], "live-evidence-auditor")
             self.assertEqual(out["review2Args"]["stage"], "review2")
-            envelope(run, "edge-case-miner", [], assign["edge-case-miner"])
+            envelope(run, "live-evidence-auditor", [], assign["live-evidence-auditor"])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md", "--final")
             self.assertEqual((rc, out["needReview2"], out["hardStop"]), (0, False, False), out)
 
@@ -203,8 +207,8 @@ class ReviewFlowTests(unittest.TestCase):
 
     def test_final_pass_fails_when_coverage_is_still_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, root = new_run(tmp)
-            full_prepare(run, root)
+            run, root = new_run(tmp, fired=LIVE)
+            full_prepare(run, root, QUESTIONS + [LIVE_Q])
             for label in stage.load_state(run)["claude"]:
                 envelope(run, label, [], [])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md", "--final")
@@ -212,24 +216,24 @@ class ReviewFlowTests(unittest.TestCase):
 
     def test_spend_stop_drops_optional_second_wave_but_not_protected_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, root = new_run(tmp, fired={"security": "adds authz"})
-            full_prepare(run, root)
+            run, root = new_run(tmp, fired=LIVE, add=["system1-elevation"])
+            full_prepare(run, root, QUESTIONS + [LIVE_Q, SYS1_Q])
             assign = json.loads((run / "assignments.json").read_text())
             claude = stage.load_state(run)["claude"]
-            self.assertIn("security-miner", claude)
+            self.assertLessEqual({"live-evidence-auditor", "system1-elevation"}, set(claude))
             for label in claude:
-                envelope(run, label, [], [] if label in ("security-miner", "completeness-reviewer") else assign[label])
+                envelope(run, label, [], [] if label in ("live-evidence-auditor", "system1-elevation") else assign[label])
             wf = fake_workflow_dir(tmp, run, 40_000_000)
             with mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf]):
                 rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md")
             self.assertTrue(out["spend"]["stop"], out)
             repaired = [r["label"] for r in out["repair"]]
-            self.assertIn("security-miner", repaired, "a fired-gate lane is never dropped")
-            self.assertNotIn("completeness-reviewer", repaired)
-            self.assertIn("completeness-reviewer", out["dropped"])
+            self.assertIn("live-evidence-auditor", repaired, "a fired-gate lane is never dropped")
+            self.assertNotIn("system1-elevation", repaired)
+            self.assertIn("system1-elevation", out["dropped"])
             self.assertTrue(any("SPEND STOP" in n for n in out["notes"]))
             sp = json.loads((run / "lane-spend.json").read_text())
-            self.assertIn("completeness-reviewer", sp["stoppedLanes"])
+            self.assertIn("system1-elevation", sp["stoppedLanes"])
             self.assertEqual(sp["tokenCeiling"], 22_000_000)
 
 
@@ -448,10 +452,17 @@ class LaneCostTests(unittest.TestCase):
             with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
                 run, root = new_run(tmp, tier=tier)
                 full_prepare(run, root)
-                prompt = (run / "prompts" / "edge-case-miner.md").read_text()
-                self.assertIn("Write each deliverable file ONCE", prompt)
+                prompt = (run / "codex" / "edge-case-miner.prompt.md").read_text()
+                self.assertIn("You run as a Codex lane", prompt)
                 self.assertIn("by line range", prompt)
                 self.assertEqual(f"at most {run_dir.LANE_FINDING_CAP['light']} findings" in prompt, capped)
+                self.assertEqual(run_dir.find_placeholders(prompt), [])
+            with self.subTest(tier="standard, Claude lane"), tempfile.TemporaryDirectory() as tmp:
+                run, root = new_run(tmp, fired=LIVE)
+                full_prepare(run, root, QUESTIONS + [LIVE_Q])
+                prompt = (run / "prompts" / "live-evidence-auditor.md").read_text()
+                self.assertIn("Write each deliverable file ONCE", prompt)
+                self.assertIn("by line range", prompt)
                 self.assertEqual(run_dir.find_placeholders(prompt), [])
 
 
@@ -460,11 +471,12 @@ class DeltaReviewTests(unittest.TestCase):
         run, root = new_run(tmp, name="prior")
         full_prepare(run, root)
         assign = json.loads((run / "assignments.json").read_text())
-        for label in stage.load_state(run)["claude"]:
+        for label in stage.load_state(run)["claude"] + ["completeness-reviewer"]:
             envelope(run, label, [], assign[label])
         envelope(run, "edge-case-miner", [("EC-1", "MAJOR"), ("EC-2", "MAJOR"), ("EC-3", "MINOR")], assign["edge-case-miner"])
-        (run / "lanes" / "edge-case-miner.md").write_text("EC-1 concerns the Design section\n")
-        (run / "lanes" / "completeness-reviewer.md").write_text("nothing relevant\n")
+        manifest = run_dir.load_manifest(str(run))
+        run_dir.lane_file(manifest, run, "edge-case-miner").write_text("EC-1 concerns the Design section\n")
+        run_dir.lane_file(manifest, run, "completeness-reviewer").write_text("nothing relevant\n")
         (run / "merged.json").write_text(json.dumps({"units": [
             {"id": "F-1", "severity": "MAJOR", "title": "t", "seam": "", "members": ["EC-1"], "lanes": ["edge-case-miner"], "applied": True, "falsify": True},
             {"id": "F-2", "severity": "MAJOR", "title": "t", "seam": "", "members": ["EC-2"], "lanes": ["edge-case-miner"], "applied": None, "falsify": True}]}))
@@ -497,10 +509,10 @@ class DeltaReviewTests(unittest.TestCase):
             env = json.loads((run / "envelopes" / "completeness-reviewer.json").read_text())
             self.assertEqual(env["carried_from"], str(prior))
             out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")[1]
-            self.assertNotIn("completeness-reviewer", out["claudeLanes"])
-            self.assertIn("edge-case-miner", out["claudeLanes"])
+            self.assertNotIn("completeness-reviewer", out["codexLanes"])
+            self.assertIn("edge-case-miner", out["codexLanes"])
             self.assertEqual(sorted(out["carried"]), sorted(d["carried"]))
-            prompt = (run / "prompts" / "edge-case-miner.md").read_text()
+            prompt = (run / "codex" / "edge-case-miner.prompt.md").read_text()
             self.assertIn("Delta re-review", prompt)
             self.assertIn("2. Design", prompt)
             self.assertIn("EC-1", prompt)
@@ -575,7 +587,8 @@ class SynthesizeTests(unittest.TestCase):
             rc, out = scall("synth-prep", "--run", str(run), "--spec", "spec.md")
             self.assertTrue(out["pending"], out)
             self.assertEqual([c["label"] for c in out["criticsArgs"]["critics"]], ["critic-frontier"])
-            self.assertEqual([e["label"] for e in out["criticsArgs"]["extractors"]], ["codebase-verifier"], "codex lane without an envelope falls back to a Claude extractor")
+            self.assertEqual(sorted(e["label"] for e in out["criticsArgs"]["extractors"]), ["codebase-verifier", "completeness-reviewer", "edge-case-miner"],
+                             "codex lane without an envelope falls back to a Claude extractor")
             self.assertTrue(any("timed-out/DEAD" in n for n in out["notes"]))
             self.assertTrue((run / "prompts" / "critic-frontier.md").is_file())
 

@@ -101,7 +101,8 @@ class PickTests(unittest.TestCase):
 
 class CliTests(unittest.TestCase):
     def run_cli(self, stdin):
-        r = subprocess.run([sys.executable, "-I", str(SCRIPT)], input=stdin, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--measurements", "-"], input=stdin,
+                           capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines()
 
@@ -203,35 +204,69 @@ class SnapshotTests(unittest.TestCase):
 
     def test_measure_derives_codex_expected_when_omitted_and_prefers_a_reported_value(self):
         reading = codex(1, None, resets_at=NOW + 1800, window_minutes=60)
-        doc, _ = lane_pool.measure(json.dumps(reading), self.dir, NOW)
+        doc, _ = lane_pool.measure(reading, self.dir, NOW)
         self.assertEqual(doc["codex"]["expected_percent"], 50)
-        doc, _ = lane_pool.measure(json.dumps(dict(reading, expected_percent=28)), self.dir, NOW)
+        doc, _ = lane_pool.measure(dict(reading, expected_percent=28), self.dir, NOW)
         self.assertEqual(doc["codex"]["expected_percent"], 28)
 
     def test_no_snapshots_means_claude_unmeasured(self):
         for directory in (self.dir, self.dir / "absent"):
             with self.subTest(directory=directory):
-                doc, notes = lane_pool.measure(json.dumps(codex(50)), directory, NOW)
+                doc, notes = lane_pool.measure(codex(50), directory, NOW)
                 self.assertEqual((doc["claude"], notes), ([], []))
                 self.assertTrue(lane_pool.pick(doc)[2].startswith("fallback: claude unmeasured"))
 
-    def test_measure_cli_reads_the_env_dir_and_names_skips_on_stderr(self):
-        now = time.time()
-        fresh = self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
-        self.write("two@example.invalid", resets=now - 1, written=now, mtime=now)
-        env = dict(os.environ, LANE_POOL_CLAUDE_USAGE_DIR=str(self.dir))
-        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--measure"], input="garbage",
+    def live(self, gate_json, gate_rc=0):
+        """Run bare `lane_pool.py` (the live reader) under a HOME holding a stub codex gate."""
+        home = Path(self.tmp.name) / "home"
+        gate = home / ".claude/scripts/codex-headroom.sh"
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        log_env = Path(self.tmp.name) / "gate-log-env.txt"
+        gate.write_text('#!/bin/bash\nprintf "%%s" "$CODEX_HEADROOM_LOG" > "%s"\nprintf "%%s" %s\nexit %d\n'
+                        % (log_env, json.dumps(gate_json), gate_rc))
+        gate.chmod(0o755)
+        env = dict(os.environ, HOME=str(home), LANE_POOL_CLAUDE_USAGE_DIR=str(self.dir))
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT)], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, env=env)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        doc = json.loads(r.stdout)
-        self.assertIsNone(doc["codex"])
-        self.assertEqual([a["used_percent"] for a in doc["claude"]], [70])
-        self.assertAlmostEqual(doc["claude"][0]["expected_percent"], 50, places=3)
-        self.assertEqual(doc["claude"][0]["resets_at"], now + 302400)
-        self.assertIn("snapshot unmeasured: expired", r.stderr)
-        self.assertNotIn("@", r.stdout + r.stderr)
-        self.assertTrue(fresh.exists())
+        return r, (log_env.read_text() if log_env.exists() else None)
 
+    def test_bare_cli_reads_the_recorded_snapshot_and_the_gate_and_picks_codex(self):
+        # 2026-12-03: record_claude_usage.py wrote Claude at 74% weekly, Codex read 2%, and a bare
+        # `python3 lane_pool.py` still printed "codex and claude unmeasured": bare mode read a
+        # measurement document from stdin and never looked at the snapshot or the gate.
+        now = time.time()
+        self.write("one@example.invalid", used=74, resets=now + 3.4 * 86400, written=now, mtime=now)
+        gate = json.dumps(codex(2.0, None, resets_at=now + 6.9 * 86400, window_minutes=10080))
+        r, log_env = self.live(gate)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runtime_pool, reason = r.stdout.splitlines()
+        self.assertEqual(runtime_pool, "codex codex")
+        self.assertIn("largest pace deficit", reason)
+        self.assertRegex(reason, r"claude:one-[0-9a-f]{8} used 74% .*codex used 2% ")
+        self.assertNotIn("unmeasured", r.stdout + r.stderr)
+        self.assertEqual(log_env, "/dev/null", "a probe is not logged as a dispatch")
+
+    def test_bare_cli_names_skipped_snapshots_and_an_unreadable_gate(self):
+        now = time.time()
+        self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
+        self.write("two@example.invalid", resets=now - 1, written=now, mtime=now)
+        for gate, rc in (("garbage", 0), (json.dumps(codex(2.0)), 1)):
+            with self.subTest(gate=gate, rc=rc):
+                r, _ = self.live(gate, rc)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.splitlines()[0], "claude claude")
+                self.assertIn("fallback: codex unmeasured", r.stdout)
+                self.assertIn("snapshot unmeasured: expired", r.stderr)
+                self.assertNotIn("@", r.stdout + r.stderr)
+
+    def test_measurements_flag_picks_from_an_injected_document(self):
+        doc = Path(self.tmp.name) / "pools.json"
+        doc.write_text(json.dumps({"codex": codex(2, 30), "claude": accounts(("a", 74, 52))}))
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--measurements", str(doc)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.splitlines()[0], "codex codex", r.stderr)
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--measure"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, "the deleted --measure stage is refused, not read as a pick")
 
 if __name__ == "__main__":
     unittest.main()

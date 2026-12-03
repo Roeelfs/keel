@@ -92,6 +92,10 @@ def validate_manifest(m, prompts_dir=PROMPTS_DIR):
                 errors.append(f"{who}: prompt file {e['prompt']} not found")
         elif not e.get("brief"):
             errors.append(f"{who}: needs a prompt file or an inline brief")
+        if e.get("kind") == "claude" and not (e.get("claudeWhy") or "").strip():
+            errors.append(f"{who}: a Claude lane needs claudeWhy: the MCP or harness state a Codex lane cannot reach")
+        if e.get("kind") == "codex" and not e.get("prompt"):
+            errors.append(f"{who}: a Codex lane needs a prompt file")
     if len(prefixes) != len(set(prefixes)):
         errors.append("duplicate idPrefix")
     for name, t in m.get("tiers", {}).items():
@@ -167,7 +171,7 @@ def merge_override(base, ov):
         elif e.get("kind") != "claude" or e.get("prompt") or e.get("substituteFor") or e.get("floor"):
             errors.append(f"add {e.get('label')}: only kind=claude lanes with an inline brief may be added")
         else:
-            m["lanes"].append(e)
+            m["lanes"].append({"claudeWhy": "added by a per-review override, which admits only Claude lanes", **e})
             by[e["label"]] = e
     for name, t in ov.get("tiers", {}).items():
         if name not in m["tiers"] or set(t) - {"budget"}:
@@ -368,11 +372,17 @@ def codex_contract(run, entry, questions, spec):
     cannot write the run dir, so its final message is the deliverable and an extractor builds
     the envelope from it."""
     qlines = "\n".join(f"  - {q['id']}: {q['text']}" for q in questions) or "  (none assigned)"
+    plan = read_json(Path(run) / "plan.json")
+    tier = plan.get("tier") if isinstance(plan, dict) else None
+    cap = LANE_FINDING_CAP.get(tier)
+    cap_line = (f"\n- Tier {tier} findings cap: at most {cap} findings, CRITICAL and MAJOR first, MINOR only if room is left."
+                " This overrides any minimum row count above; skip N/A rows.") if cap else ""
     return f"""
 ## Run contract (added by the pipeline script -- binding; it overrides any delivery or tool instructions above)
 - You run as a Codex lane, read-only. Ignore instructions above about agent types, sub-agents, or writing files: your FINAL MESSAGE is the complete deliverable, in the output format the brief specifies.
 - The spec is {spec} (relative paths resolve from the repository root, your working directory). Read it, the shared dossier {run}/dossier.md and the design decisions {run}/decisions.json (if present). Inspect the repository with shell reads only.
 - Number your findings {entry.get('idPrefix', 'F')}-1, {entry.get('idPrefix', 'F')}-2, ... and give each a severity CRITICAL, MAJOR or MINOR and a file:line citation.
+- Read source files by line range around the lines a finding cites, never a whole file over 300 lines.{cap_line}
 - Assigned review questions -- answer EVERY one, citing its Q-id:
 {qlines}
 """
@@ -656,9 +666,9 @@ def cmd_lanes(a):
             label = e["label"]
             qs = [by_id[i] for i in assignments.get(label, []) if i in by_id]
             if e["kind"] == "codex":
+                values = {"SPEC_PATH_REL": spec_rel, "DOSSIER_PATH": str(dossier), "FOCUS_TEXT": focus_text(qs), **lane_values(run, spec, root)}
                 tpl = (PROMPTS_DIR / e["prompt"]).read_text(encoding="utf-8")
                 role_line(tpl, label)
-                values = {"SPEC_PATH_REL": spec_rel, "DOSSIER_PATH": str(dossier), "FOCUS_TEXT": focus_text(qs), **lane_values(run, spec, root)}
                 text = f"ROLE: {label}\n" + fill(extract_body(tpl), values) + "\n"
                 if e.get("codexContract"):
                     text += codex_contract(run, e, qs, spec_rel)

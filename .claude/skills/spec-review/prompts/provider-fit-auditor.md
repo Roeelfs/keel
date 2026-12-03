@@ -16,8 +16,8 @@ incident). It audits **both** what the spec builds anew **and** the pre-existing
 architecture the spec extends (PF-7's inherited-premise audit) — a gate that only fires on
 new capability structurally never re-questions the subsystem the spec keeps deepening.
 
-**Agent type:** `general-purpose` (Opus)
-**Model:** `opus`
+**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract)
+**Model:** `gpt-6-sol`
 
 ```
 description: "Audit spec for provider-fit: build-vs-adopt and access-pattern↔provider-class alignment"

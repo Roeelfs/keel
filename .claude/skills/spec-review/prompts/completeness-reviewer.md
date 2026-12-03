@@ -3,8 +3,8 @@ ROLE: completeness-reviewer
 
 Checks the spec against the design decisions dossier for gaps, contradictions, and missing requirements. This is the "did we spec what we decided?" check.
 
-**Agent type:** `general-purpose` (Opus, read-only, judgment-heavy)
-**Model:** `opus`
+**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract)
+**Model:** `gpt-6-sol`
 
 ```
 description: "Review spec completeness and alignment with design decisions"

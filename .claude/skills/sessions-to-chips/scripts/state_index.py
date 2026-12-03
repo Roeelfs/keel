@@ -118,18 +118,6 @@ def _held_ids(h):
     return [x for x in ids if isinstance(x, str) and x]
 
 
-def _read_codex(now, run):
-    gate = Path.home() / ".claude/scripts/codex-headroom.sh"
-    try:
-        result = run([str(gate), "--json"], env=dict(os.environ, CODEX_HEADROOM_LOG="/dev/null"),
-                     capture_output=True, text=True, timeout=3)
-        if result.returncode == 0:
-            return lane_pool.codex_measurement(json.loads(result.stdout), now)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-    return None
-
-
 def _pool_row(label, reading):
     def percent(key):
         value = reading.get(key)
@@ -146,7 +134,7 @@ def _pool_row(label, reading):
 def read_lane_pools(now, *, run=subprocess.run, directory=None):
     """Read local pool measurements for the index without logging a Codex dispatch."""
     timestamp = now.timestamp()
-    codex = _read_codex(timestamp, run)
+    codex = lane_pool.codex_measurement(lane_pool.read_codex_gate(run, timeout=3), timestamp)
     accounts, _ = lane_pool.claude_snapshots(
         directory if directory is not None else lane_pool.snapshot_directory(), timestamp, include_unmeasured=True)
     claude_rows = [_pool_row(f"Claude: {account['account']}", account) for account in accounts]

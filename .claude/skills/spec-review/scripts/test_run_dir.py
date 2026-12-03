@@ -64,7 +64,7 @@ class LanePlanTests(unittest.TestCase):
         p, errs = plan("standard", gates(security="adds authz"))
         self.assertEqual(errs, [])
         self.assertEqual({e["label"] for e in p["run"]}, {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "security-miner"})
-        self.assertEqual((p["planned"], p["plannedCodex"], p["overBudget"]), (5, 2, []))
+        self.assertEqual((p["planned"], p["plannedCodex"], p["overBudget"]), (5, 5, []))
         self.assertEqual(p["laneReasons"]["security-miner"], "gate security fired: adds authz (apps/x/y.ts:1)")
 
     def test_fired_gate_reason_must_quote_evidence(self):
@@ -323,7 +323,10 @@ class LanesCommandTests(unittest.TestCase):
             run = make_run(tmp)
             rc, out = call("lanes", "--run", str(run), "--spec", "docs/specs/x.md", "--lanes", self.FULL)
             self.assertEqual(rc, 0, out)
-            self.assertEqual(sorted(out["codex"]), ["architecture-auditor", "codebase-verifier", "codex-adversarial", "codex-frontier", "codex-research", "codex-standard"])
+            self.assertEqual(sorted(out["claude"]), ["adr-auditor", "legal-auditor"])
+            self.assertEqual(sorted(out["codex"]), ["architecture-auditor", "codebase-verifier", "codex-adversarial", "codex-frontier", "codex-research",
+                                                    "codex-standard", "completeness-reviewer", "edge-case-miner", "observability-auditor",
+                                                    "provider-fit-auditor", "security-miner", "spec-drift-scout"])
             for label in out["claude"]:
                 text = (run / "prompts" / f"{label}.md").read_text()
                 self.assertTrue(text.startswith(f"ROLE: {label}\n"), label)
@@ -335,15 +338,15 @@ class LanesCommandTests(unittest.TestCase):
                 self.assertTrue(text.startswith(f"ROLE: {label}\n"))
                 self.assertEqual(run_dir.find_placeholders(text), [])
             tsv = (run / "codex" / "plan.tsv").read_text().splitlines()
-            self.assertEqual(len(tsv), 6)
-            for moved in ("codebase-verifier", "architecture-auditor"):
+            self.assertEqual(len(tsv), 12)
+            for moved in ("codebase-verifier", "architecture-auditor", "security-miner", "edge-case-miner"):
                 t = (run / "codex" / f"{moved}.prompt.md").read_text()
                 self.assertIn("You run as a Codex lane", t, moved)
                 self.assertIn("FINAL MESSAGE is the complete deliverable", t, moved)
             assigned = {q for qs in out["assignments"].values() for q in qs}
             self.assertEqual(assigned, {"Q1", "Q2", "Q3", "Q4"}, "every question is owned by some lane")
             self.assertIn("Q4", out["assignments"]["codex-frontier"])
-            self.assertIn("Q1 [edge-case]: what about max+1?", (run / "prompts" / "edge-case-miner.md").read_text())
+            self.assertIn("Q1: what about max+1?", (run / "codex" / "edge-case-miner.prompt.md").read_text())
             adv = (run / "codex" / "codex-adversarial.prompt.md").read_text()
             self.assertIn("Q3: race on retry?", adv)
 

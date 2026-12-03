@@ -195,6 +195,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
 
+    def decisions(self):
+        log = self.home / ".claude/analytics/lane-runtime.jsonl"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
     def test_a_claude_only_option_pins_claude_even_when_codex_has_the_larger_deficit(self):
         self.measure((5, 90), ("a", 90, 90))
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
@@ -204,20 +208,57 @@ class RuntimeTests(unittest.TestCase):
                 r, argv = self.spawn(self.base, *extra)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("-p", argv)
-                self.assertIn("pinned by claude-only", r.stderr)
+                self.assertIn("pinned by claude-only option passed for this lane: " + extra[0], r.stderr)
                 self.assertEqual(self.gate_calls(), [])
 
-    def test_a_lane_hook_mcp_config_pins_claude(self):
-        # .claude/lane-env.sh is sourced before the pick, so its LANE_MCP_CONFIG cannot be
-        # handed to an auto-picked Codex lane that would then refuse it.
+    def test_an_explicit_mcp_config_pins_claude_says_so_and_logs_it(self):
         self.measure((5, 90), ("a", 90, 90))
+        cfg = self.root / "mcp.json"; cfg.write_text("{}")
+        r, argv = self.spawn(self.base, "--mcp-config", str(cfg), "--ticket", "T-1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(argv[argv.index("--mcp-config") + 1], str(cfg))
+        self.assertIn(f"runtime claude (pinned by claude-only option passed for this lane: --mcp-config {cfg}",
+                      r.stderr)
+        row = self.decisions()[-1]
+        self.assertEqual((row["runtime"], row["decided_by"], row["ticket"]), ("claude", "pinned", "T-1"))
+        self.assertIn("--mcp-config", row["reason"])
+
+    def test_an_inherited_lane_mcp_config_does_not_pin(self):
+        # Lane cca71a7b (2026-12-03) qualified for Codex and still ran on claude: an inherited
+        # LANE_MCP_CONFIG was read as if --mcp-config had been passed.
+        self.measure((5, 90), ("a", 90, 90))
+        cfg = self.root / "mcp.json"; cfg.write_text("{}")
+        self.run_env = dict(self.run_env, LANE_MCP_CONFIG=str(cfg))
+        r, argv = self.spawn(self.base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("workspace-write", argv)
+        self.assertNotIn("--mcp-config", argv)
+        self.assertNotIn("pinned", r.stderr)
+        self.assertIn("runtime codex (pool codex;", r.stderr)
+        self.assertIn("ignoring LANE_MCP_CONFIG on a codex lane", r.stderr)
+        row = self.decisions()[-1]
+        self.assertEqual((row["runtime"], row["decided_by"], row["pool"]), ("codex", "pool", "codex"))
+        # An explicit --runtime codex with the same inherited env is no longer refused.
+        r, argv = self.spawn(self.base, "--runtime", "codex")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.decisions()[-1]["decided_by"], "explicit")
+
+    def test_a_lane_hook_mcp_config_rides_a_claude_lane_and_never_pins(self):
+        # .claude/lane-env.sh is sourced after the pick, so it sees RUNTIME and cannot pin.
         hook = self.base / ".claude/lane-env.sh"; hook.parent.mkdir()
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
-        hook.write_text(f"export LANE_MCP_CONFIG={cfg}\n")
+        hook.write_text(f'[ "${{RUNTIME:-claude}}" = claude ] || return 0\nexport LANE_MCP_CONFIG={cfg}\n')
+        self.measure((5, 90), ("a", 90, 90))
+        r, argv = self.spawn(self.base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("workspace-write", argv)
+        self.assertNotIn("pinned", r.stderr)
+        self.measure((90, 90), ("a", 5, 90))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(argv[argv.index("--mcp-config") + 1], str(cfg))
-        self.assertIn("pinned by claude-only --mcp-config", r.stderr)
+        self.assertIn("attaching LANE_MCP_CONFIG", r.stderr)
+        self.assertNotIn("pinned", r.stderr)
 
     def test_any_model_runs_on_claude_without_a_reason(self):
         # No --claude-reason, no opus gate, no kill switch: a Claude lane is never taxed.

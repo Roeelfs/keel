@@ -55,7 +55,7 @@ MANIFEST = run_dir.load_manifest()
 MAX_SKILL_BYTES = 16900
 
 # Lanes that are gated supplements / substitutes, not part of the "13 reviewers".
-SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "critic-adversarial", "critic-frontier", "dependency-currency", "fable-frontier-judge"}
+SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "critic-adversarial", "critic-frontier", "dependency-currency", "fable-frontier-judge", "critic-security"}
 
 
 def declared(text, key):
@@ -101,8 +101,24 @@ class ManifestTests(unittest.TestCase):
         reviewers = [e for e in MANIFEST["lanes"] if e["label"] not in SUPPLEMENTS]
         claude = [e for e in reviewers if e["kind"] == "claude"]
         codex = [e for e in reviewers if e["kind"] == "codex"]
-        self.assertEqual((len(claude), len(codex), len(reviewers)), (7, 6, 13))
+        self.assertEqual((len(claude), len(codex), len(reviewers)), (1, 12, 13))
         self.assertIn("13 parallel reviewers", SKILL.split("---", 2)[1])
+
+    def test_every_claude_lane_states_why_it_cannot_run_on_codex(self):
+        # Codex is the default runner; a Claude lane must name the MCP or harness state it needs.
+        for e in MANIFEST["lanes"]:
+            if e["kind"] == "claude":
+                self.assertTrue((e.get("claudeWhy") or "").strip(), f"{e['label']} is pinned to Claude with no claudeWhy")
+        m = json.loads(json.dumps(MANIFEST))
+        next(e for e in m["lanes"] if e["kind"] == "claude").pop("claudeWhy")
+        self.assertTrue(any("needs claudeWhy" in err for err in run_dir.validate_manifest(m)))
+
+    def test_security_lanes_never_run_below_sol_or_opus(self):
+        for e in MANIFEST["lanes"]:
+            if "security" in e.get("tags", []) or "security" in e["label"]:
+                self.assertIn(e.get("model"), {"gpt-6-sol", "gpt-6-astra", "opus"}, e["label"])
+        sub = next(e for e in MANIFEST["lanes"] if e.get("substituteFor") == "security-miner")
+        self.assertEqual(sub["model"], "opus")
 
     def test_astra_runs_in_every_profile_and_hotfix_shape(self):
         frontier = next(e for e in MANIFEST["lanes"] if e["label"] == "codex-frontier")

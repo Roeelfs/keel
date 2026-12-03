@@ -3,8 +3,8 @@ ROLE: edge-case-miner
 
 Enumerates semantic boundary conditions the spec does NOT explicitly handle. Distinct lane from the adversarial reviewer (which targets infra/concurrency/env-divergence). Captures, as an automated pass, the kind of "Known Gaps G1-G10" boundary table a careful human author would otherwise enumerate by hand.
 
-**Agent type:** `general-purpose`
-**Model:** `opus`
+**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract)
+**Model:** `gpt-6-sol`
 
 ```
 description: "Mine semantic boundary edge cases the spec misses"

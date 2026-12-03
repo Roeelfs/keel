@@ -299,6 +299,11 @@ validated by the same `validate_manifest`; both file paths are logged in the pla
 Added lanes are `kind: claude` with an inline brief. Retunable fields: `model`, `profiles`, `codexClass`.
 Floor, gate, `keepFrom` and substitute lanes cannot be disabled.
 
+**Codex is the default runner.** A reviewer lane runs on Codex when its prompt is self-contained, its
+deliverable is a document and it is read-only. A `kind: claude` lane must carry a `claudeWhy` naming the MCP
+or harness state Codex cannot reach; `validate_manifest` rejects one without it. Security lanes stay on
+`gpt-6-sol`/`gpt-6-astra` or `opus`; `critic-security` backfills `security-miner` on opus.
+
 **Budget dials**: `maxLanes`, `maxCodexLanes` (advisory: the plan warns and the report prints planned vs ran),
 `falsifier` (`all|uncorroborated|critical|off`) and `tokenCeiling`, which is calibrated and ENFORCED.
 

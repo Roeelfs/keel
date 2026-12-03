@@ -6,15 +6,23 @@ Use the deficit to prioritize capacity at risk of going unused at reset.
 Native Agent/Workflow is never a candidate here: it runs the actual sessions, and the
 codex-first-gate hook keeps it last (Native-why).
 
-Input (stdin, one JSON object) is the measurement, injected so the choice is unit-testable:
+Usage:
+  lane_pool.py                         measure live, then pick. This is the only live reader:
+                                       spawn-lane.sh and a human at a shell run the same command.
+  lane_pool.py --measurements <file|->  pick from an injected measurement document (tests,
+                                       SPAWN_LANE_POOL_MEASUREMENTS).
+
+The measurement document (one JSON object), injected so the choice is unit-testable:
   {"codex":  <the object `codex-headroom.sh --json` prints> | null,
    "claude": [{"account": "<label>", "used_percent": <0..100+>, "expected_percent": <0..100>}, ...] | null}
 A Claude account label is a short opaque name ([A-Za-z0-9_-]{1,32}), never an email.
 If Codex omits expected_percent or reports null, derive it from resets_at and window_minutes.
 
-`lane_pool.py --measure` builds that document: stdin is the raw `codex-headroom.sh --json`
-output (empty or garbage = unmeasured), and the claude list is read from usage snapshots,
-one per account, at $LANE_POOL_CLAUDE_USAGE_DIR (default ~/.claude/run/claude-usage)/<email>.json:
+The live measurement: Codex is `~/.claude/scripts/codex-headroom.sh --json`, run with
+CODEX_HEADROOM_LOG=/dev/null (a probe is not a dispatch); a missing gate, a failure or garbage is
+unmeasured. The claude list is read from usage snapshots, one per account, at
+$LANE_POOL_CLAUDE_USAGE_DIR (default ~/.claude/run/claude-usage)/<email>.json (written by
+record_claude_usage.py):
   {"account": "<email>", "seven_day": {"used_percentage": n, "resets_at": epoch},
    "written_at": epoch}
 Use seven_day.used_percentage and compute elapsed pace from seven_day.resets_at and a seven-day window.
@@ -40,6 +48,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -177,16 +186,26 @@ def claude_snapshots(directory, now, *, include_unmeasured=False):
     return accounts, notes
 
 
-def measure(codex_text, directory, now):
-    """Return (measurement document, skip notes) for pick()."""
+def read_codex_gate(run=subprocess.run, timeout=30):
+    """Return the raw `codex-headroom.sh --json` reading, or None when it cannot be read."""
+    gate = Path.home() / ".claude/scripts/codex-headroom.sh"
     try:
-        codex = json.loads(codex_text)
-    except ValueError:
-        codex = None
+        result = run([str(gate), "--json"], env=dict(os.environ, CODEX_HEADROOM_LOG="/dev/null"),
+                     capture_output=True, text=True, timeout=timeout)
+        reading = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return reading if isinstance(reading, dict) else None
+
+
+def measure(codex, directory, now):
+    """Return (measurement document, skip notes) for pick(), from a raw Codex reading and the snapshots."""
     if isinstance(codex, dict):
         reading = codex_measurement(codex, now)
         if reading is not None:
             codex = dict(codex, expected_percent=reading["expected_percent"])
+    else:
+        codex = None
     accounts, notes = claude_snapshots(directory, now)
     return {"codex": codex, "claude": accounts}, notes
 
@@ -195,17 +214,26 @@ def snapshot_directory():
     return os.environ.get(SNAPSHOT_DIR_ENV) or Path.home() / ".claude/run/claude-usage"
 
 
+def _load(source):
+    try:
+        text = sys.stdin.read() if source == "-" else Path(source).read_text()
+        return json.loads(text)
+    except (OSError, ValueError):
+        return None
+
+
 def main():
-    if sys.argv[1:] == ["--measure"]:
-        doc, notes = measure(sys.stdin.read(), snapshot_directory(), time.time())
+    args = sys.argv[1:]
+    if args and (len(args) != 2 or args[0] != "--measurements"):
+        print("usage: lane_pool.py [--measurements <file|->]", file=sys.stderr)
+        return 2
+    if args:
+        measurements = _load(args[1])
+    else:
+        now = time.time()
+        measurements, notes = measure(read_codex_gate(), snapshot_directory(), now)
         for note in notes:
             print("lane_pool.py: " + note, file=sys.stderr)
-        print(json.dumps(doc))
-        return 0
-    try:
-        measurements = json.load(sys.stdin)
-    except ValueError:
-        measurements = None
     runtime, pool, reason = pick(measurements)
     print("%s %s" % (runtime, pool))
     print(reason)
