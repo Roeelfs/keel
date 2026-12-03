@@ -28,8 +28,15 @@ record_claude_usage.py):
 Use seven_day.used_percentage and compute elapsed pace from seven_day.resets_at and a seven-day window.
 A snapshot is UNMEASURED (skipped,
 never guessed, one stderr line naming why) when it is malformed, its account does not match
-its filename, its seven_day window has reset (resets_at <= now), or written_at or the file's
-mtime is older than 30 minutes. The label is the email's local part plus a hash of the email.
+its filename, or its seven_day window has reset (resets_at <= now). The label is the email's
+local part plus a hash of the email; record_claude_usage.py takes either the email or that pool id.
+A snapshot older than 30 minutes (written_at or mtime) stays MEASURED until its window resets:
+usage only grows inside a window, so its used_percent is a LOWER BOUND and its deficit an upper
+bound. It is printed "used >=N%" with one stderr line naming its age. A stale Claude reading that
+still loses to Codex is a safe Codex pick, so routing never waits on a fresh snapshot.
+
+The live reader never reads stdin, and the gate runs with stdin closed in its own process group,
+killed whole at the timeout, so a bare run always returns. `--measurements -` refuses a terminal.
 
 Output (stdout, two lines): "<runtime> <pool>", then a one-line reason.
   runtime  claude | codex
@@ -112,13 +119,14 @@ def _claude(accounts):
         label, used = acct.get("account"), _used(acct.get("used_percent"))
         expected = _expected(acct.get("expected_percent"))
         if isinstance(label, str) and LABEL_RE.fullmatch(label) and used is not None and expected is not None:
-            pools.append(("claude", "claude:" + label, used, expected))
+            pools.append(("claude", "claude:" + label, used, expected, acct.get("stale") is True))
     return pools
 
 
 def _fmt(pools):
-    return ", ".join("%s used %g%% expected %g%% deficit %g" % (pool, used, expected, expected - used)
-                     for _, pool, used, expected in pools)
+    return ", ".join("%s used %s%g%% expected %g%% deficit %g" % (pool, ">=" if stale else "", used, expected,
+                                                                  expected - used)
+                     for _, pool, used, expected, stale in pools)
 
 
 def pick(measurements, now=None):
@@ -129,7 +137,7 @@ def pick(measurements, now=None):
     missing = ([] if codex is not None else ["codex"]) + ([] if pools else ["claude"])
     if missing:
         return "claude", "claude", "fallback: %s unmeasured, pools cannot be compared" % " and ".join(missing)
-    pools = pools + [("codex", "codex", codex["used_percent"], codex["expected_percent"])]
+    pools = pools + [("codex", "codex", codex["used_percent"], codex["expected_percent"], False)]
     open_pools = [p for p in pools if p[2] < LIMIT]
     if not open_pools:
         return "claude", "claude", "fallback: every pool at or over its limit (%s)" % _fmt(pools)
@@ -142,7 +150,7 @@ def pick(measurements, now=None):
     return best[0], best[1], reason
 
 
-def _label(email):
+def label(email):
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", email.split("@", 1)[0]).strip("-")[:20] or "acct"
     return "%s-%s" % (slug, hashlib.sha256(email.lower().encode()).hexdigest()[:8])
 
@@ -150,7 +158,7 @@ def _label(email):
 def _snapshot(path, now):
     """Return (account reading, skip reason) for a snapshot."""
     email = path.stem
-    account = {"account": _label(email)}
+    account = {"account": label(email)}
     try:
         mtime = path.stat().st_mtime
         doc = json.loads(path.read_text())
@@ -164,10 +172,12 @@ def _snapshot(path, now):
         return account, "malformed"
     if resets <= now:
         return account, "expired (seven_day window reset)"
-    if now - min(written, mtime) > SNAPSHOT_MAX_AGE_S:
-        return account, "stale (older than 30 minutes)"
-    return dict(account, used_percent=used, expected_percent=_elapsed_percent(resets, CLAUDE_WINDOW_S, now),
-                resets_at=resets), None
+    reading = dict(account, used_percent=used, expected_percent=_elapsed_percent(resets, CLAUDE_WINDOW_S, now),
+                   resets_at=resets)
+    age = now - min(written, mtime)
+    if age > SNAPSHOT_MAX_AGE_S:
+        return dict(reading, stale=True), "%d minutes old, used is a lower bound until reset" % (age // 60)
+    return reading, None
 
 
 def claude_snapshots(directory, now, *, include_unmeasured=False):
@@ -180,13 +190,34 @@ def claude_snapshots(directory, now, *, include_unmeasured=False):
     for path in paths:
         account, why = _snapshot(path, now)
         if why:
-            notes.append("claude:%s snapshot unmeasured: %s" % (account["account"], why))
-        if not why or include_unmeasured:
+            notes.append("claude:%s snapshot %s: %s" % (account["account"], "stale" if account.get("stale")
+                                                         else "unmeasured", why))
+        if "used_percent" in account or include_unmeasured:
             accounts.append(account)
     return accounts, notes
 
 
-def read_codex_gate(run=subprocess.run, timeout=30):
+def _run_gate(args, *, env, capture_output, text, timeout):
+    """subprocess.run, but stdin closed and the whole process group killed at the timeout.
+
+    subprocess.run kills only the child, then waits for EOF on pipes a grandchild may still hold."""
+    del capture_output, text
+    proc = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            pass
+        proc.wait()
+        proc.stdout.close()
+        raise
+    return subprocess.CompletedProcess(args, proc.returncode, out, None)
+
+
+def read_codex_gate(run=_run_gate, timeout=30):
     """Return the raw `codex-headroom.sh --json` reading, or None when it cannot be read."""
     gate = Path.home() / ".claude/scripts/codex-headroom.sh"
     try:
@@ -226,6 +257,9 @@ def main():
     args = sys.argv[1:]
     if args and (len(args) != 2 or args[0] != "--measurements"):
         print("usage: lane_pool.py [--measurements <file|->]", file=sys.stderr)
+        return 2
+    if args and args[1] == "-" and sys.stdin.isatty():
+        print("lane_pool.py: --measurements - needs a document on stdin, not a terminal", file=sys.stderr)
         return 2
     if args:
         measurements = _load(args[1])

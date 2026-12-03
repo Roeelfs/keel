@@ -69,7 +69,7 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
   from the decision rows.
 - **Wake steps.** Steps 1, 2, 5, 6, 7 and 8 of the shared wake steps apply; steps 3 to 4 become "decide the
   queue".
-- **Record Claude usage each turn.** Call `get_usage` and pipe its JSON to `scripts/record_claude_usage.py --account <the account email>` (until a native Claude usage reader exists).
+- **Record Claude usage each turn.** Call `get_usage` and pipe its JSON to `scripts/record_claude_usage.py --account <the account email, or the claude:<label> pool id lane_pool prints>` (until a native Claude usage reader exists). A reading older than 30 minutes still routes, as a lower bound, until its window resets.
 - **Quiet periods.** After a batch the queue is empty. Record the forcing function as the next request message or
   the founder's weekly plan, and stop; arm no timer. A request sent while you are not present is ledger-only and
   reaches you in the queue at your next role load.

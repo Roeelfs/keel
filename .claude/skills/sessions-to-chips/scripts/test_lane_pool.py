@@ -154,13 +154,28 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn("@", label)
         self.assertTrue(label.startswith("one-"))
 
-    def test_stale_snapshot_is_unmeasured(self):
+    def test_stale_snapshot_stays_measured_as_a_lower_bound_until_reset(self):
         for written, mtime in ((NOW - 31 * 60, NOW - 60), (NOW - 60, NOW - 31 * 60)):
             with self.subTest(written=written, mtime=mtime):
-                self.write("one@example.invalid", written=written, mtime=mtime)
+                self.write("one@example.invalid", used=78, written=written, mtime=mtime)
                 accounts, notes = self.read()
-                self.assertEqual(accounts, [])
-                self.assertIn("stale", notes[0])
+                self.assertEqual([(a["used_percent"], a["stale"]) for a in accounts], [(78, True)])
+                self.assertIn("stale: 31 minutes old, used is a lower bound", notes[0])
+
+    def test_a_high_stale_claude_reading_loses_to_codex_headroom(self):
+        # 2026-12-03: Claude read 78% with ~52% of its week elapsed, Codex ~2%. Nothing refreshed the
+        # snapshot between Overseer turns, so after 30 minutes Claude went unmeasured and won by fallback.
+        self.write("one@example.invalid", used=78, resets=NOW + 3.3 * 86400, written=NOW - 6 * 3600,
+                   mtime=NOW - 6 * 3600)
+        accounts, _ = self.read()
+        runtime, pool, reason = lane_pool.pick({"codex": codex(2, 5), "claude": accounts})
+        self.assertEqual((runtime, pool), ("codex", "codex"))
+        self.assertRegex(reason, r"claude:one-[0-9a-f]{8} used >=78% ")
+
+    def test_a_stale_reading_that_beats_codex_still_routes_to_claude(self):
+        self.write("one@example.invalid", used=10, written=NOW - 3600, mtime=NOW - 3600)
+        accounts, _ = self.read()
+        self.assertEqual(lane_pool.pick({"codex": codex(50, 28), "claude": accounts})[0], "claude")
 
     def test_expired_window_is_unmeasured(self):
         for resets in (NOW, NOW - 1):
@@ -195,7 +210,7 @@ class SnapshotTests(unittest.TestCase):
     def test_two_accounts_are_both_measured_and_the_larger_deficit_wins(self):
         self.write("one@example.invalid", used=30)
         self.write("two@example.invalid", used=85)
-        self.write("three@example.invalid", used=99, written=NOW - 3600)  # stale: skipped
+        self.write("three@example.invalid", used=99, resets=NOW - 1)  # expired: skipped
         accounts, notes = self.read()
         self.assertEqual([a["used_percent"] for a in accounts], [30, 85])
         self.assertEqual(len(notes), 1)
@@ -258,6 +273,24 @@ class SnapshotTests(unittest.TestCase):
                 self.assertIn("fallback: codex unmeasured", r.stdout)
                 self.assertIn("snapshot unmeasured: expired", r.stderr)
                 self.assertNotIn("@", r.stdout + r.stderr)
+
+    def test_bare_cli_never_blocks_on_open_stdin_or_a_gate_child_holding_its_pipe(self):
+        # 2026-12-03: a bare run was reported hung for 300s. Bare mode reads no stdin, and a gate whose
+        # grandchild keeps stdout open must not outlive the timeout (subprocess.run waits on that pipe).
+        now = time.time()
+        self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
+        self.live(json.dumps(codex(2.0)))
+        home = Path(self.tmp.name) / "home"
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT)], input=None, stdin=None,
+                           capture_output=True, text=True, timeout=20,
+                           env=dict(os.environ, HOME=str(home), LANE_POOL_CLAUDE_USAGE_DIR=str(self.dir)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        gate = home / "hold.sh"
+        gate.write_text("#!/bin/bash\nsleep 30 &\nsleep 30\n")
+        gate.chmod(0o755)
+        start = time.time()
+        self.assertIsNone(lane_pool.read_codex_gate(lambda a, **k: lane_pool._run_gate([str(gate)], **k), timeout=1))
+        self.assertLess(time.time() - start, 5)
 
     def test_measurements_flag_picks_from_an_injected_document(self):
         doc = Path(self.tmp.name) / "pools.json"

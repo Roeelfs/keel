@@ -40,6 +40,21 @@ class RecordUsageTests(unittest.TestCase):
                 self.assertLessEqual(data["written_at"], time.time())
                 self.assertEqual(list(self.directory.iterdir()), [self.snapshot])
 
+    def test_the_pool_id_lane_pool_prints_records_the_same_account(self):
+        first = self.run_cli({"plan": PLAN})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        pool = first.stdout.split()[1]
+        self.assertRegex(pool, r"^claude:one-[0-9a-f]{8}$")
+        for account in (pool, pool.removeprefix("claude:")):
+            with self.subTest(account=account):
+                again = self.run_cli(dict(PLAN, windows=[dict(WEEK, percentUsed=78)]), account)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertEqual(again.stdout, f"recorded {pool} used 78%\n")
+                self.assertEqual(json.loads(self.snapshot.read_text())["seven_day"]["used_percentage"], 78)
+        unknown = self.run_cli(PLAN, "claude:nobody-00000000")
+        self.assertEqual(unknown.returncode, 2)
+        self.assertIn("record it once with the account email", unknown.stderr)
+
     def test_bad_input_leaves_existing_snapshot_alone(self):
         cases = [(dict(PLAN, status="unavailable"), EMAIL), (dict(PLAN, windows=[]), EMAIL),
                  (PLAN, "../" + EMAIL), (PLAN, "bad"),
