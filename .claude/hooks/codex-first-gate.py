@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """PreToolUse(Agent|Task|Workflow): qualifying lanes run headless.
 
-Lane runtime: the open headless pool with the largest pace deficit,
-Codex or a Claude headless account (spawn-lane.sh with no --runtime picks it); native is last, since
-it runs the actual sessions. The hook file keeps its historical name, kill switch and
+Lane runtime, in order (founder ruling 2026-12-05): Codex headless, then Claude headless, then native.
+spawn-lane.sh with no --runtime picks Codex while it has room, else the Claude account with the
+largest pace deficit. Native is last, and it is never blocked: when no headless lane can run
+(Claude logged out, a quota wall, a spawn failure) the dispatcher adds
+`Native-why: headless unavailable (<what failed>)` and dispatches native without asking anyone. The hook file keeps its historical name, kill switch and
 analytics path so existing registrations and logs keep working.
 
 Native dispatch defaults to deny, regardless of role or model inheritance. Preserve the
@@ -47,8 +49,8 @@ HEADLESS_COMMANDS = (
     "  Codex lane, named:  ~/.claude/scripts/spawn-lane.sh --runtime codex --mission <promptfile> "
     "--cwd <worktree> --class implementation\n"
     "  Codex document or report:  ~/.claude/scripts/codex-dispatch.sh standard <promptfile> <outfile> [workdir]\n"
-    "(spawn-lane.sh with no --runtime picks the measured pool with room and the largest pace deficit. "
-    "Codex routes through codex-headroom.sh.)"
+    "(spawn-lane.sh with no --runtime picks codex first while it has room, else the Claude account "
+    "with the largest pace deficit. Codex routes through codex-headroom.sh.)"
 )
 
 
@@ -169,15 +171,16 @@ def log(d, verdict, detail):
 
 def deny_reason(detail):
     return (
-        "BLOCKED (headless-lane gate): native %s dispatch requires a reason. Self-contained lanes "
-        "with a document or one-worktree deliverable and no harness state run headless (Codex or a "
-        "Claude account), native last, including large read-only "
+        "BLOCKED (headless-lane gate): native %s dispatch requires a reason. Lane order: Codex "
+        "headless, then Claude headless, then native last, including large read-only "
         "research/review passes. "
         "Run:\n%s\n"
         "For a native exception, add ONE line `Native-why: <reason>` (10+ characters) to the prompt. "
         "Reasons: needs harness state, MCP servers or conversation context; interactive work; "
-        "a sub-minute lookup. Named agents (critic, verifier, security-reviewer) also need this line. "
-        "A quota wall is never a reason. Spec authors and sonnet/haiku mechanical lanes remain exempt "
+        "a sub-minute lookup; or headless unavailable: when the headless lane fails to start or run "
+        "(Claude logged out, a quota wall, a spawn failure), write `Native-why: headless unavailable "
+        "(<what failed>)` and dispatch native now, without asking anyone. "
+        "Named agents (critic, verifier, security-reviewer) also need this line. Spec authors and sonnet/haiku mechanical lanes remain exempt "
         "unless doing a large document-shaped research/review pass."
         % (detail.get("surface"), HEADLESS_COMMANDS)
     )

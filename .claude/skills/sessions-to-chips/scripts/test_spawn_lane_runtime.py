@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for `spawn-lane.sh` runtimes (largest pace deficit by default, explicit --runtime wins).
+"""Behavioral tests for `spawn-lane.sh` runtimes (codex first, then the Claude account with the largest pace deficit; explicit --runtime wins).
 
 Not phrase-matching: a stub `codex` earlier on PATH records the real argv, so these
 assert the command the script actually builds."""
@@ -107,8 +107,8 @@ class RuntimeTests(unittest.TestCase):
         self.run_env = dict(self.run_env, SPAWN_LANE_POOL_MEASUREMENTS=str(f))
 
     def test_unmeasured_default_falls_back_to_claude_and_says_why(self):
-        # Live path with no Claude usage snapshot: the pools cannot be compared.
-        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 21.0, "expected_percent": 28.0,
+        # Live path, Codex at its limit and no Claude usage snapshot: claude fallback.
+        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 100.0, "expected_percent": 28.0,
                                                       "verdict": "ok", "stale": False})}
         result, argv = self.spawn(self.base)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -116,7 +116,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertNotIn("workspace-write", argv)
         self.assertEqual(self.gate_calls(), ["--json"], "a claude lane only reads the Codex meter")
-        self.assertIn("runtime claude (pool claude; fallback: claude unmeasured", result.stderr)
+        self.assertIn("runtime claude (pool claude; fallback: codex at limit", result.stderr)
+        self.assertIn("claude unmeasured", result.stderr)
 
     def test_a_fresh_claude_snapshot_is_read_on_the_live_path(self):
         # The live reader: ~/.claude/run/claude-usage/<email>.json under the lane's HOME.
@@ -126,12 +127,12 @@ class RuntimeTests(unittest.TestCase):
         (snaps / "one@example.invalid.json").write_text(json.dumps({  # leak-check: allow (fixture address)
             "account": "one@example.invalid", "written_at": now,
             "seven_day": {"used_percentage": 90, "resets_at": now + 3600}}))
-        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 21.0, "expected_percent": 25.0,
+        self.gate_env = {"STUB_GATE_JSON": json.dumps({"used_percent": 100.0, "expected_percent": 25.0,
                                                       "verdict": "ok", "stale": False})}
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
-        self.assertRegex(r.stderr, r"runtime claude \(pool claude:one-[0-9a-f]{8}; largest pace deficit")
+        self.assertRegex(r.stderr, r"runtime claude \(pool claude:one-[0-9a-f]{8}; codex at limit .*claude headless, largest pace deficit")
 
     def test_the_codex_probe_is_not_logged_as_a_dispatch(self):
         self.run_env = {"CODEX_HEADROOM_LOG": str(self.root / "dispatch.jsonl")}
@@ -145,18 +146,18 @@ class RuntimeTests(unittest.TestCase):
                 r, argv = self.spawn(self.base)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("-p", argv)
-                self.assertIn("fallback: codex and claude unmeasured", r.stderr)
+                self.assertIn("fallback: codex unmeasured, claude unmeasured", r.stderr)
 
-    def test_codex_with_larger_deficit_gets_the_lane(self):
+    def test_codex_with_room_gets_the_lane_first(self):
         self.measure((1, 28), ("a", 11, 28), ("b", 10, 28))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
         self.assertEqual(self.gate_calls(), ["--route standard"], "injected meter: no live probe")
-        self.assertIn("runtime codex (pool codex; largest pace deficit", r.stderr)
+        self.assertIn("runtime codex (pool codex; codex first", r.stderr)
 
     def test_claude_account_with_largest_deficit_gets_the_lane(self):
-        self.measure((30, 30), ("a", 70, 70), ("b", 90, 100))
+        self.measure((100, 30), ("a", 70, 70), ("b", 90, 100))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
@@ -173,16 +174,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6-sol")
         self.assertIn("claude model opus does not apply on codex", r.stderr)
         # The same Claude model on a claude pick is kept.
-        self.measure((80, 90), ("a", 5, 90))
+        self.measure((100, 90), ("a", 5, 90))
         r, argv = self.spawn(self.base, "--model", "opus", "--class", "research")
         self.assertEqual(argv[argv.index("--model") + 1], "opus")
 
     def test_a_pool_at_its_limit_is_skipped(self):
-        self.measure((100, 100), ("a", 20, 0), verdict="warn")
+        self.measure((100, 100), ("a", 20, 0), ("b", 100, 100), verdict="warn")
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
-        self.assertIn("skipped at limit: codex used 100% expected 100% deficit 0", r.stderr)
+        self.assertIn("codex at limit (codex used 100% expected 100% deficit 0)", r.stderr)
+        self.assertIn("skipped at limit: claude:b used 100%", r.stderr)
 
     def test_explicit_runtime_beats_the_measurement(self):
         self.measure((5, 90), ("a", 90, 90))
@@ -253,7 +255,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
         self.assertNotIn("pinned", r.stderr)
-        self.measure((90, 90), ("a", 5, 90))
+        self.measure((100, 90), ("a", 5, 90))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(argv[argv.index("--mcp-config") + 1], str(cfg))

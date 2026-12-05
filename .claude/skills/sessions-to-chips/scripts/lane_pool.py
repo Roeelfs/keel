@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Pick the open headless pool with the largest pace deficit: expected_percent minus used_percent.
+"""Pick the headless pool: Codex while it has room, else the Claude account with the largest pace deficit.
 
-Expected usage is the percentage of the window already elapsed, clamped to 0–100.
-Use the deficit to prioritize capacity at risk of going unused at reset.
-Native Agent/Workflow is never a candidate here: it runs the actual sessions, and the
-codex-first-gate hook keeps it last (Native-why).
+Expected usage is the percentage of the window already elapsed, clamped to 0–100; the deficit
+(expected_percent minus used_percent) ranks Claude accounts only.
+Native Agent/Workflow is never a candidate here: it is the last fallback, taken by the
+dispatcher when no headless lane can run (codex-first-gate hook, Native-why).
 
 Usage:
   lane_pool.py                         measure live, then pick. This is the only live reader:
@@ -42,13 +42,13 @@ Output (stdout, two lines): "<runtime> <pool>", then a one-line reason.
   runtime  claude | codex
   pool     codex | claude | claude:<label>
 
-Rules, in order:
+Rules, in order (founder ruling 2026-12-05: Codex headless, then Claude headless, then native):
   1. A pool is MEASURED when used_percent >= 0 and expected_percent is in [0, 100].
      A Codex reading with verdict "unknown" or stale:true is unmeasured.
-  2. Codex unmeasured, or no Claude account measured → claude, reason "fallback": the pools
-     cannot be compared, and claude is the runtime with no extra gate.
-  3. A pool at or over 100% is skipped. Every pool skipped → claude fallback.
-  4. Otherwise the largest pace deficit wins. A tie goes to claude, then to input order.
+  2. Codex measured and under 100% → codex, whatever the Claude accounts read.
+  3. Otherwise the open Claude account with the largest pace deficit wins (a tie goes to input
+     order); none open or none measured → claude, reason "fallback". If that lane cannot run
+     (logged out, quota wall), the dispatcher goes native without asking anyone.
 """
 import hashlib
 import json
@@ -134,17 +134,22 @@ def pick(measurements, now=None):
     m = measurements if isinstance(measurements, dict) else {}
     codex = codex_measurement(m.get("codex"), now)
     pools = _claude(m.get("claude"))
-    missing = ([] if codex is not None else ["codex"]) + ([] if pools else ["claude"])
-    if missing:
-        return "claude", "claude", "fallback: %s unmeasured, pools cannot be compared" % " and ".join(missing)
-    pools = pools + [("codex", "codex", codex["used_percent"], codex["expected_percent"], False)]
+    if codex is not None:
+        cx = [("codex", "codex", codex["used_percent"], codex["expected_percent"], False)]
+        if codex["used_percent"] < LIMIT:
+            seen = "; claude: %s" % _fmt(pools) if pools else ""
+            return "codex", "codex", "codex first: %s%s" % (_fmt(cx), seen)
+        why = "codex at limit (%s)" % _fmt(cx)
+    else:
+        why = "codex unmeasured"
     open_pools = [p for p in pools if p[2] < LIMIT]
     if not open_pools:
-        return "claude", "claude", "fallback: every pool at or over its limit (%s)" % _fmt(pools)
-    # max keeps the first pool on ties, and the Claude accounts precede Codex.
+        state = "claude unmeasured" if not pools else "every claude account at or over its limit (%s)" % _fmt(pools)
+        return "claude", "claude", "fallback: %s, %s" % (why, state)
+    # max keeps the first account on ties.
     best = max(open_pools, key=lambda p: p[3] - p[2])
+    reason = "%s; claude headless, largest pace deficit: %s" % (why, _fmt(open_pools))
     skipped = [p for p in pools if p[2] >= LIMIT]
-    reason = "largest pace deficit (capacity lost at reset): %s" % _fmt(open_pools)
     if skipped:
         reason += "; skipped at limit: %s" % _fmt(skipped)
     return best[0], best[1], reason

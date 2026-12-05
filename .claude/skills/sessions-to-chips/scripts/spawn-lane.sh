@@ -13,9 +13,9 @@
 # for shell syntax. Proof rc 0 passes, 75 defers (launcher rc 75), other failures exit 4.
 # Heavy commands must name the project's heavy-lock wrapper in this argv.
 #
-#   No --runtime:     the open headless pool with the largest pace deficit (expected usage
-#                     minus actual usage). Pools: Codex (codex-headroom.sh --json) and each measured Claude
-#                     account; one at or over its limit is skipped. scripts/lane_pool.py decides.
+#   No --runtime:     codex while it has room (codex-headroom.sh --json under 100%), else the
+#                     measured Claude account with the largest pace deficit (expected usage minus
+#                     actual usage); one at or over its limit is skipped. scripts/lane_pool.py decides.
 #                     Unmeasured pools → claude, and stderr says which and why. A claude-only
 #                     option passed for THIS lane (--worktree, --mcp-config, --mode, --max-turns,
 #                     --max-budget-usd) pins claude, loudly: stderr names the option and the
@@ -205,7 +205,7 @@ if [ "$LANE_ROLE" = fix ]; then
   echo "spawn-lane.sh: $ADMIT_LINE" >&2
 fi
 
-# ---- runtime: largest pace deficit among open headless pools -----
+# ---- runtime: codex first, then the claude account with the largest pace deficit -----
 # Native Agent/Workflow dispatch stays gated by the codex-first-gate hook (Native-why); this
 # launcher only picks the headless runtime, and refuses an option the chosen runtime would drop.
 CLAUDE_CLASS=0

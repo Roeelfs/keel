@@ -62,7 +62,7 @@ The Codex column names the **class** to pass to `codex-headroom.sh --route <clas
 |---|---|---|
 | Manager | `start_session` (`use_worktree: true`, `context: "fresh"`) | `model: "sonnet"`, `effort: "medium"` |
 | Spec or implementation child the human steers | `start_session` | `model: "opus"`, `effort: "medium"` (more only with a stated reason) |
-| Unattended spec or implementation lane | `spawn-lane.sh --model opus --class implementation --cwd <worktree>` (no `--runtime`: largest pace deficit among open pools, claude when unmeasured; no reason flag) | opus, medium on claude; the gate's `--route <class>` on codex |
+| Unattended spec or implementation lane | `spawn-lane.sh --model opus --class implementation --cwd <worktree>` (no `--runtime`: codex while it has room, else the Claude account with the largest pace deficit; native with `Native-why: headless unavailable (...)` if neither runs) | opus, medium on claude; the gate's `--route <class>` on codex |
 | Unattended spec or implementation lane, Codex named (Claude does not fit) | `spawn-lane.sh --runtime codex --class standard --cwd <worktree>`, or `codex-dispatch.sh <class> …` for a spec document; both ask `~/.claude/scripts/codex-headroom.sh` | the gate's `--route <class>` |
 | Mechanical lane or child (mining, census, verification, grading) | `start_session`, `spawn-lane.sh` or `Agent` | `sonnet`/`haiku`, Codex `mining` |
 

@@ -671,10 +671,12 @@ turn (nothing to diff). **Cache-diff:** if the survey matches the state file, re
 ## Lane runtimes — pick by deliverable, then by human need
 
 A lane goes interactive **only when it needs the human**. Everything else runs prompt-free.
-**Headless lanes are the default. Native dispatch is the last resort.** Each lane goes to the
-measured pool with room and the largest pace deficit, the elapsed share of the window minus its
-used percentage. The pools are Codex (`codex-headroom.sh`) and each Claude headless account.
-A pool at or over 100% is skipped. Ties go to Claude, then input order.
+**Order: Codex headless, then Claude headless, then native (founder ruling 2026-12-05). No step
+blocks on anyone.** Each lane goes to Codex while `codex-headroom.sh` reads under 100%; otherwise to
+the Claude headless account with the largest pace deficit, the elapsed share of the window minus its
+used percentage. An account at or over 100% is skipped; a Claude tie goes to input order. When the
+headless lane cannot run (Claude logged out, a quota wall, a spawn failure), dispatch native at once
+with `Native-why: headless unavailable (<what failed>)`; never stop to ask for a login.
 `spawn-lane.sh` with no `--runtime` makes this pick (`scripts/lane_pool.py`, deterministic); an
 explicit `--runtime` wins. Claude accounts are read from usage snapshots
 (`~/.claude/run/claude-usage/<account>.json`, seven-day `used_percentage`); a missing, stale (>30 min),
@@ -795,8 +797,8 @@ subagent that only shells out to Codex; that charges the window you are sparing.
 
 ### Which runtime a SHIPPABLE lane gets
 
-`spawn-lane.sh` with no `--runtime` picks the open pool with the largest pace deficit and
-falls back to claude when a pool is unmeasured; a claude-only option passed for that lane (`--worktree`,
+`spawn-lane.sh` with no `--runtime` picks codex while it has room, else the Claude account with the
+largest pace deficit, and falls back to claude when nothing is measured; a claude-only option passed for that lane (`--worktree`,
 `--mcp-config`, `--mode`, `--max-turns`, `--max-budget-usd`) pins claude, says so on stderr and lands in
 the decision log (`~/.claude/analytics/lane-runtime.jsonl`, one row per runtime decision).
 `LANE_MCP_CONFIG` never pins: it rides a claude lane and is ignored on a codex lane. Name a Codex lane
@@ -1046,7 +1048,7 @@ exception and needs a reason (a true data or ordering dependency).
   map (`work_state.py snapshot`: `frontier` plus READY_NOT_DISPATCHED), not just the seam you last
   touched, and dispatch every one in that turn's ONE message: a chip session (`start_session`) for
   ongoing or human-judged work, else a headless lane on the pool usage picks (`spawn-lane.sh` without
-  `--runtime`, so `lane_pool.py` chooses Codex or a Claude account by pace deficit). A node is unblocked when
+  `--runtime`, so `lane_pool.py` chooses Codex first, then a Claude account by pace deficit). A node is unblocked when
   its inputs are settled and no other live lane writes its files. A frontier node you leave undispatched
   gets a `Hold:` line in `## AT-WAKE` naming the dependency it waits on (§AT-WAKE); a frontier node with
   neither a dispatch nor a `Hold:` is the defect this rule exists to catch.

@@ -49,8 +49,11 @@ class GateTests(unittest.TestCase):
         pool_pick = reason.index("spawn-lane.sh --mission <promptfile> --cwd <worktree> --model opus")
         codex_named = reason.index("spawn-lane.sh --runtime codex --mission <promptfile>")
         self.assertLess(pool_pick, codex_named)
-        self.assertIn("largest pace deficit", reason)
+        self.assertIn("codex first", reason)
         self.assertIn("native last", reason)
+        # 2026-12-05: a failed headless lane is a valid reason; native fallback never waits on anyone.
+        self.assertIn("Native-why: headless unavailable", reason)
+        self.assertNotIn("quota wall is never a reason", reason)
         self.assertEqual(self.log_rows()[0]["eligibility"], "headless")
 
     def test_unset_model_inherits_opus_and_is_gated(self):
