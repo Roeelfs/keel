@@ -22,7 +22,7 @@
 #                     decision log records it. LANE_MCP_CONFIG never pins (see the hook below).
 #                     A Claude --model does not pin: on an auto-picked Codex lane it is dropped
 #                     for the gate's class route, so a security lane names its runtime explicitly. A codex-only option
-#                     (--allow-network, a gpt-* --model, a --class other than
+#                     (--no-network, a gpt-* --model, a --class other than
 #                     standard|research|implementation) with no --runtime is refused: say which
 #                     runtime you mean, never a silent switch.
 #   --runtime claude  No reason flag, no model gate: any model runs here, and no model means
@@ -88,7 +88,7 @@ LANE_SCRIPT_DIR="$(lane_script_dir)"
 
 MISSION_SRC="" ; WORKTREE="" ; MODEL="" ; MODE="bypassPermissions" ; LANE_CWD="" ; MCP_CFG="" ; LANE_EFFORT="medium"
 PROOF=() ; ADMISSION="" ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET=""
-RUNTIME="" ; AUTO_PICKED=0 ; ALLOW_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
+RUNTIME="" ; AUTO_PICKED=0 ; NO_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
 GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID=""
 
 # ---- LANE RESULT: the response a tracked caller reads -------------------------------------
@@ -176,7 +176,7 @@ while [ $# -gt 0 ]; do
     --effort)     LANE_EFFORT="$2"; EFFORT_SET=1; shift 2 ;;
     --runtime)    RUNTIME="$2"; shift 2 ;;
     --class)      CLASS="$2"; CLASS_SET=1; shift 2 ;;
-    --allow-network) ALLOW_NETWORK=1; shift 1 ;;
+    --no-network) NO_NETWORK=1; shift 1 ;;
     --mode)       MODE="$2"; shift 2 ;;
     --mcp-config) MCP_CFG="$2"; shift 2 ;;
     *) echo "spawn-lane.sh: unknown arg $1" >&2; exit 2 ;;
@@ -236,7 +236,7 @@ with open(sys.argv[1], "a") as f:
 }
 if [ -z "$RUNTIME" ]; then
   CODEX_ONLY="" ; CLAUDE_ONLY=""
-  [ "$ALLOW_NETWORK" = 1 ] && CODEX_ONLY="$CODEX_ONLY --allow-network"
+  [ "$NO_NETWORK" = 1 ] && CODEX_ONLY="$CODEX_ONLY --no-network"
   [ "$CLAUDE_CLASS" = 0 ] && CODEX_ONLY="$CODEX_ONLY --class $CLASS"
   case "$MODEL" in gpt-*) CODEX_ONLY="$CODEX_ONLY --model $MODEL" ;; esac
   if [ -n "$CODEX_ONLY" ]; then
@@ -270,7 +270,7 @@ fi
 case "$RUNTIME" in
   claude)
     [ "$CLAUDE_CLASS" = 1 ] || { echo "spawn-lane.sh: claude --class must be standard|research|implementation" >&2; exit 2; }
-    [ "$ALLOW_NETWORK" = 1 ] && { echo "spawn-lane.sh: --allow-network is codex-only; a claude lane's network is set by its permission mode" >&2; exit 2; }
+    [ "$NO_NETWORK" = 1 ] && { echo "spawn-lane.sh: --no-network is codex-only; a claude lane's network is set by its permission mode" >&2; exit 2; }
     : "${MODEL:=sonnet}" ;;
   codex)
     if [ "$EFFORT_SET" = 1 ]; then
@@ -448,28 +448,35 @@ for r in roots:
         sys.exit("spawn-lane.sh: refusing a git dir containing a control character")
 print(json.dumps(roots))')" || exit 2
 
-  # ---- no push authority ---------------------------------------------------------------
-  # workspace-write is network-DENIED by default and STAYS that way. With HOME preserved,
-  # shared git config granted and network open, a lane would hold the operator's full push
-  # authority with no ref-level restriction — `git push origin HEAD:main` as spellable as
-  # its own branch, gated only by prompt text, against a machine contract that names that
-  # exact command a production verb needing in-session approval. Denying egress removes the
-  # question instead of guarding it.
+  # ---- network ON, push OFF -----------------------------------------------------------
+  # Network is OPEN by default (founder, 2026-12-06: "allow codex with network"). A lane that
+  # cannot reach a package registry, a vendor API or a doc page fails on exactly the work it
+  # was picked for. `--no-network` closes egress for a lane that must stay offline.
   #
-  # THE SEAM: the lane commits; the MANAGER pushes after grading the artifact. That is
-  # the same division the advance tick already uses for deploys.
+  # Open egress plus a preserved HOME would hand the lane the operator's push authority
+  # (ssh keys, credential helpers), with no ref-level restriction. Until 2026-12-06 egress
+  # was denied to avoid that. Now push is refused at git itself: GIT_CONFIG_PARAMETERS
+  # rewrites every network push URL (pushInsteadOf over git@, ssh://, https://, http://,
+  # git://) to a scheme with no transport, so `git push` dies with
+  #   git: 'remote-codex-lane-push-denied' is not a git command
+  # Fetch and clone are untouched (insteadOf, not pushInsteadOf). It is a guard against an
+  # accidental push, not a wall: the lane could unset the variable. The mission text below
+  # forbids pushing too, and the manager still grades what landed.
   #
-  # --allow-network re-opens egress for a lane that genuinely needs it (a package install,
-  # a vendor API). It confers push authority as a side effect. Do not use it to make a lane
-  # "ship by itself"; use it when the WORK needs the network, and grade what it pushed.
+  # THE SEAM is unchanged: the lane commits; the MANAGER pushes after grading the artifact.
   CARGS=( --skip-git-repo-check -m "$MODEL" -s workspace-write
           -c "model_reasoning_effort=$EFFORT"
           -c "sandbox_workspace_write.writable_roots=$ROOTS_JSON" )
-  if [ "$ALLOW_NETWORK" = 1 ]; then
-    CARGS+=( -c "sandbox_workspace_write.network_access=true" )
-  else
+  if [ "$NO_NETWORK" = 1 ]; then
     CARGS+=( -c "sandbox_workspace_write.network_access=false" )
+  else
+    CARGS+=( -c "sandbox_workspace_write.network_access=true" )
   fi
+  PUSH_DENY=""
+  for prefix in "git@" "ssh://" "https://" "http://" "git://"; do
+    PUSH_DENY="$PUSH_DENY 'url.codex-lane-push-denied://.pushinsteadof'='$prefix'"
+  done
+  PUSH_DENY="${PUSH_DENY# }"
 
   # ---- dead-lane signal ----------------------------------------------------------------
   # The claude path gets --output-format json, so empty stdout + exit 0 proves it never ran.
@@ -507,6 +514,7 @@ the manager pushes after grading. If you find yourself wanting to push, you are 
   # Never exec: the lane must return here so the LANE RESULT block prints for every class.
   LANE_LAUNCHED=1
   env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDECODE CYNAP_HEADLESS_LANE=1 \
+    GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }$PUSH_DENY" \
     codex exec "${CARGS[@]}" "$MISSION" < /dev/null &
   await_lane $!
   CODEX_RC=$LANE_RC

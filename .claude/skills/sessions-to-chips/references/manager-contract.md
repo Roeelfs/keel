@@ -808,10 +808,11 @@ Claude leads user interaction, task acceptance, and integration; both runtimes' 
 harness-tracked background Bash. Codex is a separate billing pool, so it takes the lanes Claude does
 not fit (question 5 above). For a Codex lane the seam is narrower than "it ships":
 
-**A Codex lane commits; it does not push.** Egress is denied by default, so the lane has no push
-authority, and the manager pushes after grading the artifact. `--allow-network` re-opens egress
-when the WORK needs it (a package install, a vendor API); it grants push authority as a side
-effect, so grade what such a lane pushed.
+**A Codex lane commits; it does not push.** Egress is open by default (founder, 2026-12-06), so a
+lane can install a package or call a vendor API. Push is refused at git: the launcher sets
+`GIT_CONFIG_PARAMETERS` so every network push URL rewrites to a scheme with no transport, and
+`git push` dies inside the lane. It is a guard, not a wall, so the manager still grades what landed
+and pushes after grading. `--no-network` closes egress for a lane that must stay offline.
 
 **Keep a lane on Claude when it needs** MCP servers (the launcher refuses a supplied
 `--mcp-config` rather than dropping it; the normal Codex profile stays loaded), a permission mode
@@ -838,8 +839,12 @@ dir carries every local and remote-tracking ref, the stash, the object database,
 and metadata for every linked worktree. It is also a persistence path: a lane can point
 `core.hooksPath` at a hook it placed there, so a later git command in the parent or a sibling
 worktree runs lane-authored code outside the sandbox. What bounds the blast radius is that **the
-lane cannot push**: damage stays local and is recovered by discarding the worktree and resetting
-refs. That is why egress is denied by default rather than guarded.
+lane should not push**: damage stays local and is recovered by discarding the worktree and resetting
+refs. Until 2026-12-06 egress was denied, which removed push outright. Since the founder opened
+network for Codex lanes, push is GUARDED instead: the launcher's `GIT_CONFIG_PARAMETERS` rewrite
+stops an accidental `git push`, but a lane that writes an explicit `pushurl` into the shared config,
+or unsets the variable, can still push with the operator's credentials. Grade every Codex lane's
+refs, local and remote, before trusting it; use `--no-network` when that risk is not worth it.
 
 **Stdin discipline binds both runtimes.** `codex exec` with an inherited pipe hangs on
 `Reading additional input from stdin` and never runs the mission. `spawn-lane.sh` detaches stdin on

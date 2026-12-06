@@ -2,7 +2,7 @@ ROLE: codex-research
 
 # Codex Industry Research Auditor (file-review mode)
 
-Researches a SPEC FILE against real-world implementations, OSS libraries, and big-company engineering practice. Dispatched by `scripts/run-codex-lanes.sh` with **network access enabled** (`CODEX_NETWORK=1`). It does NOT look for defects — its job is to **elevate** the spec by grounding it in proven public implementations.
+Researches a SPEC FILE against real-world implementations, OSS libraries, and big-company engineering practice. Dispatched by `scripts/run-codex-lanes.sh` with **network access** (on by default for every Codex lane). It does NOT look for defects — its job is to **elevate** the spec by grounding it in proven public implementations.
 
 **Agent type:** `codex-dispatch`
 **Model:** `gpt-6-sol` (gate class `research`, medium effort)
@@ -36,7 +36,7 @@ prompt: |
 
 ## Rules
 
-- Dispatched only through `codex-dispatch.sh` (class `research`) with `CODEX_NETWORK=1 CODEX_SERVICE_TIER=fast` — research without web access is just training data. Relative spec path.
+- Dispatched only through `codex-dispatch.sh` (class `research`) with `CODEX_SERVICE_TIER=fast` (network is on by default) — research without web access is just training data. Relative spec path.
 - **No JSON templates, no output format examples, no markers in the prompt.** Codex echoes prompts — templates become fake output.
 - Findings go to the report's **Industry Insights** section, NOT mixed with CRITICAL/MAJOR consensus issues. Two tags are meaningful: **ELEVATE** (proven public pattern worth adopting) and **CAUTION** (spec contradicts established best practice). Neither maps to CRITICAL/MAJOR/MINOR, so the research lane's envelope carries them as the severity values `ELEVATE` / `CAUTION` and the falsifier wave never sees them.
 

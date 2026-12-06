@@ -297,7 +297,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_codex_only_option_without_runtime_is_refused(self):
         # Never a silent runtime switch: the caller names codex, or drops the option.
-        for extra in (("--allow-network",), ("--class", "security"), ("--model", "gpt-6-sol")):
+        for extra in (("--no-network",), ("--class", "security"), ("--model", "gpt-6-sol")):
             with self.subTest(extra=extra):
                 r, argv = self.spawn(self.base, *extra)
                 self.assertEqual(r.returncode, 2)
@@ -311,8 +311,8 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("-p", argv)
 
-    def test_allow_network_is_refused_on_claude(self):
-        r, argv = self.spawn(self.base, "--runtime", "claude", "--allow-network")
+    def test_no_network_is_refused_on_claude(self):
+        r, argv = self.spawn(self.base, "--runtime", "claude", "--no-network")
         self.assertEqual(r.returncode, 2)
         self.assertEqual(argv, [])
         self.assertIn("codex-only", r.stderr)
@@ -600,17 +600,34 @@ class RuntimeTests(unittest.TestCase):
                          "a linked worktree must grant exactly the per-worktree dir and "
                          "the common dir, nothing else")
 
-    def test_network_is_DENIED_by_default(self):
-        # The lane must not hold push authority. With HOME preserved, shared git config
-        # granted and network open, it could `git push origin HEAD:main` as easily as its
-        # own branch, gated only by prompt text. Denying egress removes the question.
+    def test_network_is_OPEN_by_default(self):
+        # Founder 2026-12-06: Codex lanes get network. A lane that cannot reach a registry,
+        # vendor API or doc page fails on the work it was picked for.
         _, argv = self.spawn(self.base, "--runtime", "codex")
-        self.assertNotIn("sandbox_workspace_write.network_access=true", argv)
-        self.assertIn("sandbox_workspace_write.network_access=false", argv)
-
-    def test_network_is_opt_in_and_explicit(self):
-        _, argv = self.spawn(self.base, "--runtime", "codex", "--allow-network")
         self.assertIn("sandbox_workspace_write.network_access=true", argv)
+        self.assertNotIn("sandbox_workspace_write.network_access=false", argv)
+
+    def test_no_network_closes_egress(self):
+        _, argv = self.spawn(self.base, "--runtime", "codex", "--no-network")
+        self.assertIn("sandbox_workspace_write.network_access=false", argv)
+        self.assertNotIn("sandbox_workspace_write.network_access=true", argv)
+
+    def test_open_network_lane_still_cannot_push(self):
+        # Open egress + preserved HOME would hand the lane the operator's push authority.
+        # The launcher rewrites every network push URL to a scheme with no transport; a real
+        # `git push` from inside the lane must die before it touches the network, while the
+        # caller's own GIT_CONFIG_PARAMETERS survives.
+        log = self.root / "push.txt"
+        self.run_env = dict(self.run_env, GIT_CONFIG_PARAMETERS="'core.caller'='kept'",
+                            STUB_WORK=('for u in https://example.invalid/x.git git@example.invalid:x.git '
+                                       'ssh://git@example.invalid/x.git; do git push "$u" HEAD; '
+                                       f'echo "rc=$?"; done > {log} 2>&1; '
+                                       f'git config core.caller >> {log}'))
+        r, _ = self.spawn(self.base, "--runtime", "codex")
+        out = log.read_text()
+        self.assertEqual(out.count("remote-codex-lane-push-denied"), 3, out)
+        self.assertNotIn("rc=0", out)
+        self.assertIn("kept", out, "the caller's GIT_CONFIG_PARAMETERS must be preserved")
 
     def test_writable_roots_are_json_encoded_not_interpolated(self):
         # A `"` in a path previously injected ADDITIONAL writable roots (demonstrated

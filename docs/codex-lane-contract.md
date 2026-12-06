@@ -20,7 +20,7 @@ S=/tmp/<lane>-$$; mkdir -p "$S"
 cat > "$S/task.md" <<'PROMPT'
 <the task; repo-relative paths are fine>
 PROMPT
-CODEX_NETWORK=1 CODEX_SERVICE_TIER=fast \
+CODEX_SERVICE_TIER=fast \
   ~/.claude/scripts/codex-dispatch.sh <class> "$S/task.md" "$S/task.out.md" <PROJECT_ROOT>
 ```
 
@@ -50,8 +50,9 @@ CODEX_NETWORK=1 CODEX_SERVICE_TIER=fast \
   cannot see the repo (2026-09-06: two lanes died exactly this way).
 - **Prompt via a heredoc FILE**, never an inline quoted argument — escaping breaks and the lane
   receives a mangled task. The wrapper handles stdin and `-o` itself.
-- **`CODEX_NETWORK=1`** for a lane that must reach the web (CVEs, RFCs, vendor docs); omit it
-  otherwise. **`CODEX_SERVICE_TIER=fast`** for a lane a caller is actively waiting on.
+- **Network is ON by default** (founder, 2026-12-06): a lane can reach the web (CVEs, RFCs,
+  vendor docs, APIs). The isolated `HOME` holds no git identity or credential, so egress grants
+  no push authority. `CODEX_NETWORK=0` closes it for a lane that must stay offline. **`CODEX_SERVICE_TIER=fast`** for a lane a caller is actively waiting on.
 - **Read a *slice* of the outfile** afterward. Never let a lane's full output land in the
   caller's context. The lane log is preserved at `<outfile>.log` — that is the grading input.
 - Launch with the Bash tool's `run_in_background: true`. **No trailing `&` and no `nohup`** —

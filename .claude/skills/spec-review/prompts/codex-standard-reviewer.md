@@ -16,7 +16,7 @@ prompt: |
 
 ## Rules
 
-- Dispatched only through `codex-dispatch.sh` (class `verify`), by the wrapper, with `CODEX_NETWORK=1 CODEX_SERVICE_TIER=fast`. Never a raw `codex exec` (the PATH shim dies rc=126/127).
+- Dispatched only through `codex-dispatch.sh` (class `verify`), by the wrapper, with `CODEX_SERVICE_TIER=fast` (network is on by default). Never a raw `codex exec` (the PATH shim dies rc=126/127).
 - Relative spec path; the wrapper mounts the repo read-only and prepends the `REPO:` header.
 - **No JSON templates, no output format examples, no markers in the prompt** — Codex echoes them back as fake output.
 - The synthesize stage's extractor turns the outfile into an envelope; the outfile itself is the lane's full findings.

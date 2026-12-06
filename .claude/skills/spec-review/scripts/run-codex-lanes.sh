@@ -38,7 +38,7 @@ dispatch_all() {
     if [ ! -f "$prompt" ]; then echo 1 > "$out.rc"; continue; fi
     rm -f "$out" "$out.rc"
     (
-      CODEX_NETWORK=1 CODEX_SERVICE_TIER=fast bash "$DISPATCH" "$class" "$prompt" "$out" "$ROOT" > "$out.dispatch.log" 2>&1
+      CODEX_SERVICE_TIER=fast bash "$DISPATCH" "$class" "$prompt" "$out" "$ROOT" > "$out.dispatch.log" 2>&1
       echo $? > "$out.rc"
     ) &
   done < "$plan"

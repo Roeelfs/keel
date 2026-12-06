@@ -55,7 +55,7 @@ PROMPT
    CODEX_SERVICE_TIER=fast \
      ~/.claude/scripts/codex-dispatch.sh verify "$S/alignment.md" "$S/alignment.out.md" <PROJECT_ROOT>
    ```
-   No `CODEX_NETWORK` — this lane checks the local codebase and needs no internet.
+   Network is on by default for every Codex lane; this one checks the local codebase, so it may set `CODEX_NETWORK=0`.
 
 **CRITICAL: Do NOT tell Codex to "explore the codebase" or "investigate drift."** That causes it to read every file it can find until budget exhaustion with zero synthesis. Give it specific claims to verify against specific files.
 
