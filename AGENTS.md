@@ -58,6 +58,9 @@ install step.
   scripts live in the skill's `scripts/`; no cross-skill runtime coupling. One exception (founder ruling,
   2026-11-29): `spec-review/scripts/stage.py` runs `sessions-to-chips/scripts/admit.py gate|ruling --json` as a
   subprocess for its admission check, and fails open when `admit.py` is absent. Never an import.
+  A second, pre-existing one moved in with `codex/scripts/codex-dispatch.sh` (2026-12-06, from the machine
+  harness): it runs `sessions-to-chips/scripts/work_state.py lane-row` as a subprocess to record the lane, and
+  ignores any failure. Same shape: subprocess, fail-open, never an import.
 - **Agents follow the same split as skills.** `.claude/agents/` holds only
   vendor-neutral engineering-craft roles — no customer names, project file paths,
   credentials, or platform-branded agents (they go machine-wide via symlink, so a

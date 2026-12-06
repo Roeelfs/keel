@@ -9,7 +9,7 @@ Claude owns the conversation, accepted scope and integration. Delegate independe
 
 ## Read-only artifact
 
-Use `~/.claude/scripts/codex-dispatch.sh <class> <promptfile> <outfile> [repo]` for research, census, a named-file review or a bounded second opinion. It isolates HOME and keeps the repo outside the writable scratch root. For a diff review, name the exact base and changed paths in the prompt. The final artifact must contain the answer, evidence and limitations.
+Use `~/.claude/scripts/codex-dispatch.sh <class> <promptfile> <outfile> [repo]` for research, census, a named-file review or a bounded second opinion. It isolates HOME and keeps the repo outside the writable scratch root. The script lives in this skill (`scripts/codex-dispatch.sh`, tests in `scripts/test_codex_dispatch.py`); `bin/codex-dispatch.sh` links it and `tooling/wire-skills.sh --kind scripts` installs it into `~/.claude/scripts/`. For a diff review, name the exact base and changed paths in the prompt. The final artifact must contain the answer, evidence and limitations.
 
 ## Implementation and local commits
 
