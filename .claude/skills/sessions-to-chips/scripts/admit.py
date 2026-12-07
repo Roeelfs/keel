@@ -134,17 +134,15 @@ def _doorbell_overseer(world, aid, who, s, what):
 
 def _pick(found, now):
     """Which of a ticket's (id, rows) answers, deterministically (spec 2026-11-30 §3); None when `found` is empty.
-    The latest `review` id, unless it is still undecided; then the `spec` ids: one whose `what` names a review (the
-    latest ruled, else the latest opened), else the admitted one with the most lanes (a spec-writing row is small)."""
+    Pick the most recently ruled `review` or `spec` whose `what` names a review. Then try the latest opened named
+    `spec`, the admitted `spec` with the most lanes, and the latest opened `review` or remaining id, in that order."""
     found = sorted(found, key=lambda x: subject(x[1])["ts"])
     reviews = [x for x in found if subject(x[1])["kind"] == "review"]
-    if reviews and state(reviews[-1][1], now) not in ("pending", "timed-out"):
-        return reviews[-1]
     specs = [x for x in found if subject(x[1])["kind"] == "spec"]
     named = [x for x in specs if re.search(r"\breview\b", subject(x[1]).get("what") or "", re.I)]
-    ruled = [x for x in named if last_decision(x[1])]
+    ruled = [x for x in reviews + named if last_decision(x[1])]
     if ruled:
-        return max(ruled, key=lambda x: last_decision(x[1])["ts"])
+        return max(ruled, key=lambda x: (last_decision(x[1])["ts"], subject(x[1])["ts"]))
     if named:
         return named[-1]
     def lanes(x):
@@ -221,8 +219,10 @@ def _answer(led, ticket, kind, now):
     """First match wins (spec 2026-11-30 §3): `_pick` of the non-withdrawn ids of `kinds_for(kind)` for the ticket,
     else the latest founder ruling whose subject kind is one of those or census. -> (id, rows, rule) or (None, None, None)."""
     mine = [(a, rs) for a, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
-    best = _pick([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) and state(rs, now) != "withdrawn"],
-                 now)
+    candidates = [(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) and state(rs, now) != "withdrawn"]
+    best = _pick(candidates, now)
+    if best and (decision := last_decision(best[1])) and expired(decision, now):
+        best = _pick([(a, rs) for a, rs in candidates if state(rs, now) in ("pending", "timed-out")], now) or best
     if best:
         return best + ("id",)
     ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) + ("census",) and state(rs, now) == "ruled"],

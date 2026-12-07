@@ -226,8 +226,7 @@ class Load(Base):
         self.assertLess(text.index("Other managers (0 live"), text.index("Admissions (spec reviews gated"))
         self.assertLess(text.index("Admissions (spec reviews gated"), text.index("Role card:"))
         manual = next(ln for ln in text.splitlines() if ln.startswith("Request before a new spec or build:"))
-        self.assertIn("--kind spec|build|burn ", manual)
-        self.assertNotIn("review", manual.split(" request ", 1)[1])
+        self.assertIn("--kind spec|review|build|burn|fix ", manual)
 
     def test_a_broken_admissions_ledger_degrades_the_load_without_blocking_it(self):
         os.mkdir(os.path.join(self.programs, "admissions.jsonl"))

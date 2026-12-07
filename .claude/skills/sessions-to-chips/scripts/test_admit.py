@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -272,6 +273,19 @@ class Verbs(Base):
         self.assertEqual(self.decide("kill", b)[1],
                          "ledger-only: local_dead0000 unresolved manager id; the row reaches it at its next role load "
                          "(mine block)")
+
+    def test_verdict_is_ledger_only_when_resolved_manager_is_dead(self):
+        cli = "12345678-1234-1234-1234-123456789abc"
+        live, dead = "local_eeeeeeee", "local_dead0000"
+        self.manifest("cc", f"{cli} (formerly {dead})", live=False)
+        self.rows[live] = dict(mrow(live), cliSessionId=cli)
+        self.rows[dead] = dict(mrow(dead), isArchived=True)
+        aid = aid_of(self.req(program="cc"))
+
+        out = self.decide("admit", aid)
+
+        self.assertTrue(out[1].startswith("ledger-only: cc manager not present"), out)
+        self.assertEqual(sc.state(self.led().ids[aid], NOW), "admitted")
 
     def test_10_two_processes_same_ticket_and_kind_open_exactly_one_id(self):
         r, w = os.pipe()
@@ -659,6 +673,37 @@ class Gate(Base):
         v = self.gate("T-4")
         self.assertEqual((v["id"], v["state"], v["filed"], v["subject_kind"]), (sid, "admitted", None, "spec"))
 
+    def test_gate_prefers_newer_ruling_across_review_and_named_spec_ids(self):
+        self.ready()
+        review = self.review_req("T-4")
+        self.decide("admit", review, ceiling={"review_tier": "standard", "lanes_max": 8})
+        later = NOW + dt.timedelta(minutes=1)
+        rereview = aid_of(self.req("T-4", program=None, session=S1, now=later, what="Critical re-review"))
+        ceiling = {"review_tier": "critical", "lanes_max": 20}
+        self.decide("amend", rereview, now=later, ceiling=ceiling)
+        latest = later + dt.timedelta(minutes=1)
+        writing = aid_of(self.req("T-4", program=None, session=S1, now=latest, what="Write the next spec"))
+        self.decide("admit", writing, now=latest, ceiling={"lanes_max": 2})
+
+        v = self.gate("T-4", now=latest)
+        self.assertEqual((v["id"], v["state"], v["ceiling"]), (rereview, "amended", ceiling))
+
+    def test_gate_cli_keeps_open_review_ids_scoped_to_their_ticket(self):
+        self.ready()
+        first = self.review_req("T-4")
+        second = aid_of(self.req("T-5", kind="review", program=None, session=S1,
+                                 now=NOW + dt.timedelta(minutes=1)))
+        for ticket, expected in (("T-4", first), ("T-5", second)):
+            with self.subTest(ticket=ticket):
+                result = subprocess.run(
+                    [sys.executable, os.path.join(HERE, "admit.py"), "gate", "--json",
+                     "--session", S1, "--ticket", ticket, "--kind", "review",
+                     "--what", "review", "--why-now", "why", "--smallest-cut", "cut", "--est-lanes", "2"],
+                    env=dict(os.environ, WORK_STATE_PROGRAMS=self.dir), capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+                self.assertEqual(json.loads(result.stdout)["id"], expected)
+
     def test_25_decide_refuses_a_requester_session_and_an_empty_session(self):
         self.ready()
         aid = self.review_req("T-5", session=S1)
@@ -670,7 +715,6 @@ class Gate(Base):
         self.assertEqual(sc.state(self.led().ids[aid], NOW), "admitted")
 
     def test_26_gate_writes_nothing_on_an_answer_or_a_refusal_and_names_each_source_outcome(self):
-        import subprocess
         empty = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, empty)
         v = ad.gate_view(NOW, S1, "T-6", "core", "review", "w", "y", "c", 1, programs=empty, rows={})
@@ -742,6 +786,8 @@ class Gate(Base):
         v = self.gate("T-10")
         self.assertEqual((v["state"], v["filed"]), ("pending", "new"))
         self.assertNotEqual(v["id"], old)
+        again = self.gate("T-10")
+        self.assertEqual((again["id"], again["state"], again["filed"]), (v["id"], "pending", None))
         self.assertEqual(sc.state(self.led().ids[old], NOW), "admitted")
         today = self.gate("T-11")["id"]
         self.decide("amend", today, ceiling={"expires": "2026-11-25", "lanes_max": 3})
