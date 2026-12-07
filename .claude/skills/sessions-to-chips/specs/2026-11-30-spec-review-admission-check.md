@@ -67,13 +67,15 @@ ticket: the new key has no verdict, so it waits for the Overseer.
 
 1. Among the ticket's `spec` and `review` ids whose state is not `withdrawn`, the first of:
    - the most recently ruled id across `review` ids and `spec` ids whose `what` has the word "review",
-     ordered by the timestamp of each id's last decision, with the latest-opened id winning a timestamp tie;
+     ordered by the timestamp of each id's last decision, with the latest-opened id winning a timestamp tie.
+     If that decision is unexpired, the latest-opened `review` id answers when it is pending or timed out
+     and opened strictly after the decision;
    - the latest-opened `spec` id whose `what` has the word "review";
    - the admitted `spec` id with the largest `lanes_max` (no `lanes_max` counts as largest), so a small
      spec-writing row never cuts the wave;
    - otherwise the latest-opened `review` id, else the latest-opened `spec` id.
 
-   Joining an open request picks by the same order.
+   The gate joins the open id it selected. A standalone request uses the same order among open ids.
 2. Otherwise, the latest founder `ruling` on the ticket whose subject kind is `spec`, `review` or `census`. This is
    the **standing ruling**. The census rows ruled whole items, so they cover the item's review.
 3. Otherwise, nothing: state `none`.
@@ -83,9 +85,9 @@ ticket: the new key has no verdict, so it waits for the Overseer.
 review checks. A `build`, `burn` or `fix` verdict never admits a review.
 
 **What one admit covers.** An admitting verdict covers the review of that ticket and its re-reviews (`--prior`)
-until a later row supersedes it or its `ceiling.expires` date passes. The gate uses an open request when the
-winning verdict has expired. Without one, it reads `none` and files a fresh request. The receipt names the run
-dir, so two runs under one admit are visible.
+until a later decision or open review takes precedence, or its `ceiling.expires` date passes. When the winning
+verdict has expired, the gate applies rule 1 to the pending and timed-out ids. Without one, it reads `none` and
+files a fresh request. The receipt names the run dir, so two runs under one admit are visible.
 
 **Existing authorizations.** A review the Overseer already authorized on a `spec` id can satisfy the gate
 under rule 1, including for a re-review with a newer decision.
