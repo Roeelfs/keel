@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
-    BLOCK_BUDGET, CAP_DECIDED, CAP_NOW, CAP_PARKED, CMD, DECISIONS, DEFAULT_WINDOW_H, GOAL, LEDGER, Ledger,
+    BLOCK_BUDGET, CAP_DECIDED, CAP_NOW, CAP_PARKED, CMD, DECISIONS, DEFAULT_WINDOW_H, GOAL, KINDS, LEDGER, Ledger,
     NOT_MIGRATED, OVERSEER, RANKS, STARTS, WEEK, admitted, counts_text, effective, evidence, id_line, is_pool_item,
     iso_week, join_index, label, last_decision, ledger_path, programs_dir, read_week, state, subject, this_week)
 
@@ -245,7 +245,7 @@ def admissions_block(slug, session, now, programs=None):
     out += _overseer_lines(led, w, now, items) if slug == OVERSEER else _manager_lines(led, slug, now, items, manifests, session)
     out += _now_lines(w, problem, now)
     out.append(f"Request before a new spec or build: {CMD} request --program {slug} --ticket <id> --track "
-               "<line|core|none> --kind spec|build|burn --what \"…\" --why-now \"…\" --smallest-cut \"…\" "
+               f"<line|core|none> --kind {'|'.join(KINDS)} --what \"…\" --why-now \"…\" --smallest-cut \"…\" "
                "--est-lanes <n>")
     text = "\n".join(out)
     size = len(text.encode("utf-8"))

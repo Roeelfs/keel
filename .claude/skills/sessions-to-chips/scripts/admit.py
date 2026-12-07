@@ -6,7 +6,8 @@ advisory.
 Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`) and of the week file
 (`<programs>/overseer.week.json`), the verbs and their transport, the one-time seed migration, the CLI, and
 `gate_view` (the `gate` verb spec-review's admission check runs as a subprocess, reading one JSON object; rules:
-../specs/2026-11-30-spec-review-admission-check.md). The row and week schemas, derived state, pool membership and
+../specs/2026-11-30-spec-review-admission-check.md). The gate's id selection lives in admit_selection.py.
+The row and week schemas, derived state, pool membership and
 evidence live in admit_schema.py; the read-only views (the pool, the role-load block, the index page model) live in
 admit_views.py (both split for the 800-line cap). The pool's writes (../specs/2026-12-01-parked-work-pool.md §5, §7,
 §9): `join` (a `decide` verb, and `ruling --verdict join`), fused starts that name a resolved owner and a cut
@@ -19,7 +20,6 @@ Rules: ../specs/2026-11-29-overseer-admission.md
 import datetime as dt
 import json
 import os
-import re
 import secrets
 import shutil
 import sys
@@ -31,9 +31,11 @@ import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
     CMD, DATE_RX, KINDS, Ledger, NOT_MIGRATED, OVERSEER, RANKS, Refused, SKIP_POOL, STARTS, STATE_OF, TIERS, _lock,
     controller, counts_text, effective, evidence, expired, id_line, is_pool_item, label, last_decision, ledger_path,
-    programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path, window_h, admitted, kinds_for)
+    kinds_for, programs_dir, read_week, requesters, state, subject, this_week, validate_row, validate_week, week_path,
+    window_h)
 import admit_pool as ap  # noqa: E402
 from admit_pool import QuietParser  # noqa: E402
+from admit_selection import _answer, _pick  # noqa: E402
 import admit_views as av  # noqa: E402
 
 VERDICTS = ("admit", "amend", "park", "kill", "join")  # the Overseer's five answers; a ruling's verdicts
@@ -132,34 +134,10 @@ def _doorbell_overseer(world, aid, who, s, what):
     return _payload(target, msg)
 
 
-def _pick(found, now):
-    """Which of a ticket's (id, rows) answers, deterministically (spec 2026-11-30 §3); None when `found` is empty.
-    The latest `review` id, unless it is still undecided; then the `spec` ids: one whose `what` names a review (the
-    latest ruled, else the latest opened), else the admitted one with the most lanes (a spec-writing row is small)."""
-    found = sorted(found, key=lambda x: subject(x[1])["ts"])
-    reviews = [x for x in found if subject(x[1])["kind"] == "review"]
-    if reviews and state(reviews[-1][1], now) not in ("pending", "timed-out"):
-        return reviews[-1]
-    specs = [x for x in found if subject(x[1])["kind"] == "spec"]
-    named = [x for x in specs if re.search(r"\breview\b", subject(x[1]).get("what") or "", re.I)]
-    ruled = [x for x in named if last_decision(x[1])]
-    if ruled:
-        return max(ruled, key=lambda x: last_decision(x[1])["ts"])
-    if named:
-        return named[-1]
-    def lanes(x):
-        cap = (last_decision(x[1]).get("ceiling") or {}).get("lanes_max")
-        return float("inf") if cap is None else cap, last_decision(x[1])["ts"]
-
-    started = [x for x in specs if admitted(x[1], now)]
-    if started:
-        return max(started, key=lanes)
-    return (reviews or found or [None])[-1]
-
-
 def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, program=None,
-          track_step=None, blocks=(), programs=None, rows=None, customer=None):
+          track_step=None, blocks=(), programs=None, rows=None, customer=None, *, join_id=None):
     """Write one request (or join the open id) and print prior verdicts, never applying them.
+    The gate can supply its selected open id while holding the ledger lock.
     -> (id, "new" | "joined" | None for an id already open to this requester, output lines)."""
     ticket = (ticket or "").strip()
     if kind not in KINDS:
@@ -176,8 +154,9 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
         led.refuse_writes()
         prior = [(aid, rs) for aid, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
         out = [f"prior: {aid} {label(rs, now)}" for aid, rs in prior] or ["prior: none"]
-        open_ = _pick([(aid, rs) for aid, rs in prior if subject(rs)["kind"] in kinds_for(kind)
-                       and state(rs, now) in ("pending", "timed-out")], now)
+        open_ = (join_id, led.ids[join_id]) if join_id else _pick(
+            [(aid, rs) for aid, rs in prior if subject(rs)["kind"] in kinds_for(kind)
+             and state(rs, now) in ("pending", "timed-out")], now)
         if open_ and _same_requester(open_[1], program, session, world):
             aid, rs = open_
             out.append(f"id {aid} already open; no new row")
@@ -215,19 +194,6 @@ class GateRefused(Refused):
     def __init__(self, source, text):
         super().__init__(text)
         self.source = source
-
-
-def _answer(led, ticket, kind, now):
-    """First match wins (spec 2026-11-30 §3): `_pick` of the non-withdrawn ids of `kinds_for(kind)` for the ticket,
-    else the latest founder ruling whose subject kind is one of those or census. -> (id, rows, rule) or (None, None, None)."""
-    mine = [(a, rs) for a, rs in led.ids.items() if subject(rs)["ticket"] == ticket]
-    best = _pick([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) and state(rs, now) != "withdrawn"],
-                 now)
-    if best:
-        return best + ("id",)
-    ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) + ("census",) and state(rs, now) == "ruled"],
-                   key=lambda x: last_decision(x[1])["ts"])
-    return ruled[-1] + ("standing",) if ruled else (None, None, None)
 
 
 def _joined(led, into, by, now, world):
@@ -297,8 +263,9 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
         if file and v["state"] in ("none", "pending", "timed-out"):
             filed = None
             if v["state"] == "none" or not v["requester"]:
+                join_id = v["id"] if v["state"] != "none" else None
                 _, filed, _ = _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes,
-                                    programs=programs, rows=rows)
+                                    programs=programs, rows=rows, join_id=join_id)
                 led = Ledger(programs)
                 base.update(ledger_rows=led.rows)
                 v = _view(*_answer(led, ticket, kind, now), now, session, world, led)

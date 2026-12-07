@@ -186,12 +186,20 @@ class World:
     # -- contact identity (who a message goes to), separate from the display name --
     def contact(self, slug):
         """-> (full sessionId | None, why). A message goes only to one resolved, present manager session."""
+        from role_brief import HOLDER_WINDOW_S
+
         value = (self.manifests.get(slug) or {}).get("manager_session") or ""
         if not value.strip():
             return None, "no manager_session"
         if not self.manager_present(slug):
             return None, "manager not present"
-        return self.resolve(value)
+        target, why = self.resolve(value)
+        # The resolved target can differ from the leading id checked by manager_present.
+        if target:
+            row = self.index[target]
+            if not (pf.is_manager(row) and pf.session_present(row, self.now.timestamp(), HOLDER_WINDOW_S)):
+                return None, "manager not present"
+        return target, why
 
     def resolve(self, value):
         """-> (full sessionId | None, why) for a `local_` id or a cli uuid naming exactly one session-index row.
