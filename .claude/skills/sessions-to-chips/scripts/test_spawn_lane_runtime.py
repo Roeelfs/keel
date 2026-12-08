@@ -333,6 +333,82 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(seen["FORK"], "0")
         self.assertEqual(seen["HEADLESS"], "1")
 
+    # ---- model default: specs and implementation run on opus (manager-contract.md, Model policy) ----
+    def model_of(self, argv):
+        return argv[argv.index("--model") + 1]
+
+    def test_an_implementation_role_defaults_to_opus(self):
+        # `fix` shares this branch; its launch needs a live admission ledger, so it is not spawned here.
+        for role in ("implementation", "spec"):
+            with self.subTest(role=role):
+                self.mission.write_text(f"Role: {role}\ndo the thing")
+                r, argv = self.spawn(self.base, "--runtime", "claude")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.model_of(argv), "opus")
+
+    def test_an_implementation_class_defaults_to_opus(self):
+        # The stub commits nothing, so the implementation class's dead-lane check exits 3 afterwards;
+        # only the launch argv matters here.
+        _, argv = self.spawn(self.base, "--runtime", "claude", "--class", "implementation")
+        self.assertEqual(self.model_of(argv), "opus")
+
+    def test_an_explicit_model_beats_the_role_default(self):
+        self.mission.write_text("Role: implementation\ndo the thing")
+        r, argv = self.spawn(self.base, "--runtime", "claude", "--model", "sonnet")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.model_of(argv), "sonnet")
+
+    def test_no_role_and_no_class_defaults_to_sonnet(self):
+        self.mission.write_text("Role: research\ndo the thing")
+        r, argv = self.spawn(self.base, "--runtime", "claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.model_of(argv), "sonnet")
+
+    # ---- lane deny list: outward-acting connector verbs are fenced off by default ----
+    def deny_token(self, argv):
+        hits = [a for a in argv if a.startswith("--disallowedTools")]
+        self.assertEqual(len(hits), 1, argv)
+        tok = hits[0]
+        self.assertTrue(tok.startswith("--disallowedTools="), "space form would swallow the mission")
+        self.assertLess(argv.index(tok), argv.index("-p"), "the flag must precede -p")
+        return tok.split("=", 1)[1].split(",")
+
+    def test_a_claude_lane_denies_outward_connector_verbs_and_still_gets_its_mission(self):
+        self.mission.write_text("do the thing")
+        r, argv = self.spawn(self.base, "--runtime", "claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        deny = self.deny_token(argv)
+        for rule in ("mcp__*__send_*", "mcp__*__*_post", "mcp__*__share_*", "mcp__*__apply_migration"):
+            self.assertIn(rule, deny)
+        self.assertEqual(argv[-1], "do the thing", "the mission is the last positional argument")
+
+    def test_machine_local_deny_entries_are_added_from_env_and_file(self):
+        local = self.home / ".claude/lane-disallowed-tools.txt"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("# private connectors\nmcp__demo-org__*\n\n")
+        self.run_env = dict(self.run_env, LANE_DISALLOWED_TOOLS="mcp__extra__*, mcp__other__write")
+        r, argv = self.spawn(self.base, "--runtime", "claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        deny = self.deny_token(argv)
+        for rule in ("mcp__demo-org__*", "mcp__extra__*", "mcp__other__write", "mcp__*__send_*"):
+            self.assertIn(rule, deny)
+        self.assertNotIn("", deny)
+
+    def test_connectors_full_opts_out_of_the_deny_list(self):
+        r, argv = self.spawn(self.base, "--runtime", "claude", "--connectors", "full")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([a for a in argv if a.startswith("--disallowedTools")], [])
+
+    def test_connectors_takes_only_full(self):
+        r, argv = self.spawn(self.base, "--runtime", "claude", "--connectors", "none")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(argv, [])
+
+    def test_a_codex_lane_carries_no_claude_deny_flag(self):
+        r, argv = self.spawn(self.base, "--runtime", "codex")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([a for a in argv if a.startswith("--disallowedTools")], [])
+
     def test_both_runtimes_record_a_full_lane_row(self):
         # The work-state engine proves a lane live by pid + start time and binds it by lane id; a
         # row with only lane/parent/ts (the legacy shape) is unevaluable.
