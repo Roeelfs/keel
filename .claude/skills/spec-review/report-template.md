@@ -1,6 +1,6 @@
 # Spec-review report template
 
-The synthesis agent writes `<run-dir>/report.md` to this shape. Section order is fixed; sections with
+The synthesis agent writes `<run-dir>/review-report.md` to this shape. Section order is fixed; sections with
 no content are omitted except the header block, the lane manifest and the falsifier-wave line.
 The pipeline checks mechanically (scripts/run_dir.py `check-report` + scripts/validate_review_report.py):
 the one canonical `### Falsifier wave:` line with the real counts; every CRITICAL/MAJOR id from any lane

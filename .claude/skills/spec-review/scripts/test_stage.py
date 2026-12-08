@@ -361,7 +361,7 @@ class FalsifierScopeTests(unittest.TestCase):
             (run / "falsifiers").mkdir(exist_ok=True)
             for uid, v in (("F-1", "SURVIVES"), ("F-3", "REFUTED"), ("F-4", "SURVIVES")):
                 (run / "falsifiers" / f"{uid}.json").write_text(json.dumps({"id": uid, "verdict": v, "evidence": "e"}))
-            (run / "report.md").write_text(
+            (run / "review-report.md").write_text(
                 "### Falsifier wave: 3 dispatched over 5 CRITICAL/MAJOR — 1 REFUTED, 2 SURVIVES.\n"
                 "EC-1 SURVIVES EC-2 SURVIVES (corroborated) EC-3 REFUTED Sec-1 SURVIVES Sec-2 SURVIVES codex-frontier edge-case-miner security-miner\n" + "x" * 600)
             rc, out = rcall("check-report", "--run", str(run), "--lanes", lanes, "--manifest", lanes, "--skipped", "")
@@ -654,7 +654,7 @@ class SynthesizeTests(unittest.TestCase):
             manifest = ",".join(stage.load_state(run)["manifestLabels"])
             skipped = set(stage.load_state(run)["skippedLabels"])
             labels = "\n".join(f"| {l} | SKIPPED (gate: n/a) | - |" if l in skipped else f"| {l} | run | x |" for l in stage.load_state(run)["manifestLabels"])
-            (run / "report.md").write_text(
+            (run / "review-report.md").write_text(
                 "## Spec Review - Final Report\n\n### Falsifier wave: 1 dispatched over 1 CRITICAL/MAJOR — 0 REFUTED, 1 SURVIVES.\n\n"
                 f"### Lane manifest\n{labels}\n\n1. [F-1] [CRITICAL] CB-1 SURVIVES\n"
                 "\n### Carried obligations\n| ID | Obligation | Proof |\n|---|---|---|\n| F-1 | fix holds | test: `t` |\n\n" + "x" * 500)
@@ -668,7 +668,7 @@ class SynthesizeTests(unittest.TestCase):
             self.assertTrue(manifest)
             kept = archive.resolve() / "spec" / run.name
             self.assertEqual(out["archivePath"], str(kept), "archived under <base>/<spec stem>/<run name>")
-            for name in ("report.md", "lane-spend.json", "merged.json", "inputs/spec.snapshot.md"):
+            for name in ("review-report.md", "lane-spend.json", "merged.json", "inputs/spec.snapshot.md"):
                 self.assertTrue((kept / name).is_file(), f"the archive holds {name}, so a later --prior can seed from it")
             self.assertEqual(json.loads((kept / "state.json").read_text())["archivePath"], str(kept))
             self.assertEqual(scall("mark-applied", "--run", str(run), "--ids", "F-1")[0], 0)

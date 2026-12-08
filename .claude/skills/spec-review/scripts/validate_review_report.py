@@ -4,7 +4,7 @@ hard rules (report-template.md + SKILL.md Step 5c), including the follow-on
 dispositions, unknowns and founder-decisions tables.
 
 Usage:
-    python3 validate_review_report.py [--final] <report.md>
+    python3 validate_review_report.py [--final] <review-report.md>
 
 --final (Step 9, before the review is committed): a follow-on Tracker cell
 still reading `to-file` is refused; report-check accepts it because the main
@@ -324,7 +324,7 @@ def main(argv):
     final = "--final" in argv[1:]
     args = [a for a in argv[1:] if a != "--final"]
     if len(args) != 1:
-        print("usage: validate_review_report.py [--final] <report.md>", file=sys.stderr)
+        print("usage: validate_review_report.py [--final] <review-report.md>", file=sys.stderr)
         return 1
     path = args[0]
     try:

@@ -358,6 +358,15 @@ class SkillMdTests(unittest.TestCase):
         tpl = (SKILL_DIR / "report-template.md").read_text()
         self.assertIn("### Falsifier wave:", tpl)
 
+    def test_writer_artifact_name_is_writable_by_a_subagent(self):
+        # Claude Code refuses a subagent Write to a file name of this shape.
+        refused = re.compile(r"^(REPORT|SUMMARY|FINDINGS|ANALYSIS).*\.md$", re.IGNORECASE)
+        names = (re.findall(r"reportPath: RUN \+ '/([^']+)'", WORKFLOW_JS.read_text())
+                 + re.findall(r"Write it to \{run\}/(\S+) following", (HERE / "stage.py").read_text()))
+        self.assertEqual(len(names), 2, names)
+        self.assertEqual(len(set(names)), 1, names)
+        self.assertNotRegex(names[0], refused)
+
 
 if __name__ == "__main__":
     unittest.main()

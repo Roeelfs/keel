@@ -544,14 +544,14 @@ class BatchingTests(unittest.TestCase):
             envelope(run, "codex-frontier", [("AST-1", "MAJOR")], [])
             (run / "falsifiers" / "EC-1.json").write_text(json.dumps({"id": "EC-1", "verdict": "SURVIVES", "evidence": "e"}))
             (run / "falsifiers" / "AST-1.json").write_text(json.dumps({"id": "AST-1", "verdict": "REFUTED", "evidence": "e"}))
-            (run / "report.md").write_text(self._report())
+            (run / "review-report.md").write_text(self._report())
             pub = Path(tmp) / "out.review.md"
             flags = ["--run", str(run), "--lanes", "edge-case-miner,codex-frontier", "--manifest", "edge-case-miner,security-miner,codex-frontier",
                      "--skipped", "security-miner", "--publish", str(pub)]
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 0, out)
             self.assertTrue(pub.is_file())
-            (run / "report.md").write_text(self._report().replace("AST-1", "AST-9"))
+            (run / "review-report.md").write_text(self._report().replace("AST-1", "AST-9"))
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 1)
             self.assertTrue(any("AST-1" in e for e in out["errors"]))
@@ -568,10 +568,10 @@ class BatchingTests(unittest.TestCase):
                     "### Lane manifest\n| system1-elevation | run | x |\n| codex-frontier | run | x |\n\n"
                     "### System 1 Intelligence\n- [S1-1] [ELEVATE] x\n- [S1-H1] q\n" + "x" * 400)
             flags = ["--run", str(run), "--lanes", "system1-elevation,codex-frontier", "--manifest", "system1-elevation,codex-frontier", "--skipped", ""]
-            (run / "report.md").write_text(body)
+            (run / "review-report.md").write_text(body)
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 0, out)
-            (run / "report.md").write_text(body.replace("[S1-H1]", "[hand-off]"))
+            (run / "review-report.md").write_text(body.replace("[S1-H1]", "[hand-off]"))
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 1)
             self.assertTrue(any("S1-H1" in e for e in out["errors"]), out)
@@ -589,7 +589,7 @@ class BatchingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             envelope(run, "codex-frontier", [], [])
-            (run / "report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n{{LEFTOVER}} codex-frontier\n" + "x" * 500)
+            (run / "review-report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n{{LEFTOVER}} codex-frontier\n" + "x" * 500)
             rc, out = call("check-report", "--run", str(run), "--lanes", "codex-frontier", "--manifest", "codex-frontier,edge-case-miner", "--skipped", "")
             self.assertEqual(rc, 1)
             joined = " ".join(out["errors"])
@@ -599,7 +599,7 @@ class BatchingTests(unittest.TestCase):
     def test_missing_astra_envelope_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
-            (run / "report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n" + "x" * 500)
+            (run / "review-report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n" + "x" * 500)
             rc, out = call("check-report", "--run", str(run), "--lanes", "", "--manifest", "", "--skipped", "")
             self.assertTrue(any("Astra" in e for e in out["errors"]))
 
