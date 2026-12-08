@@ -223,11 +223,11 @@ run_lane() {
 }
 
 case "$MODEL" in
-  gpt-6.2-sol)   LADDER="gpt-6.2-sol gpt-6.1-sol gpt-6-sol gpt-5.6-sol gpt-6-luna" ;;   # 2026-11-22 D3 pin; acceptance on this plan unproven, so step down loudly
+  gpt-6.2-sol)   LADDER="gpt-6.2-sol gpt-6.1-sol gpt-6-sol gpt-6-luna" ;;   # 2026-11-22 D3 pin; acceptance on this plan unproven, so step down loudly
   gpt-6.2-astra) LADDER="gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol" ;;   # a frontier judgment never degrades below sol
-  gpt-6.1-sol) LADDER="gpt-6.1-sol gpt-6-sol gpt-5.6-sol gpt-6-luna" ;;   # 6.1 is rejected intermittently on a ChatGPT account (2026-10-01); step down
+  gpt-6.1-sol) LADDER="gpt-6.1-sol gpt-6-sol gpt-6-luna" ;;   # 6.1 is rejected intermittently on a ChatGPT account (2026-10-01); step down
   gpt-6-astra) LADDER="gpt-6-astra gpt-6.1-sol gpt-6-sol" ;;   # a frontier judgment never degrades below sol
-  gpt-6-sol)   LADDER="gpt-6-sol gpt-5.6-sol gpt-6-luna" ;;   # prior-gen sol keeps judgement depth
+  gpt-6-sol)   LADDER="gpt-6-sol gpt-6-luna" ;;   # the prior-gen sol rung is retired; step straight down to luna
   gpt-6-luna)  LADDER="gpt-6-luna gpt-5.6-luna gpt-6-sol" ;;
   *)           LADDER="$MODEL gpt-6-luna" ;;
 esac
