@@ -262,7 +262,7 @@ class SnapshotTests(unittest.TestCase):
         now = time.time()
         self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
         self.write("two@example.invalid", resets=now - 1, written=now, mtime=now)
-        for gate, rc in (("garbage", 0), (json.dumps(codex(2.0)), 1)):
+        for gate, rc in (("garbage", 0), (json.dumps(codex(2.0)), 2)):
             with self.subTest(gate=gate, rc=rc):
                 r, _ = self.live(gate, rc)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -270,6 +270,16 @@ class SnapshotTests(unittest.TestCase):
                 self.assertIn("codex unmeasured; claude headless", r.stdout)
                 self.assertIn("snapshot unmeasured: expired", r.stderr)
                 self.assertNotIn("@", r.stdout + r.stderr)
+
+    def test_bare_cli_reads_a_near_cap_gate_exit_1_as_measured_and_picks_codex(self):
+        # The gate's documented exit 1 means "near cap, still dispatches". Reading it as unmeasured
+        # sent lanes to Claude at 95-99% used, against the "Codex under 100%" rule.
+        now = time.time()
+        self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
+        r, _ = self.live(json.dumps(codex(96.0, 99)), 1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], "codex codex")
+        self.assertNotIn("codex unmeasured", r.stdout + r.stderr)
 
     def test_bare_cli_never_blocks_on_open_stdin_or_a_gate_child_holding_its_pipe(self):
         # 2026-12-03: a bare run was reported hung for 300s. Bare mode reads no stdin, and a gate whose

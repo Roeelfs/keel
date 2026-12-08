@@ -223,12 +223,12 @@ def _run_gate(args, *, env, capture_output, text, timeout):
 
 
 def read_codex_gate(run=_run_gate, timeout=30):
-    """Return the raw `codex-headroom.sh --json` reading, or None when it cannot be read."""
+    """Return the raw `codex-headroom.sh --json` reading (exit 0, or 1 = near cap), or None when unreadable."""
     gate = Path.home() / ".claude/scripts/codex-headroom.sh"
     try:
         result = run([str(gate), "--json"], env=dict(os.environ, CODEX_HEADROOM_LOG="/dev/null"),
                      capture_output=True, text=True, timeout=timeout)
-        reading = json.loads(result.stdout) if result.returncode == 0 else None
+        reading = json.loads(result.stdout) if result.returncode in (0, 1) else None  # exit 1 = near cap, still dispatches
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return reading if isinstance(reading, dict) else None
