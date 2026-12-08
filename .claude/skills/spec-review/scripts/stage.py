@@ -946,7 +946,7 @@ def report_prompt(run, plan, st, sp, a):
         status = ("DEAD: " + (rd.codex_status_rows(run).get(e["label"], {}).get("status", "NO-STATUS")) if e["label"] in synth["dead"]
                   else "FAILED (no output)" if e["label"] in synth["failed"]
                   else f"carried forward (inputs unchanged; prior run {st['prior']})" if e["label"] in carried else "run")
-        rows.append(f"| {e['label']} | {status} | {e['agentType']}{' / ' + e['model'] if e.get('model') else ''} |")
+        rows.append(f"| {e['label']} | {status} | {e['agentType']}{' / ' + (e.get('model') or 'class ' + e['codexClass'] if e.get('model') or e.get('codexClass') else '')} |")
     rows += [f"| {l} | run (substitute for {next(x['substituteFor'] for x in P['substitutes'] if x['label'] == l)}) | critic / opus |" for l in synth["subs"]]
     rows += [f"| {s['label']} | SKIPPED ({s['reason']}) | - |" for s in P["skipped"]]
     rows += [f"| {e['label']} | SKIPPED (gate: {e['substituteFor']} produced its artifact) | - |" for e in skip_subs]

@@ -5,7 +5,6 @@ ROLE: codex-standard
 Reviews a SPEC FILE for completeness, correctness, and feasibility. Dispatched by `scripts/run-codex-lanes.sh` (never `companion review` — that reviews git diffs, not files).
 
 **Agent type:** `codex-dispatch`
-**Model:** `gpt-6-sol` (gate class `verify`)
 
 The script fills the block below into `<run-dir>/codex/codex-standard.prompt.md`; the wrapper dispatches that file. No heredoc, no coordinator placeholder.
 

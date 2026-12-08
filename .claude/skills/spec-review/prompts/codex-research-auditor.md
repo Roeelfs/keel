@@ -5,7 +5,6 @@ ROLE: codex-research
 Researches a SPEC FILE against real-world implementations, OSS libraries, and big-company engineering practice. Dispatched by `scripts/run-codex-lanes.sh` with **network access** (on by default for every Codex lane). It does NOT look for defects — its job is to **elevate** the spec by grounding it in proven public implementations.
 
 **Agent type:** `codex-dispatch`
-**Model:** `gpt-6-sol` (gate class `research`, medium effort)
 
 ```
 prompt: |

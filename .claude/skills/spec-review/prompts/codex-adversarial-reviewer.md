@@ -5,7 +5,6 @@ ROLE: codex-adversarial
 Adversarial review of a SPEC FILE. Dispatched by `scripts/run-codex-lanes.sh` — never `companion adversarial-review` (that reviews git diffs, not files).
 
 **Agent type:** `codex-dispatch`
-**Model:** `gpt-6-sol` (gate class `falsifier`)
 
 The script fills the block below into `<run-dir>/codex/codex-adversarial.prompt.md`. `{{FOCUS_TEXT}}` is built from the dossier miner's generated questions tagged `codex-adversarial` (each carries its Q-id).
 

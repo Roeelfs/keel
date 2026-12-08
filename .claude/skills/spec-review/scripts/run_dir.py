@@ -1203,7 +1203,7 @@ def cmd_check_report(a):
 # --------------------------------------------------------------------------
 # plan: tier + gates + lanePlan -> the one resolved manifest and lane plan
 # --------------------------------------------------------------------------
-SLIM = ("label", "kind", "agentType", "model", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles", "fableWhy", "floor")
+SLIM = ("label", "kind", "agentType", "model", "codexClass", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles", "fableWhy", "floor")
 
 # 2026-11-29 (founder): "fable 5.2 on spec review and in general need a very good reason to activate".
 # A Fable lane is never in a tier's default set: it runs only when lanePlan.add names it at tier
