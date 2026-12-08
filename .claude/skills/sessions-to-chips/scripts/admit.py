@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """admit.py - the Overseer's admission ledger and week file: spec reviews are gated by spec-review's admission check
-(the `gate` verb), and a `Role: fix` lane by spawn-lane.sh (the read-only `lane-check` verb); everything else is
-advisory.
+(the `gate` verb), and a `Role: fix` lane by spawn-lane.sh (the read-only `lane-check` verb, then `lane-claim` at
+launch, which records a build admission's one fix lane: founder 2026-12-08); everything else is advisory.
 
 Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`) and of the week file
 (`<programs>/overseer.week.json`), the verbs and their transport, the one-time seed migration, the CLI, and
@@ -495,6 +495,22 @@ def ruling(now, session, verdict, quote, reason, aid=None, new=None, changes=Non
 
 # ---------- the one-time seed migration ----------
 
+def lane_claim(now, session, role, aid, lane, programs=None):
+    """spawn-lane.sh's last step before the model starts. Re-runs av.lane_check inside the ledger lock and, when the
+    admission carries a counted allowance (a build's one fix lane), appends the `lane` row that spends it. The write
+    lives here, not in lane_check, because this file is the ledger's one writer and the lock is what makes two racing
+    launches spend one allowance once; lane_check stays read-only for every other caller. -> one line."""
+    with _lock(programs):
+        ok, line, allowance = av.lane_check(now, role, aid, programs)
+        if not ok:
+            raise Refused(line)
+        if not allowance:
+            return line
+        _append(programs, {"ts": st.now_iso(now.timestamp()), "id": aid, "verb": "lane", "session": session or "",
+                           "role": role, "lane": lane})
+        return f"admission {aid}: lane {lane} claims its one {role} lane"
+
+
 def _seed_row(r):
     out = {"verb": "ruling"}
     for k, v in r.items():
@@ -696,6 +712,7 @@ def _parser():
         program={}, rank={"choices": RANKS}, into={}, customer={}, **{"revisit-when": {}, "track-step": {}}, **ceil,
         **start, **skip)
     cmd("lane-check", role=req, id={"default": ""})
+    cmd("lane-claim", role=req, id=req, lane=req)
     cmd("mine", program={}, all={"action": "store_true", "dest": "all_"})
     cmd("show", id=req)
     cmd("pool", all={"action": "store_true", "dest": "all_"})
@@ -745,10 +762,13 @@ def main(argv=None):
     now = dt.datetime.now(dt.timezone.utc)
     if a.cmd == "gate":
         return _gate_cli(a, now)
-    if a.cmd == "lane-check":  # spawn-lane.sh's read-only check: one line, exit 0 only when admitted
+    if a.cmd in ("lane-check", "lane-claim"):  # spawn-lane.sh: one line, exit 0 only when admitted (and claimed)
         try:
-            ok, line = av.lane_check(now, a.role, a.id)
-        except (Refused, st.SchemaError, OSError) as exc:
+            ok, line = (True, lane_claim(now, a.session, a.role, a.id, a.lane)) if a.cmd == "lane-claim" else \
+                av.lane_check(now, a.role, a.id)[:2]
+        except Refused as exc:
+            ok, line = False, str(exc)
+        except (st.SchemaError, OSError) as exc:
             ok, line = False, f"admission check failed: {exc}"
         print(line)
         return 0 if ok else 1

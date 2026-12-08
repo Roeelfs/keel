@@ -37,8 +37,12 @@
 #
 #   --admission <id>  Required when the mission declares `Role: fix` in its first 10 lines (a round
 #                     acting on review findings). The lane is refused unless the Overseer's ledger shows
-#                     <id> as an admitted fix or review request (admit.py lane-check: read-only, fails
-#                     closed, honours WORK_STATE_PROGRAMS). No flag skips it. Other roles ignore it.
+#                     <id> as an admitted fix or review request, or an admitted build whose ONE fix lane
+#                     is unspent (founder 2026-12-08). admit.py lane-check reads it (read-only, fails
+#                     closed, honours WORK_STATE_PROGRAMS); admit.py lane-claim, run just before the model
+#                     starts, records a build's fix lane in the ledger under its lock. A refusal before
+#                     that keeps the allowance; a lane failing after it (runtime missing, auth dead, quota
+#                     wall) has spent it and says so on exit. No flag skips it. Other roles ignore it.
 #
 # WHY A CODEX LANE COULD NOT SHIP UNTIL NOW, and what changed (probed 2026-08-24):
 #   The Codex-first rule kept failing its metric because no Codex route could COMMIT, so
@@ -89,7 +93,7 @@ LANE_SCRIPT_DIR="$(lane_script_dir)"
 MISSION_SRC="" ; WORKTREE="" ; MODEL="" ; MODE="bypassPermissions" ; LANE_CWD="" ; MCP_CFG="" ; LANE_EFFORT="medium"
 PROOF=() ; ADMISSION="" ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET=""
 RUNTIME="" ; AUTO_PICKED=0 ; NO_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
-GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID=""
+GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID="" ; FIX_LANE_SPENT=""
 
 # ---- LANE RESULT: the response a tracked caller reads -------------------------------------
 # A manager launches this script with `run_in_background` (one tracked Bash call), so the
@@ -146,6 +150,10 @@ lane_result() {
   elif [ "$LANE_LAUNCHED" = 1 ]; then
     lane_final_lines "${LANE_OUT:-}" json
     rm -f "${LANE_OUT:-}"
+  fi
+  if [ -n "$FIX_LANE_SPENT" ] && [ "$rc" -ne 0 ]; then
+    echo "spawn-lane.sh: admission $ADMISSION: its one fix lane is spent by lane $FIX_LANE_SPENT (rc=$rc), even if" \
+      "the model never started; another fix lane needs its own request: python3 $LANE_SCRIPT_DIR/admit.py request --kind fix …" >&2
   fi
   exit "$rc"
 }
@@ -204,6 +212,20 @@ if [ "$LANE_ROLE" = fix ]; then
   fi
   echo "spawn-lane.sh: $ADMIT_LINE" >&2
 fi
+# The claim: the last step before the model starts, so a lane refused or failing earlier never
+# spends a build's one fix lane. admit.py lane-claim re-runs the check under the ledger lock and
+# records the use there (two racing launches spend it once); a fix/review admission writes nothing.
+claim_fix_lane() {
+  [ "$LANE_ROLE" = fix ] || return 0
+  local rc=0 line
+  line="$(python3 -I "$LANE_SCRIPT_DIR/admit.py" lane-claim --role fix --id "$ADMISSION" --lane "$1" 2>&1 \
+    | tail -n 1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "spawn-lane.sh: refused: ${line:-the admission claim failed}" >&2
+    exit 2
+  fi
+  case "$line" in *" claims its one fix lane") FIX_LANE_SPENT="$1"; echo "spawn-lane.sh: $line" >&2 ;; esac
+}
 
 # ---- runtime: codex first, then the claude account with the largest pace deficit -----
 # Native Agent/Workflow dispatch stays gated by the codex-first-gate hook (Native-why); this
@@ -499,6 +521,7 @@ print(json.dumps(roots))')" || exit 2
   # lane -> parent session BEFORE the identity scrub below, so a PR whose commits carry only lane
   # keys still resolves to a session a peer can message. Best-effort: a write failure never
   # blocks the lane.
+  claim_fix_lane "$LANE_KEY"
   record_lane_row "$LANE_KEY" codex "$LANE_OUT"
   MISSION="$MISSION
 
@@ -554,6 +577,7 @@ ARGS+=( -p --output-format json --permission-prompts none )
 # is_error:true and rc=1: indistinguishable from a work failure unless the result text is read.
 LANE_OUT="$(mktemp "${TMPDIR:-/tmp}/spawn-lane-out.XXXXXX")"  # removed by lane_result
 claude_account_preflight
+claim_fix_lane "$LANE_SESSION"
 record_lane_row "$LANE_SESSION" claude "${LANE_RECORD_OUTFILE:-}"
 # Run claude as a child we can signal: with `exec` a kill of this pid killed claude, and
 # capturing the envelope must not turn a lane cancel into an orphaned, still-working lane.
