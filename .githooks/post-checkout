@@ -4,4 +4,11 @@
 # Activate once per clone: git config core.hooksPath .githooks
 [ "${3:-0}" = "1" ] || exit 0
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# Wire only from the main clone: links made from a linked worktree point into a directory that
+# is removed later, leaving every new link broken.
+if [ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" != \
+     "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ]; then
+  echo "post-checkout: linked worktree, skipping skill wiring (run tooling/wire-skills.sh from the main clone)" >&2
+  exit 0
+fi
 [ -x "$root/tooling/wire-skills.sh" ] && "$root/tooling/wire-skills.sh" || true

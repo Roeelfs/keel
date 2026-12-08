@@ -7,7 +7,7 @@
 # Usage:
 #   spawn-lane.sh --mission <file|-> [--cwd <worktree>] [--worktree <name>]
 #                 [--runtime claude|codex] [--model <alias>] [--effort low|medium|high|xhigh|max] [--class <task-class>] [--mode <permission-mode>]
-#                 [--mcp-config <file>] [--ticket <id>]
+#                 [--mcp-config <file>] [--connectors full] [--ticket <id>]
 #                 [--max-turns <n>] [--max-budget-usd <x>] [--admission <id>] [--proof <command> <args...>]
 # --proof must be last; argv runs directly, without shell parsing. Use sh -c explicitly
 # for shell syntax. Proof rc 0 passes, 75 defers (launcher rc 75), other failures exit 4.
@@ -25,8 +25,18 @@
 #                     (--no-network, a gpt-* --model, a --class other than
 #                     standard|research|implementation) with no --runtime is refused: say which
 #                     runtime you mean, never a silent switch.
-#   --runtime claude  No reason flag, no model gate: any model runs here, and no model means
-#                     sonnet. --class must be standard|research|implementation.
+#   --runtime claude  No reason flag, no model gate: any model runs here. No --model means opus
+#                     when the mission's Role: is implementation, fix or spec, or --class is
+#                     implementation (manager-contract.md, Model policy); otherwise sonnet.
+#                     --class must be standard|research|implementation.
+#   --connectors full A claude lane is launched with ONE --disallowedTools token (before -p) that
+#                     fences off outward-acting connector verbs: generic rules below, plus the
+#                     machine's own entries from $LANE_DISALLOWED_TOOLS (comma list; a repo's
+#                     lane-env.sh may export it) and ~/.claude/lane-disallowed-tools.txt (one rule
+#                     per line, # comments; untracked, so private connector names never land here).
+#                     `--connectors full` launches with no list, for a lane that must send or share.
+#                     This is a fence, not a write boundary: SQL execute tools and Bash stay open.
+#                     Codex lanes are unaffected.
 #   --runtime codex   A separate billing pool, routed through codex-headroom.sh.
 #   Explicit --runtime always wins over the measurement.
 #   SPAWN_LANE_POOL_MEASUREMENTS=<file>  replaces the live measurement with a lane_pool.py input
@@ -91,7 +101,7 @@ lane_script_dir() {
 LANE_SCRIPT_DIR="$(lane_script_dir)"
 
 MISSION_SRC="" ; WORKTREE="" ; MODEL="" ; MODE="bypassPermissions" ; LANE_CWD="" ; MCP_CFG="" ; LANE_EFFORT="medium"
-PROOF=() ; ADMISSION="" ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET=""
+PROOF=() ; ADMISSION="" ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET="" ; CONNECTORS=""
 RUNTIME="" ; AUTO_PICKED=0 ; NO_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
 GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID="" ; FIX_LANE_SPENT=""
 
@@ -187,6 +197,9 @@ while [ $# -gt 0 ]; do
     --no-network) NO_NETWORK=1; shift 1 ;;
     --mode)       MODE="$2"; shift 2 ;;
     --mcp-config) MCP_CFG="$2"; shift 2 ;;
+    --connectors)
+      [ "${2:-}" = full ] || { echo "spawn-lane.sh: --connectors takes only 'full' (got '${2:-}')" >&2; exit 2; }
+      CONNECTORS=full; shift 2 ;;
     *) echo "spawn-lane.sh: unknown arg $1" >&2; exit 2 ;;
   esac
 done
@@ -293,7 +306,10 @@ case "$RUNTIME" in
   claude)
     [ "$CLAUDE_CLASS" = 1 ] || { echo "spawn-lane.sh: claude --class must be standard|research|implementation" >&2; exit 2; }
     [ "$NO_NETWORK" = 1 ] && { echo "spawn-lane.sh: --no-network is codex-only; a claude lane's network is set by its permission mode" >&2; exit 2; }
-    : "${MODEL:=sonnet}" ;;
+    if [ -z "$MODEL" ]; then
+      case "$LANE_ROLE" in implementation|fix|spec) MODEL=opus ;; *) MODEL=sonnet ;; esac
+      [ "$CLASS" = implementation ] && MODEL=opus
+    fi ;;
   codex)
     if [ "$EFFORT_SET" = 1 ]; then
       case "$LANE_EFFORT" in
@@ -529,7 +545,9 @@ print(json.dumps(roots))')" || exit 2
 Every commit you make MUST carry this git trailer, or it is invalid on this machine:
   --trailer \"Session-Id: $LANE_KEY\"
 Do NOT push, open a PR, or touch a remote. Commit locally and report your branch and SHAs;
-the manager pushes after grading. If you find yourself wanting to push, you are done."
+the manager pushes after grading. If you find yourself wanting to push, you are done.
+If with-heavy-lock refuses with \"Codex sandbox\", heavy commands cannot run here: do not retry,
+report those tests as NOT RUN (Unverified)."
 
   # Same stdin discipline as the claude path, and for the same reason: `codex exec` with an
   # inherited pipe hangs on "Reading additional input from stdin" and never runs the mission.
@@ -549,6 +567,29 @@ the manager pushes after grading. If you find yourself wanting to push, you are 
   exit 0
 fi
 
+# The lane deny list, one owner (see --connectors in the header). Planned founder-verb entries
+# (specs/2026-11-30-manager-ticks.md) belong here too, outside the --connectors opt-out.
+lane_disallowed_tools() {
+  [ "$CONNECTORS" = full ] && return 0
+  local rules=( 'mcp__*__send_*' 'mcp__*__*_post' 'mcp__*__share_*' 'mcp__*__forward'
+                'mcp__*__reply' 'mcp__*__apply_migration' ) line local_file
+  local_file="$HOME/.claude/lane-disallowed-tools.txt"
+  if [ -f "$local_file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '[:space:]')"
+      [ -n "$line" ] && rules+=( "$line" )
+    done < "$local_file"
+  fi
+  local -a extra=()
+  IFS=',' read -r -a extra <<< "${LANE_DISALLOWED_TOOLS:-}"   # read -a: a rule's `*` never globs
+  for line in ${extra[@]+"${extra[@]}"}; do
+    line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    [ -n "$line" ] && rules+=( "$line" )
+  done
+  local IFS=','
+  printf '%s' "${rules[*]}"
+}
+
 case "$LANE_EFFORT" in low|medium|high|xhigh|max) ;; *) echo "spawn-lane.sh: --effort must be low|medium|high|xhigh|max (got '$LANE_EFFORT')" >&2; exit 2 ;; esac
 LANE_SESSION="$(uuidgen | tr 'A-Z' 'a-z')"
 ARGS=( --permission-mode "$MODE" --session-id "$LANE_SESSION" --model "$MODEL" --effort "$LANE_EFFORT" )
@@ -558,6 +599,9 @@ ARGS=( --permission-mode "$MODE" --session-id "$LANE_SESSION" --model "$MODEL" -
 [ -n "$MAX_BUDGET" ] && ARGS+=( --max-budget-usd "$MAX_BUDGET" )
 [ -n "$WORKTREE" ] && ARGS+=( --worktree "$WORKTREE" )
 [ -n "$MCP_CFG" ] && ARGS+=( --mcp-config "$MCP_CFG" )
+LANE_DENY="$(lane_disallowed_tools)"
+# One `=` token: the flag is variadic, so a space-form list would swallow the mission.
+[ -n "$LANE_DENY" ] && ARGS+=( "--disallowedTools=$LANE_DENY" )
 ARGS+=( -p --output-format json --permission-prompts none )
 
 # Stdin discipline: an inherited pipe or tty makes `claude -p` wait on stdin and can

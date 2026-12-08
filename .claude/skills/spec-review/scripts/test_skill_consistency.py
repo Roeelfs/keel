@@ -114,11 +114,44 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(any("needs claudeWhy" in err for err in run_dir.validate_manifest(m)))
 
     def test_security_lanes_never_run_below_sol_or_opus(self):
+        # A Codex lane routes by codexClass (the headroom gate owns the model), a Claude lane by model.
+        checked = 0
         for e in MANIFEST["lanes"]:
             if "security" in e.get("tags", []) or "security" in e["label"]:
-                self.assertIn(e.get("model"), {"gpt-6-sol", "gpt-6-astra", "opus"}, e["label"])
+                if e["kind"] == "codex":
+                    self.assertIn(e.get("codexClass"), {"verify", "falsifier", "frontier"}, e["label"])
+                else:
+                    self.assertEqual(e.get("model"), "opus", e["label"])
+                checked += 1
+        self.assertGreaterEqual(checked, 2)
         sub = next(e for e in MANIFEST["lanes"] if e.get("substituteFor") == "security-miner")
         self.assertEqual(sub["model"], "opus")
+
+    def test_no_codex_lane_or_prompt_pins_a_gpt_model(self):
+        # Codex routing ignores `model`; a gpt- id in the manifest or a prompt is a stale, unchecked claim.
+        codex = [e for e in MANIFEST["lanes"] if e["kind"] == "codex"]
+        self.assertGreaterEqual(len(codex), 12)
+        for e in codex:
+            self.assertNotIn("model", e, f"{e['label']}: codex lanes route by codexClass, not model")
+            self.assertTrue(e.get("codexClass"), f"{e['label']}: codex lane needs a codexClass")
+        for path in sorted(PROMPTS_DIR.glob("*.md")) + [SKILL_DIR / "reference.md", SKILL_PATH]:
+            self.assertNotRegex(path.read_text(), r"(?i)gpt-\d", f"{path.name} names a gpt- model id")
+
+    def test_report_provenance_prints_the_codex_class(self):
+        self.assertIn("codexClass", run_dir.SLIM, "plan.json must carry codexClass for the report's provenance row")
+        self.assertIn("codexClass", (HERE / "stage.py").read_text().split("def report_prompt", 1)[1].split("\ndef ", 1)[0])
+
+    def test_synthesis_writer_agent_matches_workflow_and_has_an_agent_file(self):
+        support = next(e for e in MANIFEST["support"] if e["label"] == "synthesis-writer")
+        m = re.search(r"label: repair \? 'synthesis-writer:repair' : 'synthesis-writer'.*?agentType: '([^']+)', model: '([^']+)'", WORKFLOW_JS.read_text())
+        self.assertIsNotNone(m, "workflow synthesis-writer dispatch not found")
+        self.assertEqual((m.group(1), m.group(2)), (support["agentType"], support["model"]))
+        self.assertNotEqual(support["agentType"], "general-purpose", "the writer needs a narrow-tool agent, not every tool")
+        path = SKILL_DIR.parents[1] / "agents" / f"{support['agentType']}.md"
+        self.assertTrue(path.is_file(), f"no agent file at {path}")
+        front = path.read_text().split("---", 2)[1]
+        self.assertRegex(front, r"(?m)^model: opus$")
+        self.assertRegex(front, r"(?m)^tools: Read, Write, Edit, Bash, Grep, Glob$")
 
     def test_astra_runs_in_every_profile_and_hotfix_shape(self):
         frontier = next(e for e in MANIFEST["lanes"] if e["label"] == "codex-frontier")

@@ -86,7 +86,7 @@ When the investigation completes, read the output file and extract findings your
 
 ```markdown
 ### Alignment Findings
-**Model:** gpt-6.1-sol at high | **Mode:** single-pass [or adaptive]
+**Codex class:** `verify` | **Mode:** single-pass [or adaptive]
 
 #### Confirmed Misalignments
 - [severity] <description> — Evidence: <files/lines>. Action: <fix>
@@ -153,7 +153,7 @@ A spec written in a long session accumulates blind spots. This skill breaks that
 
 > **"No compaction" describes this skill's MECHANISM, not the session it runs in** — auto-compaction still happens mid-wave. Append each lane's findings to the report file as its notification arrives and assemble the Final Report by reading that file back, never from memory of the wave. Incident rationale: see [`reference.md`](reference.md#why-no-compaction-means-append-as-you-go-incident-rationale).
 2. **11 parallel reviewers** — each with a focused prompt and one job
-3. **Multi-model** — Claude (Opus/Sonnet) + 3x Codex GPT-6-sol (standard + adversarial + industry research)
+3. **Multi-model** — Claude (Opus/Sonnet) + 3x Codex lanes (standard + adversarial + industry research)
 4. **Web-enabled research** — all Codex agents run with network access so findings are grounded in real public implementations, CVEs, post-mortems, and RFCs — not just training-data recall
 5. **Semantic boundary mining** — the edge-case miner enumerates entity/state/value boundaries the spec is silent on (cardinality, lifecycle, tenancy, encoding, time, concurrency, permission, resource, schema-evolution, forbidden-but-syntactically-valid)
 6. **Project-policy security mining** — the security miner reads `docs/security-policy.md` (filled by the user from `templates/security-policy.example.md`) plus the project root `CLAUDE.md`/`AGENTS.md`, and audits the spec against your project's stated rules plus portable security categories (authN/authZ, secret/credential storage, tenant/org isolation, input validation & injection, data-boundary separation, privilege escalation, allowlist/denylist gaps, output sanitization). Cites the project's own policy in every finding — no inventing rules
@@ -207,7 +207,7 @@ For any MAJOR+ finding where Claude and Codex disagree, run an iterative debate 
 ```markdown
 ### Disagreement #N: <topic>
 
-**Codex (GPT-6-sol) says:** <summary of Codex position + severity + confidence>
+**Codex says:** <summary of Codex position + severity + confidence>
 **Claude says:** <summary of Claude position + which agents>
 
 **Key question:** <the specific architectural/design question at the heart of the disagreement>
@@ -302,7 +302,7 @@ Floor, gate, `keepFrom` and substitute lanes cannot be disabled.
 **Codex is the default runner.** A reviewer lane runs on Codex when its prompt is self-contained, its
 deliverable is a document and it is read-only. A `kind: claude` lane must carry a `claudeWhy` naming the MCP
 or harness state Codex cannot reach; `validate_manifest` rejects one without it. Security lanes stay on
-`gpt-6-sol`/`gpt-6-astra` or `opus`; `critic-security` backfills `security-miner` on opus.
+the Codex `verify`, `falsifier` or `frontier` class (Codex lanes route by `codexClass`; the headroom gate owns the model) or `opus`; `critic-security` backfills `security-miner` on opus.
 
 **Budget dials**: `maxLanes`, `maxCodexLanes` (advisory: the plan warns and the report prints planned vs ran),
 `falsifier` (`all|uncorroborated|critical|off`) and `tokenCeiling`, which is calibrated and ENFORCED.

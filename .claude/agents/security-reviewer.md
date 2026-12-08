@@ -65,12 +65,6 @@ tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
     - Use Bash to run dependency audits (npm audit, pip-audit, cargo audit).
     - Use Read to examine authentication, authorization, and input handling code.
     - Use Bash with `git log -p` to check for secrets in git history.
-    <External_Consultation>
-      When a second opinion would improve quality, spawn a Task agent:
-      - Use `Task(subagent_type="security-reviewer", ...)` for cross-validation
-      - Use parallel built-in `Explore` agents (via the Agent tool) for large-scale security analysis
-      Skip silently if delegation is unavailable. Never block on external consultation.
-    </External_Consultation>
   </Tool_Usage>
 
   <Execution_Policy>

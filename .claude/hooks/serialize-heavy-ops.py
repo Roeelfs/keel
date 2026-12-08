@@ -33,6 +33,10 @@ _HEAVY_LOCK_NAME = 'with-heavy-lock'
 # run, which an interactive session can follow up on; a headless lane exits at turn end and would
 # lose the queued job, so it keeps the deny. The Codex runtime never rewrites at all.
 HEADLESS_LANE_ENV = 'CYNAP_HEADLESS_LANE'
+# A backgrounded Bash call keeps the default 10-minute timeout, which kills a long heavy job in a
+# lane. Guidance only: the hook never rewrites a lane's tool input or approves it.
+HEADLESS_TIMEOUT_GUIDANCE = (' In a headless lane also pass timeout: 7200000 (the 2-hour maximum), '
+                             'or the job is killed at 10 minutes.')
 
 
 def headless_lane():
@@ -343,6 +347,8 @@ def main(arguments):
             if needs_background:
                 # Said up front, so the retry is not denied a second time for holding the foreground.
                 reason += ' A queued job can wait minutes, so set run_in_background: true.'
+                if headless_lane():
+                    reason += HEADLESS_TIMEOUT_GUIDANCE
         else:
             reason = 'Resource runner is missing. Heavy command refused; install with-heavy-lock first.'
         return deny(reason)
@@ -365,6 +371,8 @@ def main(arguments):
         note = ('Long-running command (' + slow + ') queued to run in background '
                 '(run_in_background: true) automatically; the harness re-invokes you when it exits.')
         return allow_rewrite(tool_input, command, True, note)
+    if headless_lane():
+        guidance += HEADLESS_TIMEOUT_GUIDANCE
     return deny(guidance)
 
 

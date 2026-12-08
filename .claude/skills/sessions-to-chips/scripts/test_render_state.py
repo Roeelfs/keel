@@ -256,10 +256,17 @@ class LanePoolsIndex(unittest.TestCase):
 
     def test_failed_codex_read_shows_unknown_even_if_it_prints_json(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = types.SimpleNamespace(returncode=1, stdout='{"used_percent": 0, "expected_percent": 0}')
+            result = types.SimpleNamespace(returncode=2, stdout='{"used_percent": 0, "expected_percent": 0}')
             _, data = self.write_index(directory, result)
         self.assertEqual(data["lane_pools"][0],
                          {"label": "Codex", "used": "unknown", "expected": "unknown", "reset": "unknown"})
+
+    def test_a_near_cap_codex_read_exit_1_is_shown_as_measured(self):
+        # The gate exits 1 for "near cap, still dispatches"; that reading is real, not a failure.
+        with tempfile.TemporaryDirectory() as directory:
+            result = types.SimpleNamespace(returncode=1, stdout='{"used_percent": 96, "expected_percent": 99}')
+            _, data = self.write_index(directory, result)
+        self.assertEqual((data["lane_pools"][0]["used"], data["lane_pools"][0]["expected"]), ("96%", "99%"))
 
 
 class ViewBlock(unittest.TestCase):

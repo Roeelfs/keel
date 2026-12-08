@@ -5,7 +5,6 @@ ROLE: codex-frontier
 The HIGHER judgment rung, run on EVERY spec review beside the sol lanes (never instead of them; founder directive 2026-09-06). Sol attacks and verifies; Astra rules. Astra runs exactly one lane per spec review; this separate rule remains in force despite the absence of a Codex fan-out cap. Non-droppable in every profile.
 
 **Agent type:** `codex-dispatch`
-**Model:** `gpt-6-astra` (gate class `frontier`)
 
 The script fills the block below into `<run-dir>/codex/codex-frontier.prompt.md`. `{{FOCUS_TEXT}}` carries the same adversarial-tagged questions plus any question whose owning lane was skipped.
 

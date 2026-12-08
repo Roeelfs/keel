@@ -72,8 +72,8 @@ lanes or Codex lanes; which runtime an implementation lane gets is §Lane runtim
 haiku keep mechanical work only: mining, census, verification, grading. This section is the one
 owner of who may author what; `../prompts/model-routing.md` carries the per-lane parameters.
 
-**A manager compacts at 120k context and never runs on Fable (founder, 2026-11-30).** A manager above either
-limit says so and compacts, or hands off, before its next dispatch. Why: context re-read, not output, is the cost;
+**A manager never runs on Fable (founder, 2026-11-30).** A manager on Fable says so and hands off before its
+next dispatch. Why: context re-read, not output, is the cost;
 55% of a measured week's Claude usage was managers re-reading 190k-200k contexts every turn, and a quarter was
 Fable on 7% of turns.
 

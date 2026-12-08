@@ -1,8 +1,9 @@
 ---
 name: sql-specialist
-description: SQL, migration, and query specialist across per-tenant and shared databases, with data-safety invariants enforced. Use for query authoring/optimization, schema design, and migration authoring/placement/ordering. (Sonnet)
-model: sonnet
+description: SQL, migration, and query specialist across per-tenant and shared databases, with data-safety invariants enforced. Use for query authoring/optimization, schema design, and migration authoring/placement/ordering.
+model: opus
 effort: medium
+tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
 <Agent_Prompt>

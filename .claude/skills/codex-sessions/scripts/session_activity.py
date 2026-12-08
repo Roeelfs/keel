@@ -133,6 +133,15 @@ ROLLOUT_FILENAME = re.compile(
 )
 
 
+def rollout_stem(path: Path) -> str:
+    """Filename without its rollout suffixes: strip `.zst`, then `.jsonl`."""
+    name = path.name
+    for suffix in (".zst", ".jsonl"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+    return name
+
+
 def indexed_rollout_identity(path: Path, sid: str, history_mode: str | None) -> str | None:
     """Resolve the immutable rollout identity selected by a paginated filename.
 
@@ -144,7 +153,7 @@ def indexed_rollout_identity(path: Path, sid: str, history_mode: str | None) -> 
     """
     if history_mode != "paginated":
         return sid
-    match = ROLLOUT_FILENAME.match(path.stem)
+    match = ROLLOUT_FILENAME.match(rollout_stem(path))
     if not match or match.group("thread") != sid:
         return None
     return match.group("rollout") or sid

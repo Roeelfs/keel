@@ -186,6 +186,47 @@ BACKGROUND_RULES = {**TODAY_RULES,
 CLAUDE_TEXT = "re-run with run_in_background: true; the harness re-invokes you when it exits."
 
 
+class CodexSandboxRefusal(unittest.TestCase):
+    """A Codex sandbox cannot write the lock dir; the refusal must say tests did NOT run."""
+
+    def run_main(self, error, codex_sandbox):
+        import contextlib
+        import io
+        from unittest import mock
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import heavy_runner
+        env = dict(os.environ)
+        env.pop("CODEX_SANDBOX", None)
+        if codex_sandbox:
+            env["CODEX_SANDBOX"] = "seatbelt"
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(heavy_runner, "load_policy", side_effect=error), \
+                mock.patch.object(sys, "argv", ["with-heavy-lock", "true"]), \
+                contextlib.redirect_stderr(stderr):
+            rc = heavy_runner.main()
+        return rc, stderr.getvalue()
+
+    def test_permission_error_in_a_codex_sandbox_says_tests_not_run(self):
+        rc, err = self.run_main(PermissionError(1, "Operation not permitted"), True)
+        self.assertEqual(rc, 69)
+        self.assertIn("resource control unavailable", err)
+        self.assertIn("Tests NOT RUN, do not retry; report them as Unverified", err)
+
+    def test_permission_error_outside_codex_keeps_the_plain_refusal(self):
+        rc, err = self.run_main(PermissionError(1, "Operation not permitted"), False)
+        self.assertEqual(rc, 69)
+        self.assertNotIn("NOT RUN", err)
+
+    def test_a_config_error_in_a_codex_sandbox_is_not_labelled_a_sandbox_refusal(self):
+        rc, err = self.run_main(ValueError("bad policy"), True)
+        self.assertEqual(rc, 69)
+        self.assertNotIn("NOT RUN", err)
+
+
+HEADLESS_TIMEOUT_TEXT = "pass timeout: 7200000"
+
+
 class BackgroundRequired(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -216,6 +257,18 @@ class BackgroundRequired(unittest.TestCase):
                     result = self.check(command, "--runtime", "claude", **extra)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(CLAUDE_TEXT, result.stderr)
+
+    def test_a_headless_lane_is_told_to_pass_the_long_timeout(self):
+        result = self.check("with-heavy-lock project-verify verify", "--runtime", "claude")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(HEADLESS_TIMEOUT_TEXT, result.stderr)
+
+    def test_an_interactive_deny_carries_no_timeout_advice(self):
+        # An unsafe pipe keeps the deny interactively; the 10-minute kill is a headless-lane problem.
+        result = self.check("with-heavy-lock project-verify verify | sort | head", "--runtime", "claude",
+                            headless=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn(HEADLESS_TIMEOUT_TEXT, result.stderr)
 
     def test_claude_runtime_allows_the_same_command_backgrounded(self):
         result = self.check("with-heavy-lock project-verify verify", "--runtime", "claude",
