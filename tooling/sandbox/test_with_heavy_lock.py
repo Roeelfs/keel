@@ -258,6 +258,18 @@ class BackgroundRequired(unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(CLAUDE_TEXT, result.stderr)
 
+    def test_a_headless_lane_is_told_to_pass_the_long_timeout(self):
+        result = self.check("with-heavy-lock project-verify verify", "--runtime", "claude")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(HEADLESS_TIMEOUT_TEXT, result.stderr)
+
+    def test_an_interactive_deny_carries_no_timeout_advice(self):
+        # An unsafe pipe keeps the deny interactively; the 10-minute kill is a headless-lane problem.
+        result = self.check("with-heavy-lock project-verify verify | sort | head", "--runtime", "claude",
+                            headless=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn(HEADLESS_TIMEOUT_TEXT, result.stderr)
+
     def test_claude_runtime_allows_the_same_command_backgrounded(self):
         result = self.check("with-heavy-lock project-verify verify", "--runtime", "claude",
                             run_in_background=True)
