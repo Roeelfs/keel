@@ -42,9 +42,10 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
   `stage.py why-gate --ticket <cut ticket>`, which files the review request you decide.
 - **Decide review requests first.** A `review` id has a session stopped on it, waiting; decide those before the
   rest of the queue. An `amend` ceiling (`--review-tier`, `--lanes-max`) lowers the review, never below its floor; `--legal-lane yes` keeps the legal auditor and `--falsifiers-max` caps the falsifier batches.
-- **Admit every review, re-review and fix round on its own request, with a lane cap.** A build verdict covers
-  neither. A fix round files `--kind fix`; `spawn-lane.sh` refuses a `Role: fix` lane without an admitted `fix` or
-  `review` id.
+- **Admit every review, re-review and fix round on its own request, with a lane cap.** A build verdict covers no
+  review, and carries ONE fix lane (founder 2026-12-08), recorded as a `lane` row at launch. Any further fix round
+  files `--kind fix`; `spawn-lane.sh` refuses a `Role: fix` lane without an admitted `fix` or `review` id or an
+  unspent build.
 - **Never raise a review's tier or lane count** unless the request quotes a floor domain from the `spec-review`
   skill's Tier list (`spec-review/SKILL.md`); record that quote in the verdict's `--reason`. Context re-read, not
   output, is the cost: review lanes were 15% of a measured week's Claude usage.

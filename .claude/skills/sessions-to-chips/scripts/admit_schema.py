@@ -27,7 +27,8 @@ ID_RX = re.compile(r"^adm-\d{8}-(\d{3}|[0-9a-f]{6})$")
 TRACK_RX = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 WEEK_RX = re.compile(r"^\d{4}-W\d{2}$")
 DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-VERBS = ("request", "admit", "amend", "park", "kill", "join", "appeal", "withdraw", "ruling")
+VERBS = ("request", "admit", "amend", "park", "kill", "join", "appeal", "withdraw", "ruling", "lane")
+LANE_ROLES = ("fix",)  # a `lane` row: one use of an allowance a start carries (admit.py lane-claim)
 DECISIONS = ("admit", "amend", "park", "kill", "join")
 STARTS = ("admit", "amend")
 POOL_VERDICTS = ("park", "kill")
@@ -146,6 +147,8 @@ def _spec(r):
         spec.update(program=(str, False), text=(str, True))
     elif verb == "withdraw":
         spec.update(program=(str, False), reason=(str, True))
+    elif verb == "lane":
+        spec.update(role=(str, True), lane=(str, True))
     return spec
 
 
@@ -159,7 +162,9 @@ def validate_row(r):
     _utc(r["ts"], "ts")
     if not ID_RX.match(r["id"]):
         raise st.SchemaError("id: adm-<YYYYMMDD>-<6 hex> (or a seed's 3 digits)")
-    for k in ("program", "ticket", "track_step", "what", "why_now", "smallest_cut", "changes", "supersede"):
+    if r["verb"] == "lane" and r["role"] not in LANE_ROLES:
+        raise st.SchemaError(f"role: one of {LANE_ROLES}")
+    for k in ("program", "ticket", "track_step", "what", "why_now", "smallest_cut", "changes", "supersede", "lane"):
         if k in r:
             _line(r[k], k)
     for k in ("reason", "revisit_when"):

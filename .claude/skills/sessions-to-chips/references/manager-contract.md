@@ -604,9 +604,12 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
   "<the founder's words>"`, recorded as a `ruling` row.
 - **Reviews and fix rounds each need an admission (founder, 2026-11-30).** Dispatch no spec review, re-review or
   fix round without an admitted Overseer request carrying a lane cap (`--est-lanes`, or the verdict's
-  `--lanes-max`). A build verdict covers neither. A fix round is a lane whose mission acts on review findings: its
+  `--lanes-max`). A build verdict covers no review. A fix round is a lane whose mission acts on review findings: its
   mission declares `Role: fix` in its first lines, and `spawn-lane.sh --admission <id>` refuses it unless `<id>` is
-  an admitted `fix` or `review` request (`admit.py lane-check`, read-only, fails closed). File one with `admit.py
+  an admitted `fix` or `review` request, or an admitted `build` whose one fix lane is unspent (founder 2026-12-08,
+  narrowing 2026-11-30: `admit.py lane-check` reads, fails closed; `admit.py lane-claim` records the use in the
+  ledger under its lock just before the model starts, so a lane refused earlier keeps it and one failing later
+  says it is spent). A spec or spec fix round gains nothing from a build. File one with `admit.py
   request --kind fix …`. Nothing detects a fix round that declares another role, so the manager declares it.
   A re-review of an already reviewed spec runs `stage.py prepare --prior <archived run dir>` (the skill picks
   fix-verify or delta), never a full first review. Every review request states its falsifier cap and its total

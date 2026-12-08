@@ -3,7 +3,8 @@
 
 Owner of: `pool` (the parked-work pool view, `admit.py pool`), `admissions_block` (printed by role_brief.py),
 `page_model` (read by state_index.py), `lane_check` (spawn-lane.sh's check of a `Role: fix` lane, via
-`admit.py lane-check`) and the reader helpers admit.py's `mine`, `show`, `queue` and `rulings` import
+`admit.py lane-check`, and the rule `admit.py lane-claim` re-runs under the ledger lock before it records a build's
+one fix lane) and the reader helpers admit.py's `mine`, `show`, `queue` and `rulings` import
 back. It never imports admit (the writer) and writes nothing. Counts come from admit_schema.evidence only; customer
 keys never appear here, only counts. Rules: ../specs/2026-11-29-overseer-admission.md and
 ../specs/2026-12-01-parked-work-pool.md
@@ -186,7 +187,8 @@ def _overseer_lines(led, w, now, items):
     out += _capped([pool_line(a, led.ids[a], ev, now) for a, ev in items], POOL_TOP, "admit.py pool --all")
     if w:
         out += ["Budgets:"] + [f"- {ln['line']}: {ln['budget_lanes']} lanes, {len(ln['now'])} NOW" for ln in w["lines"]]
-    ruled = [a for a, rs in led.ids.items() if rs[-1]["verb"] == "ruling" and this_week(rs[-1]["ts"], now)
+    last = {a: [r for r in rs if r["verb"] != "lane"][-1] for a, rs in led.ids.items()}  # a lane use is no answer
+    ruled = [a for a, rs in led.ids.items() if last[a]["verb"] == "ruling" and this_week(last[a]["ts"], now)
              and any(r["verb"] in DECISIONS for r in rs)]
     out += [f"Founder rulings this week on ids you answered ({len(ruled)}):"]
     return out + ([id_line(a, led.ids[a], now, f" [{label(led.ids[a], now)}]") for a in ruled] or ["- none"])
@@ -315,7 +317,8 @@ def page_model(now, programs=None):
 
 # ---------- the lane check: a role that may only run on an admission (spawn-lane.sh) ----------
 
-LANE_ROLES = {"fix": ("fix", "review")}  # the role a mission declares -> the admission kinds that cover it
+LANE_ROLES = {"fix": ("fix", "review", "build")}  # the role a mission declares -> the admission kinds that cover it
+ALLOWANCE = {("fix", "build"): 1}  # (role, kind) -> lanes the admission carries with no new request (founder 2026-12-08)
 
 
 def lane_request_cmd(role):
@@ -323,32 +326,47 @@ def lane_request_cmd(role):
             '--why-now "<why now>" --smallest-cut "<smallest cut>" --est-lanes <lane cap>')
 
 
+def lane_uses(rs, role):
+    """The `lane` rows spending (role)'s allowance on this id, in ledger order."""
+    return [r for r in rs if r["verb"] == "lane" and r["role"] == role]
+
+
 def lane_check(now, role, aid, programs=None):
     """Does admission `aid` cover a lane that declares `Role: <role>`? Read-only and lock-free: it writes nothing,
-    and a missing, unreadable, unmigrated or malformed ledger refuses (fail closed). -> (ok, one line)."""
+    and a missing, unreadable, unmigrated or malformed ledger refuses (fail closed). A fix or review admission covers
+    any number (today's rule); an admitted build covers ONE fix lane, spent by the `lane` row admit.py's `lane-claim`
+    writes under the ledger lock at launch, so this read answers "still unspent" and the claim re-asks it locked.
+    -> (ok, one line, allowance | None)."""
     kinds = LANE_ROLES.get(role)
     if kinds is None:
-        return False, f"Role: {role} has no admission rule (known: {', '.join(LANE_ROLES)})"
-    need = f"a Role: {role} lane needs --admission <id> of an admitted {' or '.join(kinds)} request"
+        return False, f"Role: {role} has no admission rule (known: {', '.join(LANE_ROLES)})", None
+    need = f"a Role: {role} lane needs --admission <id> of an admitted fix or review request, or a build's one fix lane"
     file_it = f"file one: {lane_request_cmd(role)}"
     if not aid:
-        return False, f"{need}; none given; {file_it}"
+        return False, f"{need}; none given; {file_it}", None
     path = ledger_path(programs)
     if not os.path.isfile(path):
-        return False, f"{need}; no admission ledger at {path}; {file_it}"
+        return False, f"{need}; no admission ledger at {path}; {file_it}", None
     led = Ledger(programs)
     if led.error or led.legacy or led.bad:
         why = led.error or (NOT_MIGRATED if led.legacy else f"{led.bad} malformed ledger rows")
-        return False, f"{need}; ledger unreadable ({why})"
+        return False, f"{need}; ledger unreadable ({why})", None
     rs = led.ids.get(aid)
     if not rs:
-        return False, f"{need}; unknown id {aid}; {file_it}"
+        return False, f"{need}; unknown id {aid}; {file_it}", None
     kind = subject(rs)["kind"]
     if kind not in kinds:
-        return False, f"{need}; {aid} is a {kind} admission; {file_it}"
+        return False, f"{need}; {aid} is a {kind} admission; {file_it}", None
     if not admitted(rs, now):
-        return False, f"{need}; {aid} is {label(rs, now)}, not admitted"
+        return False, f"{need}; {aid} is {label(rs, now)}, not admitted", None
+    allowance = ALLOWANCE.get((role, kind))
+    used = lane_uses(rs, role) if allowance else []
+    if allowance and len(used) >= allowance:
+        return False, (f"{aid} is a build admission and its one {role} lane is used (lane {used[-1]['lane']}, "
+                       f"{used[-1]['ts']}); {file_it}"), allowance
+    if allowance:
+        return True, f"admission {aid} ({kind}, {label(rs, now)}) carries one {role} lane, unspent", allowance
     ceiling = last_decision(rs).get("ceiling") or {}
     asked = next((r["est_lanes"] for r in rs if r["verb"] == "request"), None)
     cap = ceiling.get("lanes_max", asked)
-    return True, f"admission {aid} ({kind}, {label(rs, now)}, lane cap {cap if cap is not None else 'unset'}) covers it"
+    return True, f"admission {aid} ({kind}, {label(rs, now)}, lane cap {cap if cap is not None else 'unset'}) covers it", None
