@@ -26,7 +26,23 @@ import transcript_chain as tc  # noqa: E402
 
 STORE = os.environ.get("S2C_STORE") or os.path.expanduser("~/Library/Application Support/Claude/claude-code-sessions")
 HOME = os.environ.get("S2C_CLAUDE_HOME") or os.path.expanduser("~/.claude")
-ID_RX = re.compile(r"(?:local_|(?<![0-9a-z]))([0-9a-f]{6,8})")
+# A session id as a holder field spells it: `local_<hex>`, or a bare cli uuid / hex prefix (with a digit, so a word
+# such as `facade` is not an id).
+_ID = r"((?:local_|(?=[a-f-]*[0-9]))[0-9a-f]{6,}(?:-[0-9a-f]+)*)(?![0-9a-z_-])"
+HOLDER_RXS = (re.compile(rf"\s*(?:cli\s+)?{_ID}(?:\s*\(cli\s+{_ID}\))?"),
+              re.compile(rf"\s*[\w.-]+\s*\(local session; CLAUDE_SESSION_ID\s+{_ID}\)"))
+
+
+def holder_ids(value):
+    """THE reader of a manifest's `manager_session` / `orchestrator_session` text (one owner): the HOLDER's own
+    ids as written, a `local_` id keeping its prefix. Only the leading id, the `(cli <id>)` right after it, and the
+    `<worktree> (local session; CLAUDE_SESSION_ID <id>)` form name the holder. Any other id in the text is
+    provenance prose ("started by local_...") and never matches."""
+    for rx in HOLDER_RXS:
+        m = rx.match(str(value or ""))
+        if m:
+            return tuple(i for i in m.groups() if i)
+    return ()
 
 
 def is_manager(row):
@@ -202,9 +218,8 @@ def load_manifests(programs_dir=None):
             continue
         if not isinstance(d, dict) or not d.get("program"):
             continue
-        ids = set()
-        for k in ("manager_session", "orchestrator_session"):
-            ids |= {m.group(1) for m in ID_RX.finditer(str(d.get(k) or "")) if any(c.isdigit() for c in m.group(1))}
+        ids = {i.removeprefix("local_") for k in ("manager_session", "orchestrator_session")
+               for i in holder_ids(d.get(k))}
         out.append({"slug": d["program"], "ids": ids, "absorbed_by": d.get("absorbed_by"),
                     "fold": d.get("fold"), "map": d.get("map"), "updated_at": d.get("updated_at"),
                     "manifest": f, "mtime": os.path.getmtime(f)})

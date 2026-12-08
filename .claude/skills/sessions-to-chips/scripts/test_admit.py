@@ -289,7 +289,7 @@ class Verbs(Base):
     def test_verdict_is_ledger_only_when_resolved_manager_is_dead(self):
         cli = "12345678-1234-1234-1234-123456789abc"
         live, dead = "local_eeeeeeee", "local_dead0000"
-        self.manifest("cc", f"{cli} (formerly {dead})", live=False)
+        self.manifest("cc", f"{dead} (cli {cli})", live=False)
         self.rows[live] = dict(mrow(live), cliSessionId=cli)
         self.rows[dead] = dict(mrow(dead), isArchived=True)
         aid = aid_of(self.req(program="cc"))
