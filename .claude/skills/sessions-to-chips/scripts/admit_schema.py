@@ -93,6 +93,7 @@ def _utc(v, where):
 
 def validate_ceiling(c, where="ceiling"):
     st._check_keys(c, {"cut": (str, False), "review_tier": (str, False), "lanes_max": (int, False),
+                       "falsifiers_max": (int, False),
                        "legal_lane": (bool, False), "expires": (str, False), "note": (str, False)}, where)
     if "cut" in c:
         _line(c["cut"], f"{where}.cut")
@@ -100,6 +101,8 @@ def validate_ceiling(c, where="ceiling"):
         raise st.SchemaError(f"{where}.review_tier: one of {TIERS}")
     if c.get("lanes_max", 0) < 0:
         raise st.SchemaError(f"{where}.lanes_max: >= 0")
+    if c.get("falsifiers_max", 0) < 0:
+        raise st.SchemaError(f"{where}.falsifiers_max: >= 0")
     if "expires" in c and not DATE_RX.match(c["expires"]):
         raise st.SchemaError(f"{where}.expires: YYYY-MM-DD")
 

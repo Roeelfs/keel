@@ -118,6 +118,18 @@ DISALLOWED = {"request": ("decided_by", "overseer"), "admit": ("text", "t"), "am
 
 
 class Schema(Base):
+    def test_falsifiers_max_is_a_non_negative_int_ceiling_key_with_a_flag_on_every_verdict(self):
+        for good in (0, 2):
+            sc.validate_ceiling({"falsifiers_max": good})
+        for bad in (-1, "2", 1.5):
+            with self.assertRaises(st.SchemaError, msg=repr(bad)):
+                sc.validate_ceiling({"falsifiers_max": bad})
+        a = ad._parser().parse_args(["admit", "--program", "overseer", "--id", ID, "--reason", "r",
+                                     "--lanes-max", "8", "--falsifiers-max", "0"])
+        with unittest.mock.patch.object(ad, "decide", return_value=[]) as decide:
+            ad._run(a, NOW)
+        self.assertIn({"lanes_max": 8, "falsifiers_max": 0}, decide.call_args.args)
+
     def test_1_schema_refuses_unknown_disallowed_missing_and_mistyped_keys(self):
         for verb, row in VALID.items():
             with self.subTest(verb=verb):

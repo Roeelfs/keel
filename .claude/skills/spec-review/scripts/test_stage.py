@@ -389,6 +389,112 @@ class FalsifierScopeTests(unittest.TestCase):
             self.assertTrue(units["F-3"]["stopSkipped"] and units["F-4"]["stopSkipped"])
             self.assertTrue(any("not falsified at the ceiling stop" in n for n in out["notes"]))
 
+    def capped(self, tmp, cap):
+        run = self.merged_run(tmp)
+        envelope(run, "codex-frontier", [])
+        stage.save_state(run, {"synth": {"ok": ["edge-case-miner", "security-miner", "codex-frontier"], "subs": [],
+                                         "dead": [], "failed": []}, "claude": [], "codex": [], "carried": []})
+        run_dir.apply_ceiling(run, {"falsifiers_max": cap}, None, "adm-20261208-aaaaaa")
+        rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
+        self.assertEqual(rc, 0, out)
+        units = {u["id"]: u for u in json.loads((run / "merged.json").read_text())["units"]}
+        return run, out, units
+
+    def test_falsifiers_max_packs_every_unit_into_no_more_batches_than_the_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out, units = self.capped(tmp, 2)
+            self.assertEqual(len(out["falsifyArgs"]["batches"]), 2, out)
+            planned = json.loads((run / "state.json").read_text())["falsifyBatches"]
+            self.assertEqual(sorted(i for b in planned for i in b["ids"]), ["F-1", "F-3", "F-4"], "packed, none dropped")
+            self.assertFalse(any(u.get("capSkipped") for u in units.values()))
+            self.assertEqual(out["unfalsified"], [])
+
+    def test_falsifiers_max_zero_names_every_unfalsified_unit_critical_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out, units = self.capped(tmp, 0)
+            self.assertEqual((out["falsifyNeeded"], out["falsifyArgs"]["batches"]), (False, []), out)
+            self.assertEqual(out["unfalsified"], ["F-1", "F-3", "F-4"])
+            self.assertTrue(any("UNFALSIFIED" in n and "F-1 [CRITICAL]" in n for n in out["notes"]), out["notes"])
+            self.assertTrue(all(units[i]["capSkipped"] and not units[i]["falsify"] for i in ("F-1", "F-3", "F-4")))
+            rc, chk = scall("falsify-check", "--run", str(run), "--spec", "s.md")
+            self.assertEqual(rc, 0, chk)
+            self.assertEqual(chk["counts"]["unfalsified"], ["F-1", "F-3", "F-4"])
+            brief = Path(chk["reportArgs"]["briefPath"]).read_text()
+            self.assertIn("(falsifiers_max 0)", brief)
+            for i in ("F-1", "EC-1", "F-3", "EC-3", "F-4", "Sec-2"):
+                self.assertRegex(brief, r"UNFALSIFIED[^\n]*\b" + i + r"\b")
+
+    def report_errors(self, run, lanes, universe, body):
+        head = f"### Falsifier wave: 0 dispatched over {universe} CRITICAL/MAJOR (falsifiers_max 0) — 0 REFUTED, 0 SURVIVES.\n"
+        tail = f"{lanes.replace(',', ' ')}\n" + "x" * 600
+        (run / "review-report.md").write_text(head + body + tail)
+        rc, out = rcall("check-report", "--run", str(run), "--lanes", lanes, "--manifest", lanes, "--skipped", "")
+        return [e for e in out["errors"] if "UNFALSIFIED" in e or "falsifier line" in e or "N=0" in e or "falsifiers_max" in e]
+
+    def capped_body(self, run):
+        units = run_dir.unfalsified_units(run_dir.load_units(run))
+        status = "".join(run_dir.unfalsified_line(u) + "\n" for u in units)
+        rows = "".join(f"| {', '.join([u['id'], *u['members']])} | {run_dir.unfalsified_obligation(u)} | test_x | me | 2026-12-20 |\n" for u in units)
+        return status, "### Carried obligations\n| ID | Obligation | Proof | Owner | Close-by |\n|---|---|---|---|---|\n" + rows
+
+    def test_check_report_accepts_only_the_prescribed_lines_for_a_capped_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _, _ = self.capped(tmp, 0)
+            lanes = "edge-case-miner,security-miner,codex-frontier"
+            status, carried = self.capped_body(run)
+            errors = lambda body: self.report_errors(run, lanes, 5, body)
+            self.assertEqual(errors(status + carried), [])
+            for claim in ("[F-1] [CRITICAL] EC-1 UNFALSIFIED — confirmed by the falsifier",
+                          "EC-1 UNFALSIFIED but REFUTED", "EC-1 SURVIVES", "F-1 was verified against the code"):
+                self.assertTrue(errors(status + claim + "\n" + carried), claim)
+            first = status.splitlines()[0]
+            self.assertTrue(errors(status.replace(first, first + " — confirmed by the falsifier") + carried))
+            self.assertTrue(errors(status.replace(first + "\n", "") + carried), "status line missing")
+            self.assertTrue(errors(status), "no carried obligation")
+            self.assertTrue(any("F-3" in e for e in errors(status + "".join(l + "\n" for l in carried.splitlines() if "F-3" not in l))))
+            self.assertTrue(errors(status + carried.replace("UNFALSIFIED: crit", "REFUTED, nothing owed")))
+
+    def test_falsifiers_max_zero_survives_the_spend_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = new_run(tmp, tier="hotfix")
+            lanes = ["edge-case-miner", "codex-frontier"]
+            envelope(run, "edge-case-miner", [("EC-1", "MAJOR")])
+            envelope(run, "codex-frontier", [])
+            (run / "merged.raw.json").write_text(json.dumps([{"title": "one major", "seam": "a.ts", "members": ["EC-1"]}]))
+            stage.save_state(run, {"synth": {"ok": lanes, "subs": [], "dead": [], "failed": []}, "claude": [], "codex": [], "carried": []})
+            run_dir.apply_ceiling(run, {"falsifiers_max": 0}, None, "adm-20261208-aaaaaa")
+            wf = fake_workflow_dir(tmp, run, 5_000_000)
+            with mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf]):
+                rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
+                self.assertTrue(out["spend"]["stop"], out)
+                self.assertEqual((rc, out["unfalsified"]), (0, ["F-1"]), out)
+                rc, chk = scall("falsify-check", "--run", str(run), "--spec", "s.md")
+            self.assertEqual((rc, chk["counts"]["unfalsified"]), (0, ["F-1"]), chk)
+            brief = Path(chk["reportArgs"]["briefPath"]).read_text()
+            self.assertIn("0 dispatched over 1 CRITICAL/MAJOR (falsifiers_max 0)", brief)
+            status, carried = self.capped_body(run)
+            self.assertIn(status, brief)
+            self.assertEqual(self.report_errors(run, ",".join(lanes), 1, status + carried), [])
+
+    def test_a_positive_cap_packs_critical_units_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.merged_run(tmp)
+            envelope(run, "edge-case-miner", [("EC-1", "MAJOR"), ("EC-2", "CRITICAL"), ("EC-3", "CRITICAL")])
+            envelope(run, "security-miner", [])
+            (run / "merged.raw.json").write_text(json.dumps([
+                {"title": "major", "seam": "a.ts", "members": ["EC-1"]},
+                {"title": "crit y", "seam": "y.ts", "members": ["EC-2"]},
+                {"title": "crit z", "seam": "z.ts", "members": ["EC-3"]}]))
+            stage.save_state(run, {"synth": {"ok": ["edge-case-miner", "security-miner"]}})
+            run_dir.apply_ceiling(run, {"falsifiers_max": 1}, None, "adm-20261208-aaaaaa")
+            rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
+            self.assertEqual(rc, 0, out)
+            [batch] = stage.load_state(run)["falsifyBatches"]
+            sev = {u["id"]: u["severity"] for u in run_dir.load_units(run)}
+            self.assertEqual([sev[i] for i in batch["ids"]], ["CRITICAL", "CRITICAL", "MAJOR"])
+            prompt = Path(batch["prompt"]).read_text()
+            self.assertLess(prompt.index("[CRITICAL] crit z"), prompt.index("[MAJOR] major"))
+
     def test_invalid_merge_asks_for_a_repair_then_gives_up(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = self.merged_run(tmp)
@@ -558,6 +664,33 @@ class DeltaReviewTests(unittest.TestCase):
             out = prepare(run, root, "--prior", str(prior))[1]
             self.assertEqual(out["delta"]["mode"], "delta")
             self.assertIn("security-miner", out["delta"]["rerun"])
+
+    def test_ceiling_required_lanes_are_dispatched_on_the_changed_spec_never_carried(self):
+        ceiling = {"legal_lane": True}
+        changed = SPEC_V1.replace("the design", "the design: keep every record indefinitely")
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = new_run(tmp, name="prior", tier="critical")
+            run_dir.apply_ceiling(prior, ceiling, root / "spec.md", "adm-20261208-aaaaaa")
+            full_prepare(prior, root)
+            assign = json.loads((prior / "assignments.json").read_text())
+            for e in stage.load_plan(prior)["run"]:
+                envelope(prior, e["label"], [], assign.get(e["label"], []), register_found=True,
+                         sources_read=["docs/privacy.md"], legal_commitment_breach=False)
+            run, _ = new_run(tmp, name="again", tier="critical", spec=changed)
+            run_dir.apply_ceiling(run, ceiling, root / "spec.md", "adm-20261208-aaaaaa")
+            rc, out = prepare(run, root, "--prior", str(prior))
+            self.assertEqual(rc, 0, out)
+            for label in ("codebase-verifier", "codex-frontier"):
+                self.assertEqual(out["delta"]["why"][label], "re-run: tier floor lane")
+            for label in ("legal-auditor", "codex-adversarial"):
+                self.assertIn(label, out["delta"]["rerun"])
+                self.assertFalse((run / "envelopes" / f"{label}.json").exists(), "the prior verdict is not copied")
+            rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("legal-auditor", [l["label"] for l in out["reviewLanes"]])
+            self.assertIn("codex-adversarial", out["codexLanes"])
+            for label in ("legal-auditor", "codex-adversarial"):
+                self.assertIn("Audit the whole current spec", run_dir.delta_block(run, label))
 
     def test_unseedable_prior_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:

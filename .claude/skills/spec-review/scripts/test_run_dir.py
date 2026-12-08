@@ -807,6 +807,50 @@ class ApplyCeilingTests(unittest.TestCase):
             refused = [d for d in p["ceiling"]["dropped"] if d["label"] == "fable-frontier-judge"]
             self.assertTrue(refused[0]["reason"].startswith("lanePlan add refused at tier standard: "), refused)
 
+    def test_apply_ceiling_lanes_max_counts_a_duplicated_add_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", add=["architecture-auditor", "architecture-auditor"],
+                                    reasons={"architecture-auditor": "listed twice"}, floorDomain="money")
+            p = run_dir.apply_ceiling(run, {"legal_lane": True, "lanes_max": 11}, spec)
+            dropped = [d["label"] for d in p["ceiling"]["dropped"]]
+            self.assertEqual(len(dropped), len(set(dropped)))
+            self.assertTrue(p["planned"] <= 11 or p["ceiling"].get("lanes_note"), (p["planned"], p["ceiling"]))
+
+    def test_apply_ceiling_legal_lane_adds_the_legal_auditor_and_never_cuts_it(self):
+        for tier, kw in (("critical", {"floorDomain": "money"}), ("standard", {}), ("hotfix", {})):
+            with tempfile.TemporaryDirectory() as tmp:
+                run, spec = ceiling_run(tmp, tier, **kw)
+                if tier != "critical":
+                    self.assertNotIn("legal-auditor", labels(run_dir.read_json(run / "plan.json")))
+                p = run_dir.apply_ceiling(run, {"legal_lane": True, "lanes_max": 0}, spec, "adm-20261208-aaaaaa")
+                self.assertIn("legal-auditor", labels(p), tier)
+                self.assertEqual(labels(p).count("legal-auditor"), 1, tier)
+                self.assertEqual((p["planned"], p["ceiling"]["lanes_after"]), (len(p["run"]), len(p["run"])), tier)
+                self.assertNotIn("legal-auditor", [s["label"] for s in p["skipped"]], tier)
+                self.assertNotIn("legal-auditor", [d["label"] for d in p["ceiling"]["dropped"]], tier)
+                self.assertTrue(p["laneReasons"]["legal-auditor"], tier)
+                if tier != "critical":
+                    self.assertNotIn("legal-auditor", labels(run_dir.apply_ceiling(run, {"legal_lane": False}, spec)), tier)
+
+    def test_apply_ceiling_never_cuts_codex_adversarial_at_critical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", floorDomain="money")
+            p = run_dir.apply_ceiling(run, {"review_tier": "critical", "lanes_max": 0}, spec)
+            self.assertIn("codex-adversarial", labels(p))
+            self.assertIn("protected lanes alone exceed lanes_max 0", p["ceiling"]["lanes_note"])
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "standard", add=["codex-adversarial"], reasons={"codex-adversarial": "one more view"})
+            p = run_dir.apply_ceiling(run, {"lanes_max": 0}, spec)
+            self.assertNotIn("codex-adversarial", labels(p), "protected only at critical")
+
+    def test_apply_ceiling_records_falsifiers_max_on_the_budget_at_every_tier(self):
+        for tier in ("standard", "hotfix"):
+            with tempfile.TemporaryDirectory() as tmp:
+                run, spec = ceiling_run(tmp, tier)
+                p = run_dir.apply_ceiling(run, {"falsifiers_max": 2}, spec)
+                self.assertEqual(p["budget"]["falsifiersMax"], 2, tier)
+                self.assertNotIn("falsifiersMax", run_dir.apply_ceiling(run, None, spec)["budget"], tier)
+
 
 if __name__ == "__main__":
     unittest.main()

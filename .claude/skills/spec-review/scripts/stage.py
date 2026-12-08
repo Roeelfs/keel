@@ -270,13 +270,18 @@ def build_delta(run, prior, plan):
     applied_ids = {m for u in prior_units if u.get("applied") is True for m in u["members"]}
     manifest = rd.load_manifest(str(run))
     assignments_prior = rd.read_json(prior / "assignments.json", {}) or {}
+    required = (plan.get("ceiling") or {}).get("required") or []
     rerun, carried, why = [], [], {}
     own_extra = {}
     for e in plan["run"]:
         label = e["label"]
         env, _ = rd.read_envelope(prior, label)
         reason = None
-        if e.get("floor"):
+        if label in required:
+            reason = "required by the admission ceiling"
+            own_extra[label] = ("### Required by the admission ceiling (overrides the re-review mode above)\n"
+                                "Audit the whole current spec, changed sections first. No prior verdict of yours is carried: report every finding that still holds.")
+        elif e.get("floor"):
             reason = "tier floor lane"
         elif protected(e, plan) and (mode == "delta" or set(rd.lane_gates(e)) & set(new_gates)):
             reason = "fired-gate lane" if mode == "delta" else "newly fired gate"
@@ -564,6 +569,8 @@ def admission_gate(run, a, checkpoint, override=None):
             c = plan.get("ceiling")
             if c:
                 lines.append(f"ceiling: tier {c['tier_before']} -> {c['tier_after']}, lanes {c['lanes_before']} -> {c['lanes_after']}"
+                             + (f"; added {', '.join(c['added'])}" if c.get("added") else "")
+                             + (f"; falsifier batches max {plan['budget']['falsifiersMax']}" if "falsifiersMax" in plan["budget"] else "")
                              + (f"; held by the floor ({c['floor_reason']})" if c.get("floor_reason") else "")
                              + (f"; {c['note']}" if c.get("note") else "") + (f"; {c['lanes_note']}" if c.get("lanes_note") else ""))
         append_receipt(run, dict(row, decision=decision, why=why))
@@ -918,10 +925,13 @@ def cmd_falsify_prep(a):
     if rc:
         return rd.emit(fp, False)
     notes.append(f"falsifier plan: {fp['totalUnits']} units ({fp['totalIds']} ids) in {len(fp['plan'])} batches")
+    if fp["unfalsified"]:
+        named = rd.unfalsified_units(rd.load_units(run))
+        notes.append("falsifiers_max 0: UNFALSIFIED (not confirmed): " + ", ".join(f"{u['id']} [{u['severity']}]" for u in named))
     st["falsifyBatches"] = fp["plan"]
     st["falsifyIds"] = fp["totalIds"]
     save_state(run, st)
-    return rd.emit({"ok": True, "mergeNeeded": False, "falsifyNeeded": bool(fp["plan"]), "notes": notes, "spend": spend_brief(sp),
+    return rd.emit({"ok": True, "mergeNeeded": False, "falsifyNeeded": bool(fp["plan"]), "unfalsified": fp["unfalsified"], "notes": notes, "spend": spend_brief(sp),
                     "falsifyArgs": {"stage": "falsify", "batches": [{"batch": b["batch"], "prompt": b["prompt"]} for b in fp["plan"]]}})
 
 
@@ -957,7 +967,9 @@ def report_prompt(run, plan, st, sp, a):
     rc, summ = sub(rd.cmd_summary, run=str(run), lanes=",".join(synth["ok"]), planned=",".join(labels))
     universe = len(rd.all_critical_major(run, rd.expand_labels(run, synth["ok"]), scoped=True))
     n = summ["falsifierDispatched"]
-    fals_line = f"{n} dispatched over {universe} CRITICAL/MAJOR — {summ['refuted']} REFUTED, {n - summ['refuted']} SURVIVES."
+    capped = rd.unfalsified_units(rd.load_units(run))
+    aside = " (falsifiers_max 0)" if capped else ""
+    fals_line = f"{n} dispatched over {universe} CRITICAL/MAJOR{aside} — {summ['refuted']} REFUTED, {n - summ['refuted']} SURVIVES."
     manifest_labels = [e["label"] for e in P["run"]] + [s["label"] for s in P["skipped"]] + [e["label"] for e in P["substitutes"] if e.get("substituteFor")]
     skipped_labels = [s["label"] for s in P["skipped"]] + [e["label"] for e in skip_subs]
     st["manifestLabels"], st["skippedLabels"] = manifest_labels, skipped_labels
@@ -982,6 +994,13 @@ def report_prompt(run, plan, st, sp, a):
         '- The Lane manifest section reproduces this table verbatim (a lane with status FAILED or DEAD keeps that status; verdict lines say "timed-out/<status> -- backfilled by <substitute>" where a substitute ran):',
         "| Lane | Status | Agent / model |", "|---|---|---|", *rows,
     ]
+    if capped:
+        lines.append("- The admission ceiling falsifiers_max 0 left the findings below with NO falsifier verdict. This OVERRIDES every rule above and the template for their ids: "
+                     "copy each status line verbatim under a '### Unfalsified findings' heading, and give each its own Carried obligations row (never shared with another finding) "
+                     "whose ID cell lists all its ids and whose Obligation cell is copied verbatim. Their ids appear NOWHERE else in the report: "
+                     "no finding table, consensus list, lane section, summary, decision or follow-on row.")
+        for u in capped:
+            lines += [rd.unfalsified_line(u), f"  Carried row: | {', '.join([u['id'], *u['members']])} | {rd.unfalsified_obligation(u)} | <proof> | <owner> | <YYYY-MM-DD> |"]
     if summ["hardStop"]:
         lines.append(f"- HARD STOP: open the report with a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}; no fixes until the founder decides.")
     every = [e["label"] for e in P["run"] if e.get("reportEveryFinding")]
@@ -1012,6 +1031,9 @@ def cmd_falsify_check(a):
     if s["falsifierDispatched"] != total:
         return rd.emit({"ok": False, "errors": [f"verdicts-per-id mismatch ({s['falsifierDispatched']} ids with verdicts vs {total})"]}, False)
     notes.append(f"falsifier wave: {len(st.get('falsifyBatches', []))} batches, {total} ids, {s['refuted']} ids REFUTED")
+    unfalsified = [u["id"] for u in rd.unfalsified_units(rd.load_units(run))]
+    if unfalsified:
+        notes.append(f"falsifiers_max 0: UNFALSIFIED (not confirmed): {', '.join(unfalsified)}")
     sp = spend_gate(run, "falsify-check")
     st["reviewPath"] = a.review_path or None
     brief, summ = report_prompt(run, plan, st, sp, a)
@@ -1020,7 +1042,7 @@ def cmd_falsify_check(a):
     save_state(run, st)
     if summ["hardStop"]:
         notes.append(f"HARD STOP surfaced in review-report.md ({', '.join(summ['hardStopReasons'])})")
-    return rd.emit({"ok": True, "redo": False, "reportArgs": {"stage": "report", "briefPath": str(brief_path), "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}, "counts": {"raw": s["raw"], "surviving": s["surviving"], "refuted": s["refuted"], "falsifierDispatched": total},
+    return rd.emit({"ok": True, "redo": False, "reportArgs": {"stage": "report", "briefPath": str(brief_path), "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}, "counts": {"raw": s["raw"], "surviving": s["surviving"], "refuted": s["refuted"], "falsifierDispatched": total, "unfalsified": unfalsified},
                     "hardStop": s["hardStop"], "hardStopReasons": s["hardStopReasons"], "notes": notes, "spend": spend_brief(sp)})
 
 
