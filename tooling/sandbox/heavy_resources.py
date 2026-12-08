@@ -29,9 +29,11 @@ class Policy:
     # Per-class override of max_rss_mb, keyed by job class (executable basename). Read ONLY through
     # heavy_runner.effective_rss_cap; absent = every class gets max_rss_mb.
     class_max_rss_mb: dict = field(default_factory=dict)
-    # Machine-governor fields (docs/specs/2026-09-29-machine-governor.md §5.5). Deleted 2026-11-15
-    # along with governor_mode/jev_admission if phase 1b has not been promoted by then.
-    governor_mode: str = 'shadow'  # 'shadow' | 'enforce'; no 'off' value — shadow enforces the fixed policy.
+    # After any admission, no other job is admitted until the newest one is this old or has reached
+    # its budget (heavy_runner.admission_gap). 0 disables the gap.
+    admission_gap_seconds: float = 30
+    # Machine-governor fields (docs/specs/2026-09-29-machine-governor.md §5.5). governor_mode and the
+    # wrapper broker were deleted 2026-12-08 at their sunset: the slot loop prices running jobs itself.
     jev_admission: str = 'shadow'  # 'shadow' | 'enforce'
     max_slots: int = 6  # governor-side ceiling for the D/JEV arbiter; MAX_SLOTS still bounds claim_slot.
     cheap_rss_seconds: float = 131072  # RSS x seconds gate for the +1 cheap-class slot (§5.2)
@@ -43,7 +45,6 @@ class Policy:
     admit_p_hi: float = 0.60
     admit_p_lo: float = 0.40
     saturation_deny: float = 3.5
-    broker_shells: tuple = ('bash', 'zsh', 'sh', 'dash')
     # CPU admission (2026-10-19: a game lagged at load 34.8 on 12 cores while the memory-only gate
     # admitted two ~300% CPU suites). 0 disables the load gate.
     max_load_per_core: float = 0.85
@@ -77,8 +78,8 @@ def load_policy():
     if unknown:
         raise ValueError('unknown resource policy fields: ' + ', '.join(sorted(unknown)))
     defaults = asdict(Policy())
-    string_fields = {'governor_mode', 'jev_admission'}
-    list_fields = {'broker_shells', 'protected_apps'}
+    string_fields = {'jev_admission'}
+    list_fields = {'protected_apps'}
     for key, value in values.items():
         if key in ('command_max_seconds', 'class_max_rss_mb'):
             continue
@@ -111,13 +112,11 @@ def load_policy():
         policy['poll_seconds'] = min(policy['poll_seconds'], float(os.environ['KEEL_HEAVY_POLL_SECONDS']))
     if 'KEEL_HEAVY_MIN_FREE_PERCENT' in os.environ:
         policy['min_free_percent'] = max(policy['min_free_percent'], float(os.environ['KEEL_HEAVY_MIN_FREE_PERCENT']))
-    if os.environ.get('KEEL_GOVERNOR_MODE') == 'shadow':  # may only move enforce -> shadow, never the reverse
-        policy['governor_mode'] = 'shadow'
     if any(not math.isfinite(value) for key, value in policy.items()
            if key not in string_fields and key not in list_fields):
         raise ValueError('resource policy values must be finite')
-    if policy['governor_mode'] not in ('shadow', 'enforce') or policy['jev_admission'] not in ('shadow', 'enforce'):
-        raise ValueError('governor_mode and jev_admission must be shadow or enforce')
+    if policy['jev_admission'] not in ('shadow', 'enforce'):
+        raise ValueError('jev_admission must be shadow or enforce')
     if not 1 <= policy['slots'] <= MAX_SLOTS or policy['slots'] % 1:
         raise ValueError(f'slots must be between 1 and {MAX_SLOTS}')
     policy['slots'] = int(policy['slots'])

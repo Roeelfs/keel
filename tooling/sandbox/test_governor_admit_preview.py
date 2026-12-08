@@ -116,23 +116,6 @@ class AdmitPreviewFunctionTests(unittest.TestCase):
         assert_contract(self, result)
         self.assertEqual(result['decision'], 'deny')
 
-    def test_a_cached_jev_verdict_can_flip_a_d_rule_deny_to_admit_without_a_live_call(self):
-        policy = Policy(slots=1, max_slots=1, jev_admission='enforce', governor_mode='enforce')
-        self.hold_slot(1)
-        write_record(self.heavy_dir / 'lease.1.json',
-                      {'job_id': 'j1', 'class': 'other-heavy', 'pgid': 999999999,
-                       'started': time.time(), 'cwd': None})
-        self.governor_dir.mkdir(parents=True, exist_ok=True)
-        (self.governor_dir / 'decision.other-heavy.json').write_text(json.dumps(
-            {'cached_at': time.time(), 'decision': {'admit': True, 'slots_now': 2, 'source': 'jev'}}))
-        calls = []
-        with mock.patch('governor.jev_client._default_http_post', side_effect=lambda *a, **k: calls.append(1)):
-            result = heavy_runner.admit_preview(self.heavy_dir, policy, 'other-heavy')
-        self.assertEqual(calls, [])  # never a fresh live call from the preview path
-        assert_contract(self, result)
-        self.assertEqual(result['decision'], 'admit')
-        self.assertEqual(result['source'], 'jev')
-
     def test_shadow_mode_reports_a_cached_jev_verdict_but_never_applies_it(self):
         # 2026-09-30: in shadow the slot loop admits only below policy.slots, so a preview that
         # applied JEV's admit promised a slot the loop would not give.

@@ -60,14 +60,12 @@ class LoadEvaluatorTests(unittest.TestCase):
         self.assertEqual(result['load']['running_jobs'], 0)
         self.assertEqual(result['load']['memory'], 'ok')
 
-    def test_cpu_pressure_deny_reason_is_present_in_shadow_and_enforce(self):
+    def test_cpu_pressure_is_the_deny_reason(self):
         self.machine(load1=14.2)
-        for mode in ('shadow', 'enforce'):
-            with self.subTest(mode=mode):
-                result = self.preview(Policy(min_free_percent=0, governor_mode=mode))
-                self.assertEqual(result['decision'], 'deny')
-                self.assertEqual(result['deny_reason'], 'cpu_pressure')
-                self.assertEqual(result['load']['cpu_reason'], 'cpu_pressure')
+        result = self.preview(Policy(min_free_percent=0))
+        self.assertEqual(result['decision'], 'deny')
+        self.assertEqual(result['deny_reason'], 'cpu_pressure')
+        self.assertEqual(result['load']['cpu_reason'], 'cpu_pressure')
 
     def test_memory_pressure_is_the_effective_blocker_and_cpu_is_still_observed(self):
         self.machine(load1=14.2)

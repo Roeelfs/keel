@@ -13,20 +13,17 @@ import tempfile
 from datetime import datetime, timezone
 
 SOURCE_ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(SOURCE_ROOT))
-from governor.broker import shim_sources  # noqa: E402 - needs SOURCE_ROOT on sys.path
 
 HOOK_SOURCE = SOURCE_ROOT.parents[1] / ".claude" / "hooks"
 CLAUDE_HOOKS = ("serialize-heavy-ops.py", "heavy_command.py")
 GOVERNOR_MODULES = tuple(
     "governor/" + name for name in
-    ("__init__.py", "state.py", "snapshot.py", "admission.py", "jev_client.py", "broker.py",
+    ("__init__.py", "state.py", "snapshot.py", "admission.py", "jev_client.py",
      "act.py", "context.py", "registry.py", "inventory.py"))  # docs/specs/2026-09-29-machine-governor.md phase 1
 RUNTIME_FILES = ("with-heavy-lock", "heavy_resources.py", "heavy_runner.py", "heavy_node.cjs",
                   "heavy_child.py", "keel_test_tmpdir.py", *GOVERNOR_MODULES)
 RESOURCE_SCRIPT = "serialize-heavy-ops.py"
 LAUNCHER = "with-heavy-lock"
-SHIM_DIR = "shims"  # heavy_runner's broker puts <runtime>/shims first on a wrapper's PATH
 
 def load_json(path, default):
     if not path.exists(): return default
@@ -128,7 +125,7 @@ def atomic_bytes(path, content, executable=False):
     temporary.chmod(0o700 if executable else 0o600); os.replace(temporary, path)
 
 def file_current(source, destination, executable=False, content=None):
-    """`content` is a rendered file (the launcher, a shim): only a regular copy of exactly those bytes is current."""
+    """`content` is a rendered file (the launcher): only a regular copy of exactly those bytes is current."""
     if content is None:
         # A destination linked to this very source is the intended state (one owner, consumed by symlink):
         # replacing it with a copy would recreate the second copy the link exists to remove.
@@ -156,13 +153,10 @@ def launcher_bytes(python):
 
 def rendered_runtime(python):
     """{name: (source, rendered bytes or None)} for every runtime file; None means a byte copy of the source."""
-    files = {name: (SOURCE_ROOT / name, launcher_bytes(python) if name == LAUNCHER else None) for name in RUNTIME_FILES}
-    files.update({SHIM_DIR + "/" + name: (SOURCE_ROOT / "governor" / "broker.py", text.encode())
-                  for name, text in shim_sources().items()})
-    return files
+    return {name: (SOURCE_ROOT / name, launcher_bytes(python) if name == LAUNCHER else None) for name in RUNTIME_FILES}
 
 def runtime_executable(name):
-    return name == LAUNCHER or name.startswith(SHIM_DIR + "/")
+    return name == LAUNCHER
 
 def validate_sources():
     files = [*(HOOK_SOURCE / name for name in CLAUDE_HOOKS), *(SOURCE_ROOT / name for name in RUNTIME_FILES)]

@@ -156,7 +156,7 @@ class InstallerTests(unittest.TestCase):
             probe = subprocess.run(
                 [os.sys.executable, "-c",
                  "import sys; sys.path.insert(0, '.'); "
-                 "from governor import admission, snapshot, jev_client, broker, act, context, registry; "
+                 "from governor import admission, snapshot, jev_client, act, context, registry; "
                  "import keel_test_tmpdir; from heavy_runner import child_environment; "
                  "from heavy_resources import Policy; "
                  "assert child_environment(Policy(), 'job', ['wt-verify.sh'])['TMPDIR'] == '/internal'"],
@@ -198,17 +198,15 @@ class InstallerTests(unittest.TestCase):
             wrapper = home / ".local/bin/with-heavy-lock"; wrapper.unlink(); wrapper.symlink_to(installer.SOURCE_ROOT / "with-heavy-lock")
             self.assertFalse(installer.valid_wrapper_target(wrapper, runtime))  # the source-symlinked shape is gone
 
-    def test_the_ts7_shim_resolves_from_the_installed_root(self):
+    def test_classify_resolves_heavy_command_from_the_installed_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             installer.install(home, True)
-            shims = home.resolve() / ".keel" / "resource-hooks" / "shims"
-            self.assertTrue(os.access(shims / "tsc7", os.X_OK))
-            # No real tsc7 on PATH: the shim must import governor.broker (and heavy_command) from the
-            # installed root before it looks the binary up, so this message proves the imports resolved.
-            probe = subprocess.run([os.sys.executable, str(shims / "tsc7"), "--noEmit"], capture_output=True, text=True,
-                                   cwd=tmp, env={**os.environ, "HOME": str(home), "PATH": str(shims)})
-            self.assertNotEqual(probe.returncode, 0)
-            self.assertIn("governor shim: tsc7 not found on PATH outside the shim directory", probe.stderr)
+            launcher = home.resolve() / ".keel" / "resource-hooks" / "with-heavy-lock"
+            # The installed launcher finds heavy_command in ~/.claude/hooks, not in the source tree.
+            probe = subprocess.run([str(launcher), "--classify", "--", "tsc7", "--noEmit"], capture_output=True,
+                                   text=True, cwd=tmp, env={**os.environ, "HOME": str(home)})
+            self.assertEqual((probe.returncode, probe.stdout.strip()), (0, "heavy"), probe.stderr)
+            self.assertFalse((home / ".keel" / "resource-hooks" / "shims").exists())
 
 if __name__ == "__main__": unittest.main(verbosity=2)

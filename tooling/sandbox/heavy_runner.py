@@ -214,17 +214,80 @@ def evaluate_load(directory, policy, running_jobs, memory_reason=None, memory='u
     return {'blocker': memory_reason or cpu['reason'], 'load': load}
 
 
-def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, reserve_mb=0.0,
-               job_class=None):
+def running_leases(directory, slots, table=None):
+    """`{class, budget_mb, rss_mb, claimed_ns}` per held slot, read fresh (never cached).
+
+    `budget_mb` and `claimed_ns` are written by `claim_slot` the moment a job is admitted, before
+    it has used any memory, so a job admitted 0 ms ago is priced at its full class p90. `rss_mb` is
+    the job's session RSS now (0 for a claimed job whose child has not started, or when `ps`
+    fails: an unknown RSS reserves the full budget). An unreadable lease counts as a job with no
+    recorded budget.
+    """
+    if table is None and slots:
+        try:
+            table = processes()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            table = {}
+    result = []
+    for slot in slots:
+        try:
+            lease = read_record(lease_path(directory, slot)) or {}
+        except (OSError, ValueError):
+            lease = {}
+        members = job_members(lease.get('pgid'), lease.get('leader_identity'), table)
+        result.append({'class': lease.get('executable'), 'budget_mb': lease.get('budget_mb'),
+                       'rss_mb': sum(p.rss_mb for p in members), 'claimed_ns': lease.get('claimed_ns')})
+    return result
+
+
+def admission_gap(policy, running, now_ns=None):
+    """'admission_gap' while the newest admitted job is under `admission_gap_seconds` old AND has
+    not yet reached its budget, else None.
+
+    Free memory and load1 lag a just-started job (2026-12-08: three wt-setup jobs queued in one
+    burst all passed one clean reading and started in the same second; load1 hit 69 on 12 cores
+    and one was killed for memory pressure). Spacing admissions lets each job show up in those
+    readings before the next is priced against them.
+    """
+    if not policy.admission_gap_seconds:
+        return None
+    now_ns = time.time_ns() if now_ns is None else now_ns
+    claimed = [job for job in running if job.get('claimed_ns')]
+    if not claimed:
+        return None
+    newest = max(claimed, key=lambda job: job['claimed_ns'])
+    young = now_ns - newest['claimed_ns'] < policy.admission_gap_seconds * 1e9
+    grown = newest.get('budget_mb') and newest['rss_mb'] >= newest['budget_mb']
+    return 'admission_gap' if young and not grown else None
+
+
+def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job_class=None, job_id=None,
+               owner=None):
     """Claim an eligible slot when queue position fits the remaining total-job ceiling.
 
     Returns (stream, slot) or (None, reason). Only slots at or below policy.slots are eligible;
     live jobs in every slot consume capacity, including descendants of killed supervisors.
+
+    Every admission input about running jobs is read here, under the slot locks: their reserve
+    (unreached budget, `admission.reserve_mb`) and the admission gap. On success the claimed
+    slot's lease is written at once with this job's budget, so the next claimer prices it even
+    though it has not used any memory yet.
+
+    The whole check-and-write runs under `admission.lock`, so two claimers never price the host
+    from the same reading (2026-12-08: two burst claimers 15 ms apart both saw no young lease).
+    The lock is never waited on: a claimer that finds it held defers as `resource_busy` and
+    retries on its next poll, so a stopped claimer cannot wedge the queue past its deadline.
     """
+    from governor import admission
     free = []
     orphaned = 0
     low_orphans = 0
+    gate = (directory / 'admission.lock').open('a')
     try:
+        try:
+            fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None, 'resource_busy'
         for slot in range(1, MAX_SLOTS + 1):
             stream = slot_path(directory, slot).open('a')
             try:
@@ -244,21 +307,34 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, res
             after_orphans = min(len(eligible) + low_orphans, policy.slots - held + orphaned)
             return None, 'previous_job_alive' if position <= after_orphans else 'resource_busy'
         others_held = held > 0
+        free_slots = {number for _, number in free}
+        running = running_leases(directory, [n for n in range(1, MAX_SLOTS + 1) if n not in free_slots])
         stream, slot = eligible[0]
         free = [(other, number) for other, number in free if number != slot]
         for other, _ in free:
             other.close()
         free = []
-        memory_reason = pressure_reason(policy, others_held, budget_mb=budget_mb, jev_admit=jev_admit,
-                                        reserve_mb=reserve_mb, job_class=job_class)
-        reason = evaluate_load(directory, policy, held, memory_reason)['blocker']
+        cap = effective_rss_cap(job_class, policy)
+        budget = min(budget_mb or cap, cap)
+        memory_reason = pressure_reason(policy, others_held, budget_mb=budget, jev_admit=jev_admit,
+                                        reserve_mb=admission.reserve_mb(running, {}), job_class=job_class)
+        reason = admission_gap(policy, running) or evaluate_load(directory, policy, held, memory_reason)['blocker']
         if reason:
             stream.close()
             return None, reason
+        try:
+            owner_fields = {'supervisor_pid': owner.pid, 'supervisor_identity': owner.identity} if owner else {}
+            write_record(lease_path(directory, slot), {'job_id': job_id, 'executable': job_class, 'slot': slot,
+                                                       'budget_mb': budget, 'claimed_ns': time.time_ns(),
+                                                       **owner_fields})
+        except OSError:
+            stream.close()  # Never admit a job the next claimer cannot price.
+            raise
         return stream, slot
     finally:
         for stream, _ in free:
             stream.close()
+        gate.close()
 
 
 def announce_disk_reclaim(directory, command, policy):
@@ -349,11 +425,11 @@ def queue_position(live, ticket, fresh_after):
 
 
 def job_budget(command, policy):
-    """(budget_mb, reserve_mb): this job's class p90 RSS capped at `effective_rss_cap`, and the running
-    jobs' not-yet-reached peak (rule D's reserve), from ONE snapshot.
+    """This job's class p90 RSS capped at `effective_rss_cap`, in MiB.
 
     An unmodeled class (fewer than 10 completions; `class_row` falls back to `other-heavy`) or any
-    read failure keeps the conservative flat effective cap and a zero reserve. Never raises.
+    read failure keeps the conservative flat effective cap. Never raises. The running jobs' reserve
+    is not read here: `claim_slot` reads it fresh under the slot locks.
     """
     try:
         from governor import admission
@@ -365,12 +441,9 @@ def job_budget(command, policy):
         p90 = admission.class_row(stats, job_class).get('rss_p90_mb')
         cap = effective_rss_cap(job_class, policy)
         budget = min(float(p90), cap) if p90 else cap
-        return budget, admission.reserve_mb(snapshot.get('leases') or [], stats)
+        return budget
     except Exception:  # noqa: BLE001 - a budget read failure must fall back, never block admission
-        return effective_rss_cap(job_class_of(command), policy), 0.0
-
-
-RESERVE_REFRESH_S = 5  # running jobs' unreached peak moves slowly; poll_seconds is 0.5
+        return effective_rss_cap(job_class_of(command), policy)
 
 
 def jev_admits(command, policy):
@@ -417,7 +490,7 @@ def acquire(directory, policy, job_id, command):
           executable=Path(command[0]).name, args=event_args(command),
           wait_seconds=policy.wait_seconds, caller=caller_runtime())
     progress_at = None
-    budget_mb, reserve_mb, reserve_at = None, 0.0, 0.0  # class p90 RSS + running jobs' unreached peak
+    budget_mb = None  # this job's class p90 RSS, read once on first reaching the front
     last_consult = time.monotonic()  # the first JEV consult starts with the first QUEUED line
     handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     def interrupted(signum, _frame):
@@ -440,13 +513,12 @@ def acquire(directory, policy, job_id, command):
             position = queue_position(live, ticket, inventory.fresh_after(policy))
             reason = 'resource_busy'
             if position <= policy.slots:  # A waiter behind every slot's worth of waiters cannot be next.
-                if budget_mb is None or time.monotonic() >= reserve_at:
-                    budget_mb, reserve_mb = job_budget(command, policy)
-                    reserve_at = time.monotonic() + RESERVE_REFRESH_S
+                if budget_mb is None:
+                    budget_mb = job_budget(command, policy)
                 jev_admit = jev_admits(command, policy)
                 stream, claimed = claim_slot(directory, policy, position, budget_mb=budget_mb,
-                                             jev_admit=jev_admit, reserve_mb=reserve_mb,
-                                             job_class=job_class_of(command))
+                                             jev_admit=jev_admit, job_class=job_class_of(command),
+                                             job_id=job_id, owner=owner)
                 if stream:
                     if jev_admit:
                         invalidate_jev_admit(command)  # one admit = one job
@@ -711,7 +783,9 @@ def run_job(command, directory, policy, job_id, stream, slot):
     for sig in original_handlers:
         signal.signal(sig, interrupted)
     try:
-        owner = processes()[os.getpid()]
+        # claim_slot wrote the budget, claim time and this supervisor's identity (read by acquire before
+        # the claim): no `ps` runs between admission and the job's start.
+        claimed = read_record(lease_path(directory, slot)) or {}
         bootstrap = Path(__file__).resolve().with_name('heavy_child.py')
         if not bootstrap.is_file():
             raise ValueError('job startup gate is missing')
@@ -721,9 +795,11 @@ def run_job(command, directory, policy, job_id, stream, slot):
                                  pass_fds=(gate_read,))
         os.close(gate_read)
         gate_read = None
-        # The child is session and group leader: pgid and session id are both its pid.
-        lease = {'job_id': job_id, 'supervisor_pid': owner.pid,
-                 'supervisor_identity': owner.identity, 'pgid': child.pid,
+        # The child is session and group leader: pgid and session id are both its pid. The budget and
+        # claim time claim_slot recorded stay on the lease: the next claimer prices this job by them.
+        lease = {'budget_mb': claimed.get('budget_mb'), 'claimed_ns': claimed.get('claimed_ns'), 'job_id': job_id,
+                 'supervisor_pid': claimed.get('supervisor_pid'),
+                 'supervisor_identity': claimed.get('supervisor_identity'), 'pgid': child.pid,
                  'cwd': os.getcwd(), 'executable': Path(command[0]).name, 'slot': slot}
         # The start time orders jobs for run-time pressure; the started event already has its own `ts`.
         job = Job(child.pid, lease_path(directory, slot), {**lease, 'started_ns': time.time_ns()})
@@ -771,37 +847,6 @@ def run_job(command, directory, policy, job_id, stream, slot):
             signal.signal(sig, handler)
 
 
-def run_broker_if_wrapper(directory, policy, command):
-    """Runs `command` with no slot when it is a top-level shell/`.sh` wrapper (spec §6).
-
-    Only reached in `governor_mode=enforce` (§13's rollout marks the broker phase-1, not shadow).
-    Returns the exit code, or None when `command` is not a wrapper (the caller falls through to
-    the normal `acquire()` path).
-    """
-    from governor.broker import is_wrapper
-
-    if not is_wrapper(command, policy, cwd=working_directory()):
-        return None
-    shim_dir = account_home() / '.keel' / 'resource-hooks' / 'shims'
-    env = {**os.environ, 'PATH': str(shim_dir) + os.pathsep + os.environ.get('PATH', '')}
-    env = test_tmpdir_environment(env, command)
-    started = time.monotonic()
-    event(directory, 'broker_started', executable=Path(command[0]).name, args=event_args(command),
-          cwd=working_directory())
-    child = subprocess.Popen(command, env=env, start_new_session=True)
-    try:
-        code = child.wait(timeout=command_seconds(policy, command))
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-        code = child.wait(timeout=10)
-    event(directory, 'broker_completed', executable=Path(command[0]).name, exit_code=code,
-          duration_seconds=round(time.monotonic() - started, 1))
-    return code
-
-
 # Probes whose unknown never gates the preview: hang reports feed only the shadow-only app_hang floor.
 PREVIEW_UNNEEDED_PROBES = frozenset({'hang_reports'})
 
@@ -819,10 +864,13 @@ def preview_pressure(directory, policy, snapshot, running_jobs, job_class):
     from governor import admission
 
     unknown = sorted(set(snapshot.get('unknown') or ()) - PREVIEW_UNNEEDED_PROBES)
+    running = running_leases(directory, inventory.held_slots(directory))
     memory_reason = None if 'memory' in unknown else pressure_reason(
-        policy, running_jobs >= 1, job_class=admission.canonical_class(job_class))
+        policy, running_jobs >= 1, job_class=admission.canonical_class(job_class),
+        reserve_mb=admission.reserve_mb(running, {}))
     memory = 'unknown' if 'memory' in unknown else ('pressure' if memory_reason else 'ok')
-    evaluation = evaluate_load(directory, policy, running_jobs, memory_reason, memory, log=True)
+    evaluation = evaluate_load(directory, policy, running_jobs, memory_reason or admission_gap(policy, running),
+                               memory, log=True)
     if 'error' in evaluation['load']:
         unknown.append('cpu_state')
     fired = admission.floors_fired(snapshot, policy)
@@ -880,18 +928,11 @@ def admit_preview(directory, policy, job_class):
         source, slots_now, admit = 'd_rule', d_result['slots_now'], d_result['admit']
         if not floors:
             cached_jev = jev_client._cached_decision(governor_dir, job_class, time.time(), policy.decision_ttl_s)
-        if policy.governor_mode != 'enforce':
-            # Shadow: the slot loop admits only below the fixed `policy.slots` with no pressure
-            # (the fast path above), so anything else really queues. Rule D and JEV are reported
-            # for grading, never applied -- a preview that promised an admit the loop will not
-            # honor would keep verify local behind a queue it never priced.
-            decision, source, slots_now = 'deny', 'shadow_queue', policy.slots
-        else:
-            if cached_jev is not None and policy.jev_admission == 'enforce':
-                admit = cached_jev.get('admit', admit)
-                slots_now = cached_jev.get('slots_now', slots_now)
-                source = cached_jev.get('source', 'jev_cache')
-            decision = 'admit' if (admit and not floors) else 'deny'
+        # The slot loop admits only below the fixed `policy.slots` with no pressure (the fast path
+        # above), so anything else really queues. Rule D and JEV are reported for grading, never
+        # applied -- a preview that promised an admit the loop will not honor would keep verify
+        # local behind a queue it never priced. 'shadow_queue' is verify-route's contract value.
+        decision, source, slots_now = 'deny', 'shadow_queue', policy.slots
 
     if decision == 'admit':
         eta_wait_p90_s = 0.0
@@ -932,13 +973,26 @@ def admit_preview(directory, policy, job_class):
             'jev': cached_jev, 'pressure': pressure}
 
 
+def custom_rules(home=None):
+    """`~/.keel/resource-commands.json`, the classifier hook's custom heavy-command rules ({} when absent or invalid)."""
+    path = (home or Path(os.path.expanduser('~/.keel'))) / 'resource-commands.json'
+    try:
+        value = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def classify_argv(argv):
     """`--classify -- <argv>`: the classifier hook's verdict for one argv.
 
     Read-only: no policy load, no state directory, no lease, no queue ticket. Custom rules come
     from the same `resource-commands.json` the hook reads, so the two can never disagree.
     """
-    from governor.broker import custom_rules  # puts the hooks directory (heavy_command) on sys.path
+    # <keel>/.claude/hooks from the source tree, ~/.claude/hooks from the installed ~/.keel/resource-hooks.
+    hooks = str(Path(__file__).resolve().parents[2] / '.claude' / 'hooks')
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
     from heavy_command import inspect_words
     rules = {name: verbs for name, verbs in custom_rules().items() if name != 'background_required'}
     return inspect_words(list(argv), rules, working_directory()) is not None
@@ -998,10 +1052,6 @@ def main():
         if valid_lease(directory):
             os.execvpe(command[0], command, child_environment(policy, os.environ['KEEL_HEAVY_JOB_ID'], command))
         policy = cap_wait_for_codex(policy)
-        if policy.governor_mode == 'enforce':
-            broker_result = run_broker_if_wrapper(directory, policy, command)
-            if broker_result is not None:
-                return broker_result
         job_id = uuid.uuid4().hex
         announce_disk_reclaim(directory, command, policy)
         try:

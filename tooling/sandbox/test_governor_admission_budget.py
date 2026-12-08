@@ -101,7 +101,7 @@ class AdmitIsOneJobTests(JevAdmitsTests):
     def test_a_jev_admitted_claim_invalidates_the_cache(self):
         self._cache({'admit': True, 'source': 'jev'})
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(heavy_runner, 'job_budget', return_value=(1000.0, 0.0)), \
+                mock.patch.object(heavy_runner, 'job_budget', return_value=1000.0), \
                 mock.patch.object(heavy_runner, 'claim_slot', return_value=('stream', 1)):
             stream, slot = heavy_runner.acquire(Path(tmp), Policy(jev_admission='enforce'), 'job1', ['pnpm'])
         self.assertEqual(slot, 1)
@@ -111,7 +111,7 @@ class AdmitIsOneJobTests(JevAdmitsTests):
 class BudgetAndBackfillTests(unittest.TestCase):
     def test_a_budget_read_failure_falls_back_to_max_rss(self):
         with mock.patch('governor.snapshot.take', side_effect=RuntimeError('boom')):
-            self.assertEqual(heavy_runner.job_budget(['pnpm'], Policy()), (6144.0, 0.0))
+            self.assertEqual(heavy_runner.job_budget(['pnpm'], Policy()), 6144.0)
 
     def test_a_yielding_ticket_ahead_does_not_count_toward_position(self):
         with tempfile.TemporaryDirectory() as tmp:

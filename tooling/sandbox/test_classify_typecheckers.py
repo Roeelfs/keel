@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest import mock
 
 import heavy_runner
-from governor import broker
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / '.claude' / 'hooks'))
@@ -40,12 +39,6 @@ class TypecheckerClassificationTests(unittest.TestCase):
     def test_classify_is_a_read_only_with_heavy_lock_verb(self):
         self.assertIsNone(heavy_command.background_required('with-heavy-lock --classify -- tsc',
                                                             {'with-heavy-lock': ['*']}))
-
-    def test_shims_cover_every_typechecker(self):
-        for name in heavy_command.TYPECHECKERS:
-            with self.subTest(name=name):
-                self.assertIn(name, broker.SHIMMED_NAMES)
-                self.assertTrue(broker.shim_is_heavy(name, []))
 
 
 class ClassifyVerbTests(unittest.TestCase):

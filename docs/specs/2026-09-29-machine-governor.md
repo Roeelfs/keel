@@ -189,7 +189,7 @@ admit_D      = no floor fires AND running < slots_now_D
 
 | Field | Default | Note |
 |---|---|---|
-| `governor_mode` | `shadow` (`shadow` \| `enforce`) | **Deleted on 2026-11-15.** After that date the governor is the only behavior and a rollback is `git revert` of the keel commit. If phase 1 has not been promoted by then, the governor code is deleted instead. `KEEL_GOVERNOR_MODE` may only move enforce → shadow and is deleted with the field. There is no `off` value: `shadow` enforces today's fixed policy verbatim. |
+| `governor_mode` | `shadow` (`shadow` \| `enforce`) | **Deleted on 2026-11-15.** After that date the governor is the only behavior and a rollback is `git revert` of the keel commit. If phase 1 has not been promoted by then, the governor code is deleted instead. `KEEL_GOVERNOR_MODE` may only move enforce → shadow and is deleted with the field. There is no `off` value: `shadow` enforces today's fixed policy verbatim. **Outcome 2026-12-08:** never promoted, so deleted with `broker_shells`, the wrapper broker and its PATH shims; the slot loop now prices running jobs by the budget their lease carries from claim time, plus an `admission_gap_seconds` spacing (`tooling/sandbox/test_burst_admission.py`). |
 | `jev_admission` | `shadow` (`shadow` \| `enforce`) | Same deletion date. See §5.4. |
 | `max_slots` | 6 | Governor-side ceiling for the D/JEV arbiter on the contended path. **Not a full replacement for `MAX_SLOTS = 4`** (`heavy_resources.py:13`) -- that constant still bounds the fast-path `claim_slot` loop; the rename to one policy-driven ceiling is a real gap, not done in this change (§13). `§12.2` lock-only replay (unbuilt) would show whether the peak RSS sum at k=6 fits in RAM. |
 | `cheap_rss_seconds` | 131072 | §5.2 |

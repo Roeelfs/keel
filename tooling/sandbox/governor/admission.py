@@ -34,14 +34,17 @@ def class_row(class_stats, job_class):
 
 
 def reserve_mb(leases, class_stats):
-    """Sum, over live leases, of each job's not-yet-reached peak (§5.2)."""
+    """Sum, over live leases, of each job's not-yet-reached peak (§5.2).
+
+    A job's peak is the `budget_mb` its lease recorded at admission (heavy_runner.claim_slot), else
+    its class p90 from `class_stats`. A lease with neither adds nothing.
+    """
     total = 0.0
     for lease in leases:
-        row = class_row(class_stats, lease.get('class'))
-        p90 = row.get('rss_p90_mb')
-        if p90 is None:
+        peak = lease.get('budget_mb') or class_row(class_stats, lease.get('class')).get('rss_p90_mb')
+        if peak is None:
             continue
-        total += max(0.0, p90 - lease.get('rss_mb', 0.0))
+        total += max(0.0, peak - lease.get('rss_mb', 0.0))
     return total
 
 

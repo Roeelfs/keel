@@ -61,7 +61,10 @@ SCRIPTED_PROCESSES = (
     "_real_processes = heavy_resources.processes\n"
     "def _scripted_processes(path=Path(%r), lease=Path(%r), limit=%r):\n"
     "    failures = json.loads(path.read_text())['failures']\n"
-    "    if lease.exists() and failures < limit:\n"
+    # Fail only during supervision: claim_slot writes a provisional lease at admission, and the
+    # supervisor publishes `pgid` once the job's child exists.
+    "    published = lease.exists() and 'pgid' in json.loads(lease.read_text() or '{}')\n"
+    "    if published and failures < limit:\n"
     "        path.write_text(json.dumps({'failures': failures + 1}))\n"
     "        raise subprocess.TimeoutExpired(['ps'], 5)\n"
     "    return _real_processes()\n"
@@ -85,7 +88,7 @@ class ResourceBudgetTests(unittest.TestCase):
         self.state = os.path.join(self.tmp.name, ".keel", "heavy.slots")
         os.makedirs(os.path.dirname(self.state))
         with open(os.path.join(self.tmp.name, ".keel", "resource-policy.json"), "w") as handle:
-            json.dump({"min_free_percent": 0, "max_load_per_core": 0, "protected_apps": []}, handle)
+            json.dump({"min_free_percent": 0, "max_load_per_core": 0, "admission_gap_seconds": 0, "protected_apps": []}, handle)
         self.wrapper = isolated_wrapper(self.tmp.name)
         self.children = []
 
@@ -313,7 +316,7 @@ class ResourceBudgetTests(unittest.TestCase):
 
     def write_policy(self, **values):
         with open(os.path.join(self.tmp.name, ".keel", "resource-policy.json"), "w") as handle:
-            json.dump({"min_free_percent": 0, "max_load_per_core": 0, "protected_apps": [], **values}, handle)
+            json.dump({"min_free_percent": 0, "max_load_per_core": 0, "admission_gap_seconds": 0, "protected_apps": [], **values}, handle)
 
     def tickets(self):
         queue = os.path.join(self.state, "queue")
@@ -671,7 +674,13 @@ class ResourceBudgetTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=10)
         self.assertEqual(refused.returncode, 75, refused.stderr)
         self.assertIn("DEFERRED (memory_pressure)", refused.stderr)
-        self.free_memory(70)  # 70 - 37.5 leaves 32.5% free.
+        # The first job has not grown into its budget, so its unreached 6144 MiB is reserved too:
+        # 96 - 37.5 (this job) - ~37.4 (the first job's reserve) leaves just over 20% free.
+        self.free_memory(70)
+        still_refused = self.invoke(["true"], env=self.env(KEEL_HEAVY_WAIT_MAX="0.3"),
+                                    capture_output=True, text=True, timeout=10)
+        self.assertEqual(still_refused.returncode, 75, still_refused.stderr)
+        self.free_memory(96)
         admitted = self.invoke(["true"], capture_output=True, text=True, timeout=10)
         self.assertEqual(admitted.returncode, 0, admitted.stderr)
         self.release(first, release_first)

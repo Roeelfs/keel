@@ -59,11 +59,11 @@ class AdmissionSitesTests(unittest.TestCase):
         snapshot = {'class_stats': {'wt-verify.sh': {'n': 40, 'rss_p90_mb': 7000.0},
                                     'vitest': {'n': 40, 'rss_p90_mb': 7000.0}}, 'leases': []}
         with mock.patch('governor.snapshot.take', return_value=snapshot):
-            self.assertEqual(heavy_runner.job_budget(['wt-verify.sh'], policy), (7000.0, 0.0))
-            self.assertEqual(heavy_runner.job_budget(['vitest'], policy), (6144.0, 0.0))
+            self.assertEqual(heavy_runner.job_budget(['wt-verify.sh'], policy), 7000.0)
+            self.assertEqual(heavy_runner.job_budget(['vitest'], policy), 6144.0)
         with mock.patch('governor.snapshot.take', side_effect=RuntimeError('boom')):
-            self.assertEqual(heavy_runner.job_budget(['wt-verify.sh'], policy), (8192.0, 0.0))
-            self.assertEqual(heavy_runner.job_budget(['vitest'], policy), (6144.0, 0.0))
+            self.assertEqual(heavy_runner.job_budget(['wt-verify.sh'], policy), 8192.0)
+            self.assertEqual(heavy_runner.job_budget(['vitest'], policy), 6144.0)
 
     def test_admit_preview_prices_the_canonical_class(self):
         # A synthetic preview class maps to the executable the policy entry is keyed by.

@@ -14,7 +14,7 @@ from heavy_resources import Policy
 class PolicyDefaultsTests(unittest.TestCase):
     def test_defaults_match_the_spec_table(self):
         p = Policy()
-        self.assertEqual(p.governor_mode, 'shadow')
+        self.assertEqual(p.admission_gap_seconds, 30)
         self.assertEqual(p.jev_admission, 'shadow')
         self.assertEqual(p.max_slots, 6)
         self.assertEqual(p.cheap_rss_seconds, 131072)
@@ -32,18 +32,17 @@ class PolicyDefaultsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
                 heavy_resources, 'account_home', return_value=Path(tmp)):
             (Path(tmp) / '.keel').mkdir()
-            (Path(tmp) / '.keel' / 'resource-policy.json').write_text(json.dumps({'governor_mode': 'off'}))
+            (Path(tmp) / '.keel' / 'resource-policy.json').write_text(json.dumps({'jev_admission': 'off'}))
             with self.assertRaises(ValueError):
                 heavy_resources.load_policy()
 
-    def test_env_var_may_only_move_enforce_to_shadow(self):
+    def test_the_deleted_governor_mode_is_an_unknown_field(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
                 heavy_resources, 'account_home', return_value=Path(tmp)):
             (Path(tmp) / '.keel').mkdir()
             (Path(tmp) / '.keel' / 'resource-policy.json').write_text(json.dumps({'governor_mode': 'enforce'}))
-            with mock.patch.dict(os.environ, {'KEEL_GOVERNOR_MODE': 'shadow'}):
-                self.assertEqual(heavy_resources.load_policy().governor_mode, 'shadow')
-            self.assertEqual(heavy_resources.load_policy().governor_mode, 'enforce')
+            with self.assertRaises(ValueError):
+                heavy_resources.load_policy()
 
     def test_unknown_field_is_still_rejected(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(

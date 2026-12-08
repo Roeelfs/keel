@@ -105,7 +105,7 @@ def hang_reports_recent(unknown, log_dir=None, now=None):
 
 
 def leases(heavy_directory):
-    """`{slot, job_id, class, age_s, rss_mb, members}` per lease in a held slot (§4).
+    """`{slot, job_id, class, age_s, rss_mb, budget_mb, members}` per lease in a held slot (§4).
 
     Held is the shared inventory's rule (`inventory.held_slots`): a zero-member lease in an
     unlocked slot is a finished job, never a running one.
@@ -135,7 +135,7 @@ def leases(heavy_directory):
         if started is None:
             started = (started_ns / 1e9) if started_ns else now
         result.append({'slot': slot, 'job_id': lease.get('job_id'), 'class': job_class,
-                        'age_s': max(0, now - started), 'rss_mb': rss_mb,
+                        'age_s': max(0, now - started), 'rss_mb': rss_mb, 'budget_mb': lease.get('budget_mb'),
                         'members': members, 'cwd': lease.get('cwd')})
     return result
 
