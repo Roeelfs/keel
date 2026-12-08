@@ -16,7 +16,7 @@ Run-dir contract (all paths under <run>):
   lanes/       <lane>.md          full findings, written by the lane
   envelopes/   <lane>.json        {lane, answered_questions, findings[]}
   falsifiers/  <id>.md <id>.json
-  report.md
+  review-report.md
 
 Every subcommand prints ONE JSON object on stdout; exit 1 means the stage must
 fail (the JSON carries `errors`).
@@ -1089,20 +1089,20 @@ def cmd_check_report(a):
     sys.path.insert(0, str(SKILL_DIR / "scripts"))
     import validate_review_report as vrr
 
-    report = run / "report.md"
+    report = run / "review-report.md"
     errors = []
     if not report.is_file():
-        return emit({"ok": False, "errors": ["report.md missing"]}, False)
+        return emit({"ok": False, "errors": ["review-report.md missing"]}, False)
     text = report.read_text(encoding="utf-8")
     if len(text) < 500:
-        errors.append("report.md is under 500 chars -- synthesis did not write the report")
+        errors.append("review-report.md is under 500 chars -- synthesis did not write the report")
     ok, failures, _ = vrr.validate(text)
     errors += [f"validator: {f}" for f in failures]
     labels = expand_labels(run, csv(a.lanes))
     cm = all_critical_major(run, labels)
     for f in cm:
         if not re.search(r"(?<![A-Za-z0-9-])" + re.escape(f["id"]) + r"(?![A-Za-z0-9])", text):
-            errors.append(f"envelope {f['severity']} id {f['id']} (lane {f['lane']}) is missing from report.md")
+            errors.append(f"envelope {f['severity']} id {f['id']} (lane {f['lane']}) is missing from review-report.md")
     manifest = load_manifest(a.run)
     for label in labels:
         if not entry_by_label(manifest, label).get("reportEveryFinding"):
@@ -1111,14 +1111,14 @@ def cmd_check_report(a):
         ids = [f["id"] for f in (env or {}).get("findings", [])] + [h.get("id") for h in (env or {}).get("research_handoffs", []) if isinstance(h, dict)]
         for i in ids:
             if i and not re.search(r"(?<![A-Za-z0-9-])" + re.escape(i) + r"(?![A-Za-z0-9])", text):
-                errors.append(f"lane {label} reports every finding and hand-off: id {i} is missing from report.md")
+                errors.append(f"lane {label} reports every finding and hand-off: id {i} is missing from review-report.md")
     leftovers = find_placeholders(text)
     if leftovers:
-        errors.append(f"report.md has unfilled placeholders {sorted(set(leftovers))}")
+        errors.append(f"review-report.md has unfilled placeholders {sorted(set(leftovers))}")
     for label in csv(a.manifest):
         lines = [l for l in text.splitlines() if re.search(r"(?<![A-Za-z0-9-])" + re.escape(label) + r"(?![A-Za-z0-9-])", l)]
         if not lines:
-            errors.append(f"lane manifest: {label} is not listed in report.md")
+            errors.append(f"lane manifest: {label} is not listed in review-report.md")
     for label in csv(a.skipped):
         if not any("SKIPPED (gate:" in l for l in text.splitlines() if label in l):
             errors.append(f"lane manifest: {label} must appear as 'SKIPPED (gate: <reason>)'")

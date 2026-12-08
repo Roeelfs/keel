@@ -963,7 +963,7 @@ def report_prompt(run, plan, st, sp, a):
     st["manifestLabels"], st["skippedLabels"] = manifest_labels, skipped_labels
     lines = [
         "ROLE: synthesis-writer",
-        f"You write the final spec-review report. Write it to {run}/report.md following the template {rd.SKILL_DIR}/report-template.md exactly (section order, one canonical Falsifier wave line, F-N ids assigned once). Do not read the spec's design discussion; read evidence only.",
+        f"You write the final spec-review report. Write it to {run}/review-report.md following the template {rd.SKILL_DIR}/report-template.md exactly (section order, one canonical Falsifier wave line, F-N ids assigned once). Do not read the spec's design discussion; read evidence only.",
         f"Spec: {a.spec}. Tier: {P['tier']} (profile {P['profile']}). Run dir: {run}. Investigation brief: {a.investigation or 'none (no investigation Workflow ran)'}.",
         f"Inputs: every {run}/envelopes/*.json (ids + severities per lane); full findings in {run}/lanes/*.md and {run}/codex/*.out.md; the merged units in {run}/merged.json (use its F-N ids and member lists as the report's F-N ids); falsifier verdicts per F-N in {run}/falsifiers/F-*.json (+ batch-*.md reasoning; a unit's verdict is every member's verdict)"
         + ("." if sp["stop"] else f"; ground truth in {run}/dossier.md and {run}/decisions.json; LEARNINGS paths (read the parts that apply; never edit): {run}/inputs/learnings.txt lists them."),
@@ -971,7 +971,7 @@ def report_prompt(run, plan, st, sp, a):
         "Do not read this skill's scripts, validators or tests: the hard rules below are the whole contract, and report-check validates the report after you."
         + (" SPEND STOP is in force: read the envelopes, merged.json, falsifier verdicts and lane files only; skip the dossier, decisions and LEARNINGS." if sp["stop"] else ""),
         "Hard rules the pipeline checks mechanically after you finish:",
-        f"- EVERY CRITICAL/MAJOR id in ANY envelope appears in report.md, each on a line carrying its verdict word (REFUTED or SURVIVES from its falsifier verdict; SURVIVES-BUT-FIX-REJECTED and NEEDS-LIVE-EVIDENCE count as SURVIVES with the note). Keep each lane's own ids (EC-N, Sec-N, Obs-N, LE-N, DRIFT-N, COMP-N ...). Consensus / Codex-only / Claude-only entries get an F-N id AND list the lane ids they merge.",
+        f"- EVERY CRITICAL/MAJOR id in ANY envelope appears in review-report.md, each on a line carrying its verdict word (REFUTED or SURVIVES from its falsifier verdict; SURVIVES-BUT-FIX-REJECTED and NEEDS-LIVE-EVIDENCE count as SURVIVES with the note). Keep each lane's own ids (EC-N, Sec-N, Obs-N, LE-N, DRIFT-N, COMP-N ...). Consensus / Codex-only / Claude-only entries get an F-N id AND list the lane ids they merge.",
         "- Right after the Profile line reproduce this block VERBATIM (it carries the planned-vs-actual lane count, the spend against the ceiling and the per-lane reasons):", *plan_block,
         f"- Falsifier scope at this tier is {mode} ({scope}). A CRITICAL/MAJOR id outside that scope was not falsified: its report line carries the verdict word SURVIVES with the note \"(not falsified at tier {P['tier']}: <corroborated by lane X | outside scope | ceiling stop>)\".",
         f"- The falsifier line is exactly: ### Falsifier wave: {fals_line}",
@@ -986,7 +986,7 @@ def report_prompt(run, plan, st, sp, a):
         lines.append(f"- HARD STOP: open the report with a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}; no fixes until the founder decides.")
     every = [e["label"] for e in P["run"] if e.get("reportEveryFinding")]
     if every:
-        lines.append(f"- EVERY finding id of ANY severity and EVERY research_handoffs id in the envelopes of {', '.join(every)} appears in report.md, in that lane's own template section. Its ELEVATE items are a decision surface, never auto-applied; its hand-offs are listed for the main loop to send to the investigation skill.")
+        lines.append(f"- EVERY finding id of ANY severity and EVERY research_handoffs id in the envelopes of {', '.join(every)} appears in review-report.md, in that lane's own template section. Its ELEVATE items are a decision surface, never auto-applied; its hand-offs are listed for the main loop to send to the investigation skill.")
     lines += ["- No placeholder text may remain: no double-brace tokens, no angle-bracket FOCUS tokens, no ALL_CAPS angle-bracket tokens.", "Reply via StructuredOutput with the path only."]
     return "\n".join(lines), summ
 
@@ -1019,7 +1019,7 @@ def cmd_falsify_check(a):
     rd.write(brief_path, brief + "\n")
     save_state(run, st)
     if summ["hardStop"]:
-        notes.append(f"HARD STOP surfaced in report.md ({', '.join(summ['hardStopReasons'])})")
+        notes.append(f"HARD STOP surfaced in review-report.md ({', '.join(summ['hardStopReasons'])})")
     return rd.emit({"ok": True, "redo": False, "reportArgs": {"stage": "report", "briefPath": str(brief_path), "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}, "counts": {"raw": s["raw"], "surviving": s["surviving"], "refuted": s["refuted"], "falsifierDispatched": total},
                     "hardStop": s["hardStop"], "hardStopReasons": s["hardStopReasons"], "notes": notes, "spend": spend_brief(sp)})
 
