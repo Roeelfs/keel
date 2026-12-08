@@ -545,7 +545,9 @@ print(json.dumps(roots))')" || exit 2
 Every commit you make MUST carry this git trailer, or it is invalid on this machine:
   --trailer \"Session-Id: $LANE_KEY\"
 Do NOT push, open a PR, or touch a remote. Commit locally and report your branch and SHAs;
-the manager pushes after grading. If you find yourself wanting to push, you are done."
+the manager pushes after grading. If you find yourself wanting to push, you are done.
+If with-heavy-lock refuses with \"Codex sandbox\", heavy commands cannot run here: do not retry,
+report those tests as NOT RUN (Unverified)."
 
   # Same stdin discipline as the claude path, and for the same reason: `codex exec` with an
   # inherited pipe hangs on "Reading additional input from stdin" and never runs the mission.

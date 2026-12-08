@@ -186,6 +186,47 @@ BACKGROUND_RULES = {**TODAY_RULES,
 CLAUDE_TEXT = "re-run with run_in_background: true; the harness re-invokes you when it exits."
 
 
+class CodexSandboxRefusal(unittest.TestCase):
+    """A Codex sandbox cannot write the lock dir; the refusal must say tests did NOT run."""
+
+    def run_main(self, error, codex_sandbox):
+        import contextlib
+        import io
+        from unittest import mock
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import heavy_runner
+        env = dict(os.environ)
+        env.pop("CODEX_SANDBOX", None)
+        if codex_sandbox:
+            env["CODEX_SANDBOX"] = "seatbelt"
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(heavy_runner, "load_policy", side_effect=error), \
+                mock.patch.object(sys, "argv", ["with-heavy-lock", "true"]), \
+                contextlib.redirect_stderr(stderr):
+            rc = heavy_runner.main()
+        return rc, stderr.getvalue()
+
+    def test_permission_error_in_a_codex_sandbox_says_tests_not_run(self):
+        rc, err = self.run_main(PermissionError(1, "Operation not permitted"), True)
+        self.assertEqual(rc, 69)
+        self.assertIn("resource control unavailable", err)
+        self.assertIn("Tests NOT RUN, do not retry; report them as Unverified", err)
+
+    def test_permission_error_outside_codex_keeps_the_plain_refusal(self):
+        rc, err = self.run_main(PermissionError(1, "Operation not permitted"), False)
+        self.assertEqual(rc, 69)
+        self.assertNotIn("NOT RUN", err)
+
+    def test_a_config_error_in_a_codex_sandbox_is_not_labelled_a_sandbox_refusal(self):
+        rc, err = self.run_main(ValueError("bad policy"), True)
+        self.assertEqual(rc, 69)
+        self.assertNotIn("NOT RUN", err)
+
+
+HEADLESS_TIMEOUT_TEXT = "pass timeout: 7200000"
+
+
 class BackgroundRequired(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

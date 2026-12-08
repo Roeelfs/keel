@@ -1062,6 +1062,10 @@ def main():
         return run_job(command, directory, policy, job_id, *claimed) if claimed else 75
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print('with-heavy-lock: resource control unavailable; command refused: ' + str(error), file=sys.stderr)
+        if isinstance(error, PermissionError) and os.environ.get('CODEX_SANDBOX'):
+            # The Codex sandbox cannot write the lock dir, so every retry is refused the same way.
+            print('with-heavy-lock: Codex sandbox: heavy commands cannot run here. '
+                  'Tests NOT RUN, do not retry; report them as Unverified.', file=sys.stderr)
         return 69
 
 

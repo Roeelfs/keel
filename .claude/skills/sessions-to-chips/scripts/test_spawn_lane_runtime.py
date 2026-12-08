@@ -735,6 +735,7 @@ class RuntimeTests(unittest.TestCase):
         mission = "\n".join(argv)
         self.assertIn("Session-Id: codex-lane-", mission)
         self.assertIn("Do NOT push", mission)
+        self.assertIn("report those tests as NOT RUN", mission)
 
     def test_mcp_config_is_refused_rather_than_silently_dropped(self):
         cfg = self.root / "m.json"; cfg.write_text("{}")
