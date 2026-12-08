@@ -4,7 +4,7 @@ The synthesis agent writes `<run-dir>/review-report.md` to this shape. Section o
 no content are omitted except the header block, the lane manifest and the falsifier-wave line.
 The pipeline checks mechanically (scripts/run_dir.py `check-report` + scripts/validate_review_report.py):
 the one canonical `### Falsifier wave:` line with the real counts; every CRITICAL/MAJOR id from any lane
-envelope present with a REFUTED/SURVIVES verdict on its line (SURVIVES with a "not falsified at tier" note when the tier's falsifier scope excludes it; UNFALSIFIED, never SURVIVES, when an admission's falsifiers_max 0 left it unjudged, and the falsifier line then carries "(falsifiers_max 0)" before the dash); every lane in the manifest as run or
+envelope present with a REFUTED/SURVIVES verdict on its line (SURVIVES with a "not falsified at tier" note when the tier's falsifier scope excludes it; when an admission's falsifiers_max 0 left a unit unjudged, its ids appear ONLY on its prescribed UNFALSIFIED status line and its own Carried obligations row with the prescribed Obligation cell, both copied from the writer's brief, and the falsifier line then carries "(falsifiers_max 0)" before the dash); every lane in the manifest as run or
 `SKIPPED (gate: <reason>)`; a Codex Frontier (Astra) or critic-frontier result; no unfilled placeholders;
 a `### Carried obligations` table with a non-empty Proof cell for every surviving CRITICAL/MAJOR id (any lane),
 and, at tier critical, a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row with owner and close-by date;

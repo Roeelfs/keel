@@ -142,7 +142,8 @@ A ceiling only lowers. A `review_tier` above the plan's tier, or a `lanes_max` a
 4. **Applied keys (amended 2026-12-08).** `review_tier` and `lanes_max` lower the plan. `legal_lane: true`
    adds `legal-auditor` and protects it from the cut, and at `critical` the cut also keeps `codex-adversarial`.
    `falsifiers_max` caps the falsifier batches; at 0 every unit in scope is reported `UNFALSIFIED`. The last two keys
-   apply to `hotfix` too. The rest of the ceiling is printed verbatim.
+   apply to `hotfix` too. A `--prior` re-review never carries the required lanes forward (`ceiling.required`).
+   The rest of the ceiling is printed verbatim.
 5. **Record.** The first call saves the original plan as `plan.pre-ceiling.json` and no later call overwrites
    it. Every call starts from that file, so clamps never compound, and a verdict with no ceiling (an override)
    restores it. `prepare` uses the plan this call returns. The new `plan.json` carries

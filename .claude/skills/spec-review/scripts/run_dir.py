@@ -895,12 +895,12 @@ def load_units(run):
 
 def plan_batches(units, max_batches=6):
     """Pack merged units into <= max_batches batches, keeping a seam together while it fits.
-    Every unit lands in exactly one batch."""
+    CRITICAL units are placed first, so they lead every batch. Every unit lands in exactly one batch."""
     if max_batches < 1:
         raise StageError("max-batches must be >= 1")
     cap = -(-len(units) // max_batches) if units else 0
     batches = [{"ids": [], "seams": []} for _ in range(max_batches)]
-    for u in sorted(units, key=lambda u: (u["seam"], u["id"])):
+    for u in sorted(units, key=lambda u: (-SEV_RANK.get(u.get("severity"), 0), u["seam"], u["id"])):
         home = next((b for b in batches if u["seam"] and u["seam"] in b["seams"] and len(b["ids"]) < max(2, cap * 3 // 2)), None)
         target = home or min(batches, key=lambda b: (len(b["ids"]), batches.index(b)))
         target["ids"].append(u["id"])
@@ -948,6 +948,47 @@ def unfalsified_units(units):
     return sorted((u for u in units or [] if u.get("capSkipped")), key=lambda u: -SEV_RANK[u["severity"]])
 
 
+def _one_line(title):
+    """A unit title as it can sit in a report line or table cell."""
+    return " ".join(str(title).replace("|", "/").split())
+
+
+def unfalsified_line(u):
+    return f"UNFALSIFIED [{u['severity']}] {u['id']} (merges {', '.join(u['members'])}): {_one_line(u['title'])}"
+
+
+def unfalsified_obligation(u):
+    return f"UNFALSIFIED: {_one_line(u['title'])}"
+
+
+def unfalsified_errors(text, capped):
+    """A unit with no falsifier verdict has exactly two shapes in the report: its status line, and
+    `| ids | obligation | proof | owner | close-by |` rows under Carried obligations. Any other line naming
+    one of its ids is refused, so no wording can present it as judged."""
+    import validate_review_report as vrr
+
+    has = lambda i, s: re.search(r"(?<![A-Za-z0-9-])" + re.escape(i) + r"(?![A-Za-z0-9])", s, re.I)
+    cell = lambda c: c.strip().strip("*`").strip()
+    carried = vrr.carried_block(text) or ""
+    rows = [(l.strip(), [cell(c) for c in l.strip().strip("|").split("|")]) for l in carried.splitlines() if l.strip().startswith("|")]
+    outside = [l.strip() for l in (text.replace(carried, "\n", 1) if carried else text).splitlines()]
+    status = {unfalsified_line(u) for u in capped}
+    errors = []
+    for u in capped:
+        ids = (u["id"], *u["members"])
+        if unfalsified_line(u) not in [l.removeprefix("- ") for l in outside]:
+            errors.append(f"{u['id']} was never falsified (falsifiers_max): the report needs the line '{unfalsified_line(u)}'")
+        for line in outside:
+            if line.removeprefix("- ") not in status and any(has(i, line) for i in ids):
+                errors.append(f"{u['id']} is UNFALSIFIED: only its status line and its Carried obligations row may name {', '.join(ids)}, not {line!r}")
+        errors += [f"{i} is UNFALSIFIED and has no Carried obligations row" for i in ids if not any(has(i, r[0]) for _, r in rows)]
+        want = cell(unfalsified_obligation(u))
+        for line, row in rows:
+            if any(has(i, line) for i in ids) and (len(row) < 2 or row[1] != want):
+                errors.append(f"{u['id']} is UNFALSIFIED: its Carried obligations row must read '{want}' in the Obligation column")
+    return list(dict.fromkeys(errors))
+
+
 def cmd_falsify_plan(a):
     run = Path(a.run)
     a.lanes = ",".join(expand_labels(run, csv(a.lanes)))
@@ -968,7 +1009,7 @@ def cmd_falsify_plan(a):
         # A batch has no size limit, so a cap packs every unit into fewer batches. Only 0 leaves any out.
         max_batches = min(max_batches, cap)
         if cap == 0:
-            units = [{**u, "falsify": False, "capSkipped": True} if u.get("falsify", True) else u for u in units]
+            units = [{**u, "falsify": False, "capSkipped": True} if u.get("falsify", True) or u.get("stopSkipped") else u for u in units]
             if not a.dry:
                 write(run / "merged.json", json.dumps({"units": units}, indent=1))
     unfalsified = [u["id"] for u in unfalsified_units(units)]
@@ -1150,10 +1191,7 @@ def cmd_check_report(a):
     capped = unfalsified_units(load_units(run))
     if "(falsifiers_max 0)" in text and (read_json(run / "plan.json") or {}).get("budget", {}).get("falsifiersMax") != 0:
         errors.append("falsifier line declares (falsifiers_max 0) but the run's plan has no such cap")
-    for i in [x for u in capped for x in (u["id"], *u["members"])]:
-        lines = [l for l in text.splitlines() if re.search(r"(?<![A-Za-z0-9-])" + re.escape(i) + r"(?![A-Za-z0-9])", l)]
-        if not any("UNFALSIFIED" in l for l in lines) or any(re.search(r"\bSURVIVES\b", l) for l in lines):
-            errors.append(f"{i} was never falsified (falsifiers_max): its lines must say UNFALSIFIED and never SURVIVES")
+    errors += unfalsified_errors(text, capped)
     miss = [i for i, v in verdicts.items() if v == "MISSING"]
     if miss:
         errors.append(f"falsifier verdict files missing for {miss}")
@@ -1165,7 +1203,7 @@ def cmd_check_report(a):
 # --------------------------------------------------------------------------
 # plan: tier + gates + lanePlan -> the one resolved manifest and lane plan
 # --------------------------------------------------------------------------
-SLIM = ("label", "kind", "agentType", "model", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles", "fableWhy")
+SLIM = ("label", "kind", "agentType", "model", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles", "fableWhy", "floor")
 
 # 2026-11-29 (founder): "fable 5.2 on spec review and in general need a very good reason to activate".
 # A Fable lane is never in a tier's default set: it runs only when lanePlan.add names it at tier
@@ -1383,7 +1421,8 @@ def _require_legal(m, plan, rec, from_id):
 
 def apply_ceiling(run, ceiling, spec=None, from_id=None):
     """Apply an admission ceiling to the run's plan and write plan.json: `review_tier` and `lanes_max` lower it,
-    `legal_lane` keeps the legal auditor in it, `falsifiers_max` caps the falsifier batches (budget.falsifiersMax).
+    `legal_lane` keeps the legal auditor in it, ceiling.required names the lanes
+    a delta re-review never carries forward, `falsifiers_max` caps the falsifier batches (budget.falsifiersMax).
     The other ceiling keys are only printed. No ceiling restores the original. -> the plan prepare must use."""
     run = Path(run)
     pre = read_json(run / PRE_CEILING)
@@ -1420,6 +1459,10 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
             rec["dropped"] += [{"label": e["label"], "reason": f"tier {tier} -> {new}"} for e in pre["run"] if e["label"] not in kept]
         if legal:
             plan = _require_legal(m, plan, rec, from_id)
+        if legal:
+            rec["required"] = [LEGAL_LANE]
+        if new == "critical" and any(e["label"] == "codex-adversarial" for e in plan["run"]):
+            rec["required"] = rec.get("required", []) + ["codex-adversarial"]
         cap = ceiling.get("lanes_max")
         if cap is not None and plan["planned"] > cap:
             by = {e["label"]: e for e in m["lanes"]}
@@ -1427,11 +1470,10 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
 
             def held(label):
                 e = by.get(label, {})
-                return bool(label == "codex-frontier" or (legal and label == LEGAL_LANE)
-                            or (new == "critical" and label == "codex-adversarial") or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
+                return bool(label == "codex-frontier" or label in rec.get("required", ()) or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
                             or (new == "light" and runtime and e.get("keepFrom")))
             labels = [e["label"] for e in plan["run"]]
-            order = [l for l in reversed(add) if l in labels] + [e["label"] for e in reversed(m["lanes"]) if e["label"] in labels and e["label"] not in add]
+            order = list(dict.fromkeys([l for l in reversed(add) if l in labels] + [e["label"] for e in reversed(m["lanes"]) if e["label"] in labels and e["label"] not in add]))
             cut = []
             for label in order:
                 if len(labels) - len(cut) <= cap:
@@ -1449,6 +1491,7 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
         rec["note"] = f"tier {tier} is outside the ladder: never clamped"
         if legal:
             plan = _require_legal(m, plan, rec, from_id)
+            rec["required"] = [LEGAL_LANE]
     rec.update(tier_after=plan["tier"], lanes_after=plan["planned"])
     if ceiling.get("falsifiers_max") is not None:
         plan = {**plan, "budget": {**plan["budget"], "falsifiersMax": ceiling["falsifiers_max"]}}

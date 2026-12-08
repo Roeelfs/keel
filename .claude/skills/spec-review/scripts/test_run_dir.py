@@ -807,6 +807,15 @@ class ApplyCeilingTests(unittest.TestCase):
             refused = [d for d in p["ceiling"]["dropped"] if d["label"] == "fable-frontier-judge"]
             self.assertTrue(refused[0]["reason"].startswith("lanePlan add refused at tier standard: "), refused)
 
+    def test_apply_ceiling_lanes_max_counts_a_duplicated_add_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", add=["architecture-auditor", "architecture-auditor"],
+                                    reasons={"architecture-auditor": "listed twice"}, floorDomain="money")
+            p = run_dir.apply_ceiling(run, {"legal_lane": True, "lanes_max": 11}, spec)
+            dropped = [d["label"] for d in p["ceiling"]["dropped"]]
+            self.assertEqual(len(dropped), len(set(dropped)))
+            self.assertTrue(p["planned"] <= 11 or p["ceiling"].get("lanes_note"), (p["planned"], p["ceiling"]))
+
     def test_apply_ceiling_legal_lane_adds_the_legal_auditor_and_never_cuts_it(self):
         for tier, kw in (("critical", {"floorDomain": "money"}), ("standard", {}), ("hotfix", {})):
             with tempfile.TemporaryDirectory() as tmp:
