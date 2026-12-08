@@ -108,6 +108,19 @@ class AdmitIsOneJobTests(JevAdmitsTests):
         self.assertFalse((self.governor_dir / 'decision.pnpm.json').exists())
 
 
+class PriorityLaneTests(unittest.TestCase):
+    def test_only_urgent_is_urgent_and_an_unknown_value_is_normal(self):
+        self.assertEqual(heavy_runner.job_priority({'KEEL_HEAVY_PRIORITY': 'urgent'}), 'urgent')
+        self.assertEqual(heavy_runner.job_priority({}), 'normal')
+        with mock.patch('sys.stderr'):
+            self.assertEqual(heavy_runner.job_priority({'KEEL_HEAVY_PRIORITY': 'URGENT!'}), 'normal')
+
+    def test_ticket_names_sort_by_lane_then_enqueue_time(self):
+        names = [heavy_runner.ticket_name('normal', 1, 9), heavy_runner.ticket_name('urgent', 5, 9),
+                 heavy_runner.ticket_name('normal', 2, 9), heavy_runner.ticket_name('urgent', 3, 9)]
+        self.assertEqual(sorted(names), [names[3], names[1], names[0], names[2]])
+
+
 class BudgetAndBackfillTests(unittest.TestCase):
     def test_a_budget_read_failure_falls_back_to_max_rss(self):
         with mock.patch('governor.snapshot.take', side_effect=RuntimeError('boom')):

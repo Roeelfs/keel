@@ -360,6 +360,25 @@ class ResourceBudgetTests(unittest.TestCase):
             self.assertEqual(handle.read().split(), ["first", "second", "third"])
         self.assertEqual(self.tickets(), [])
 
+    def test_an_urgent_waiter_jumps_the_normal_queue_and_keeps_fifo_within_its_lane(self):
+        holder, release = self.hold_until_released()
+        order = os.path.join(self.tmp.name, "order")
+        waiters = []
+        for label, priority, position in (("normal-1", "normal", 1), ("normal-2", "", 2),
+                                          ("urgent-1", "urgent", 1), ("urgent-2", "urgent", 2)):
+            body = "open(%r, 'a').write(%r)" % (order, label + "\n")
+            waiter = self.waiter([sys.executable, "-c", body], KEEL_HEAVY_WAIT_MAX="30",
+                                 KEEL_HEAVY_PRIORITY=priority)
+            line = waiter.stderr.readline()
+            self.assertIn("at position %d;" % position, line)
+            self.assertEqual("(urgent)" in line, priority == "urgent", line)
+            waiters.append(waiter)
+        self.release(holder, release)
+        for waiter in waiters:
+            self.assertEqual(waiter.wait(timeout=20), 0)
+        with open(order, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().split(), ["urgent-1", "urgent-2", "normal-1", "normal-2"])
+
     def test_sigkilled_waiter_ticket_is_pruned_and_blocks_nobody(self):
         holder, release = self.hold_until_released()
         killed = self.waiter(["true"], KEEL_HEAVY_WAIT_MAX="30")

@@ -120,6 +120,8 @@ class CommandPolicyTests(unittest.TestCase):
         self.assertEqual(queued[0]["cwd"], os.getcwd())
         self.assertEqual(queued[0]["wait_seconds"], 30)
         self.assertIn(queued[0]["caller"], ("claude", "codex", None))
+        self.assertEqual(queued[0]["priority"], "normal")
+        self.assertIsInstance(queued[0]["load1"], float, "the queued event records the load it saw")
 
     def test_deferred_event_records_its_wait_position_and_the_slot_holder(self):
         self.write_policy()
@@ -141,6 +143,8 @@ class CommandPolicyTests(unittest.TestCase):
         self.assertGreaterEqual(deferred[0]["waited_seconds"], 0.3)
         self.assertEqual(deferred[0]["position"], 1)
         self.assertEqual(deferred[0]["holder"], {"executable": "project-verify", "cwd": "/holder"})
+        self.assertIsInstance(deferred[0]["load1"], float, "a deferral records the load it gave up under")
+        self.assertEqual(deferred[0]["priority"], "normal")
 
 
 if __name__ == "__main__":

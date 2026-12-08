@@ -332,6 +332,14 @@ def protected_app_running(policy):
     return None
 
 
+def observed_load1():
+    """The 1-minute load average for an event record, or None when it cannot be read."""
+    try:
+        return round(os.getloadavg()[0], 2)
+    except OSError:
+        return None
+
+
 def cpu_state(policy, running_jobs, job_sessions=frozenset()):
     """The CPU admission decision for one more heavy job beside `running_jobs` held slots.
 

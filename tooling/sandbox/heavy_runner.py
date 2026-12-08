@@ -12,6 +12,7 @@ import time
 import uuid
 
 from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds, background_load, cpu_state, event, free_percent,
+                             observed_load1,
                              job_members, load_policy, processes, read_record, total_memory_mb, write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
@@ -476,19 +477,40 @@ def start_jev_consult(directory, job_id, command, policy):
     return thread
 
 
+# The queue is first come, first served within a lane; the urgent lane is served first. The caller
+# decides what is urgent (the runner stays repo-agnostic) and says so with KEEL_HEAVY_PRIORITY.
+PRIORITY_LANES = {'urgent': '0', 'normal': '1'}
+
+
+def job_priority(env=None):
+    """'urgent' when the caller set KEEL_HEAVY_PRIORITY=urgent, else 'normal'."""
+    value = (os.environ if env is None else env).get('KEEL_HEAVY_PRIORITY', '').strip()
+    if value and value not in PRIORITY_LANES:
+        print(f'with-heavy-lock: ignoring KEEL_HEAVY_PRIORITY={value!r}; expected urgent or normal.',
+              file=sys.stderr)
+    return value if value in PRIORITY_LANES else 'normal'
+
+
+def ticket_name(priority, now_ns, pid):
+    """Ticket names sort into queue order: lane first, then enqueue time."""
+    return f'{PRIORITY_LANES[priority]}-{now_ns:020d}-{pid}.json'
+
+
 def acquire(directory, policy, job_id, command):
     queue = directory / 'queue'
     queue.mkdir(exist_ok=True, mode=0o700)
     started = time.monotonic()
     deadline = started + policy.wait_seconds
     owner = processes()[os.getpid()]
-    ticket = queue / f'{time.time_ns():020d}-{owner.pid}.json'
+    priority = job_priority()
+    ticket = queue / ticket_name(priority, time.time_ns(), owner.pid)
     # 'class' lets admit_preview price the queue by what is actually waiting, not by the caller.
     record = {'pid': owner.pid, 'identity': owner.identity, 'job_id': job_id, 'enqueued': time.time(),
-              'class': Path(command[0]).name if command else 'other-heavy'}
+              'class': Path(command[0]).name if command else 'other-heavy', 'priority': priority}
     event(directory, 'queued', job_id=job_id, pid=os.getpid(), cwd=working_directory(),
           executable=Path(command[0]).name, args=event_args(command),
-          wait_seconds=policy.wait_seconds, caller=caller_runtime())
+          wait_seconds=policy.wait_seconds, caller=caller_runtime(), priority=priority,
+          load1=observed_load1())
     progress_at = None
     budget_mb = None  # this job's class p90 RSS, read once on first reaching the front
     last_consult = time.monotonic()  # the first JEV consult starts with the first QUEUED line
@@ -535,7 +557,8 @@ def acquire(directory, policy, job_id, command):
             if now >= deadline:
                 event(directory, 'deferred', job_id=job_id, reason=reason,
                       waited_seconds=round(now - started, 1), wait_seconds=policy.wait_seconds,
-                      position=position, holder=holder_fields(directory, policy))
+                      position=position, holder=holder_fields(directory, policy),
+                      priority=priority, load1=observed_load1())
                 print('with-heavy-lock: DEFERRED (' + reason + '); no command started. '
                       'Do not retry unchanged or treat this as test success. No CI push is authorized.',
                       file=sys.stderr)
@@ -544,7 +567,8 @@ def acquire(directory, policy, job_id, command):
             if progress_at is None or now >= progress_at:
                 if progress_at is None:
                     start_jev_consult(directory, job_id, command, policy)
-                label = 'QUEUED' if progress_at is None else 'still QUEUED'
+                label = ('QUEUED' if progress_at is None else 'still QUEUED') + \
+                    (' (urgent)' if priority == 'urgent' else '')
                 waited = '' if progress_at is None else f' after {now - started:.0f}s'
                 print(f'with-heavy-lock: {label} at position {position}{waited}; '
                       f'{holder_description(directory, policy)}; waiting up to {policy.wait_seconds:g}s.',
