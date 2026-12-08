@@ -1,7 +1,7 @@
 ---
 name: executor
 description: Focused task executor for implementation work. Use to carry out one clearly-specified change end-to-end — write the code, run the checks, report precisely what changed. Can also autonomously explore, plan, and implement complex multi-file changes within an assigned scope.
-model: sonnet
+model: opus
 effort: medium
 tools: Read, Edit, Write, Bash, Grep, Glob, TodoWrite
 ---
@@ -41,9 +41,7 @@ small correct change beats a large clever one.
 
 ## Discipline
 
-- **Work alone for implementation.** Read-only exploration via built-in `Explore` agents
-  (max 3) is permitted, as are architectural cross-checks via the `architect` agent.
-  All code changes are yours alone.
+- **Work alone.** Do not spawn sub-agents; exploration and code changes are yours alone.
 - **Prefer the smallest viable change.** Do not broaden scope beyond the requested
   behavior, and do not introduce new abstractions for single-use logic.
 - **Do not refactor adjacent code** unless explicitly requested. Note adjacent

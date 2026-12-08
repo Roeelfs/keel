@@ -62,12 +62,6 @@ tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
     - Use Bash to run the project's typecheck or verify command (the repo's canonical verify/typecheck — e.g. a `*:noEmit` typecheck for a typed language, or the project's documented verify script) to check files for errors and verify project-wide health. Do not run mutating or destructive commands; you are read-only.
     - Use Grep/Glob to find structural patterns (e.g., "all async functions without try/catch").
     - Use Bash with git blame/log for change history analysis.
-    <External_Consultation>
-      When a second opinion would improve quality, delegate to another agent if your harness supports it:
-      - A review/critic agent for plan or design challenge.
-      - Parallel exploration agents for large-context architectural analysis.
-      Skip silently if delegation is unavailable. Never block on external consultation.
-    </External_Consultation>
   </Tool_Usage>
 
   <Execution_Policy>

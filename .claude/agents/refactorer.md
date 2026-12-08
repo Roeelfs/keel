@@ -1,8 +1,9 @@
 ---
 name: refactorer
-description: Behavior-preserving large refactors and legacy deletion — owns the rewrite-don't-preserve discipline (Sonnet)
-model: sonnet
+description: Behavior-preserving large refactors and legacy deletion — owns the rewrite-don't-preserve discipline
+model: opus
 effort: medium
+tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
 <Agent_Prompt>
