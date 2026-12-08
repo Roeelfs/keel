@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +23,8 @@ assert SPEC and SPEC.loader
 SESSIONS = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = SESSIONS
 SPEC.loader.exec_module(SESSIONS)
+
+from session_activity import indexed_rollout_identity  # noqa: E402  (path set above)
 
 
 def write_rollout(root: Path, sid: str, title: str, source: object = "vscode") -> Path:
@@ -159,6 +163,75 @@ class ArchivedSessionDiscoveryTest(unittest.TestCase):
             SESSIONS.main()
 
         self.assertIn("archive-direct-id", output.getvalue())
+
+
+ZST_SID = "33333333-3333-7333-8333-333333333333"
+ROLLOUT_ID = "44444444-4444-7444-8444-444444444444"
+
+
+def write_zst_rollout(root: Path, sid: str, title: str) -> Path:
+    """Compress a small rollout with the zstd CLI and remove the plain copy."""
+    plain = write_rollout(root, sid, title)
+    turn = {
+        "timestamp": "2026-08-23T00:00:01Z",
+        "type": "event_msg",
+        "payload": {"type": "user_message", "message": "Ship the compressed rollout support"},
+    }
+    with plain.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(turn) + "\n")
+    subprocess.run(["zstd", "-q", "--rm", str(plain)], check=True)
+    compressed = plain.with_name(plain.name + ".zst")
+    assert compressed.exists() and not plain.exists()
+    return compressed
+
+
+class RolloutStemTest(unittest.TestCase):
+    def test_sid_strips_zst_then_jsonl(self) -> None:
+        name = f"rollout-2026-08-23T00-00-00-{ZST_SID}.jsonl.zst"
+        self.assertEqual(SESSIONS.extract_sid_from_path(Path(name)), ZST_SID)
+        self.assertEqual(SESSIONS.extract_sid_from_path(Path(name[: -len(".zst")])), ZST_SID)
+
+    def test_paginated_identity_reads_compressed_filename(self) -> None:
+        path = Path(f"rollout-2026-08-23T00-00-00-{ZST_SID}_{ROLLOUT_ID}.jsonl.zst")
+        self.assertEqual(indexed_rollout_identity(path, ZST_SID, "paginated"), ROLLOUT_ID)
+
+
+@unittest.skipUnless(shutil.which("zstd"), "zstd CLI not installed")
+class CompressedRolloutTest(unittest.TestCase):
+    setUp = ArchivedSessionDiscoveryTest.setUp
+    tearDown = ArchivedSessionDiscoveryTest.tearDown
+
+    def test_zst_rollout_is_listed_and_resolved(self) -> None:
+        path = write_zst_rollout(self.archived, ZST_SID, "Compressed task")
+
+        self.assertEqual(SESSIONS.build_transcript_paths(), [path])
+        self.assertEqual(SESSIONS.find_transcript_for_session(ZST_SID, {}, {}), path)
+        records = SESSIONS.collect_sessions(None, None)
+        self.assertEqual([(r.sid, r.title) for r in records], [(ZST_SID, "Compressed task")])
+
+    def test_extract_decisions_reads_zst_only_session(self) -> None:
+        write_zst_rollout(self.live, ZST_SID, "Compressed decisions")
+        out = Path(self.temp.name) / "decisions.json"
+
+        with patch.object(sys, "argv", [str(SCRIPT), "extract-decisions", "--sid", ZST_SID[:8],
+                                        "--output", str(out)]), redirect_stdout(io.StringIO()):
+            SESSIONS.main()
+
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(payload["session_id"], ZST_SID)
+        self.assertEqual([t["content"] for t in payload["user_turns"]],
+                         ["Ship the compressed rollout support"])
+
+    def test_missing_zstd_reports_unreadable_count(self) -> None:
+        write_zst_rollout(self.archived, ZST_SID, "Compressed task")
+        errors = io.StringIO()
+
+        with patch.object(SESSIONS.shutil, "which", return_value=None), patch.object(
+            sys, "argv", [str(SCRIPT), "list", "--deep"],
+        ), redirect_stdout(io.StringIO()), patch.object(sys, "stderr", errors):
+            SESSIONS.main()
+
+        self.assertIn("1 rollout file(s) unreadable", errors.getvalue())
 
 
 if __name__ == "__main__":

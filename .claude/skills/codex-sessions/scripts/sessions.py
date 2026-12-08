@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set, TextIO
 
-from session_activity import Activity, activity_fields, native_history, observe
+from session_activity import Activity, activity_fields, native_history, observe, rollout_stem
 
 INDEX_PATH = Path.home() / ".codex/session_index.jsonl"
 SESSIONS_ROOT = Path.home() / ".codex/sessions"
@@ -154,11 +158,41 @@ def load_index() -> List[Dict[str, Any]]:
     return records
 
 
+# Rollouts that could not be opened (zstd missing or decompression failed);
+# main() reports the count on stderr so a skipped file is never silent.
+UNREADABLE_ROLLOUTS: Set[Path] = set()
+
+
+def list_rollouts(root: Path, name: str = "*") -> List[Path]:
+    """Plain and zstd-compressed rollouts under root whose stem matches name."""
+    if not root.exists():
+        return []
+    return sorted([*root.rglob(f"{name}.jsonl"), *root.rglob(f"{name}.jsonl.zst")])
+
+
+@contextmanager
+def open_rollout(path: Path) -> Iterator[TextIO]:
+    """Open a rollout as text, decompressing `.zst` via the zstd CLI (python 3.9 has no zstd)."""
+    if path.name.endswith(".zst"):
+        zstd = shutil.which("zstd")
+        result = (
+            subprocess.run([zstd, "-dc", str(path)], capture_output=True)
+            if zstd else None
+        )
+        if result is None or result.returncode != 0:
+            UNREADABLE_ROLLOUTS.add(path)
+            reason = "zstd not installed" if result is None else result.stderr.decode("utf-8", "replace").strip()
+            raise OSError(f"cannot decompress {path}: {reason}")
+        yield io.StringIO(result.stdout.decode("utf-8", "replace"))
+        return
+    with path.open("r", encoding="utf-8") as handle:
+        yield handle
+
+
 def build_transcript_paths() -> List[Path]:
     paths: List[Path] = []
     for root in (SESSIONS_ROOT, ARCHIVED_SESSIONS_ROOT):
-        if root.exists():
-            paths.extend(sorted(root.rglob("*.jsonl")))
+        paths.extend(list_rollouts(root))
     return paths
 
 
@@ -176,7 +210,7 @@ def parse_transcript_header(path: Path) -> SessionRecord:
     record = SessionRecord(sid=sid, path=path)
     try:
         record.mtime = path.stat().st_mtime
-        with path.open("r", encoding="utf-8") as handle:
+        with open_rollout(path) as handle:
             for line in handle:
                 try:
                     obj = json.loads(line)
@@ -202,7 +236,7 @@ def parse_transcript_header(path: Path) -> SessionRecord:
 
 
 def extract_sid_from_path(path: Path) -> str:
-    stem = path.stem
+    stem = rollout_stem(path)
     if "-" not in stem:
         return stem
     parts = stem.split("-")
@@ -242,9 +276,7 @@ def find_transcript_for_session(sid: str, cached: Dict[str, Path], index_entry: 
                 return p
 
     for root in (SESSIONS_ROOT, ARCHIVED_SESSIONS_ROOT):
-        if not root.exists():
-            continue
-        matches = list(root.rglob(f"*{sid}*.jsonl"))
+        matches = list_rollouts(root, f"*{sid}*")
         if matches:
             cached[sid] = max(matches, key=lambda p: p.stat().st_mtime)
             return cached[sid]
@@ -252,7 +284,7 @@ def find_transcript_for_session(sid: str, cached: Dict[str, Path], index_entry: 
     # Fallback: scan by session_meta.id
     for path in build_transcript_paths():
         try:
-            with path.open("r", encoding="utf-8") as f:
+            with open_rollout(path) as f:
                 for line in f:
                     try:
                         obj = json.loads(line)
@@ -328,7 +360,7 @@ def parse_transcript(path: Path, sid: str) -> SessionRecord:
         pass
 
     try:
-        with path.open("r", encoding="utf-8") as f:
+        with open_rollout(path) as f:
             for raw in f:
                 line_count += 1
                 raw = raw.strip()
@@ -618,19 +650,8 @@ def collect_sessions(
         transcript_paths = build_transcript_paths()
         live_sids: set[str] = set()
     else:
-        transcript_paths = (
-            sorted(ARCHIVED_SESSIONS_ROOT.rglob("*.jsonl"))
-            if ARCHIVED_SESSIONS_ROOT.exists()
-            else []
-        )
-        live_sids = (
-            {
-                extract_sid_from_path(path)
-                for path in SESSIONS_ROOT.rglob("*.jsonl")
-            }
-            if SESSIONS_ROOT.exists()
-            else set()
-        )
+        transcript_paths = list_rollouts(ARCHIVED_SESSIONS_ROOT)
+        live_sids = {extract_sid_from_path(path) for path in list_rollouts(SESSIONS_ROOT)}
     for path in transcript_paths:
         try:
             mtime = path.stat().st_mtime
@@ -973,7 +994,7 @@ def extract_decisions(sid: str, output_path: Path) -> Path:
         if turn is not None:
             user_turns.append(turn)
 
-    with path.open("r", encoding="utf-8") as fh:
+    with open_rollout(path) as fh:
         for raw in fh:
             raw = raw.strip()
             if not raw:
@@ -1107,7 +1128,19 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    args = parse_args()
+    try:
+        run(parse_args())
+    finally:
+        if UNREADABLE_ROLLOUTS:
+            print(
+                f"warning: {len(UNREADABLE_ROLLOUTS)} rollout file(s) unreadable "
+                "(zstd missing or decompression failed); their sessions are missing from this output",
+                file=sys.stderr,
+            )
+            UNREADABLE_ROLLOUTS.clear()
+
+
+def run(args: argparse.Namespace) -> None:
 
     if args.command == "extract-decisions":
         out = Path(args.output) if args.output else Path(f"/tmp/codex-decisions-{args.sid[:8]}.json")
