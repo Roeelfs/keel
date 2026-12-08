@@ -389,6 +389,58 @@ class FalsifierScopeTests(unittest.TestCase):
             self.assertTrue(units["F-3"]["stopSkipped"] and units["F-4"]["stopSkipped"])
             self.assertTrue(any("not falsified at the ceiling stop" in n for n in out["notes"]))
 
+    def capped(self, tmp, cap):
+        run = self.merged_run(tmp)
+        envelope(run, "codex-frontier", [])
+        stage.save_state(run, {"synth": {"ok": ["edge-case-miner", "security-miner", "codex-frontier"], "subs": [],
+                                         "dead": [], "failed": []}, "claude": [], "codex": [], "carried": []})
+        run_dir.apply_ceiling(run, {"falsifiers_max": cap}, None, "adm-20261208-aaaaaa")
+        rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
+        self.assertEqual(rc, 0, out)
+        units = {u["id"]: u for u in json.loads((run / "merged.json").read_text())["units"]}
+        return run, out, units
+
+    def test_falsifiers_max_packs_every_unit_into_no_more_batches_than_the_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out, units = self.capped(tmp, 2)
+            self.assertEqual(len(out["falsifyArgs"]["batches"]), 2, out)
+            planned = json.loads((run / "state.json").read_text())["falsifyBatches"]
+            self.assertEqual(sorted(i for b in planned for i in b["ids"]), ["F-1", "F-3", "F-4"], "packed, none dropped")
+            self.assertFalse(any(u.get("capSkipped") for u in units.values()))
+            self.assertEqual(out["unfalsified"], [])
+
+    def test_falsifiers_max_zero_names_every_unfalsified_unit_critical_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, out, units = self.capped(tmp, 0)
+            self.assertEqual((out["falsifyNeeded"], out["falsifyArgs"]["batches"]), (False, []), out)
+            self.assertEqual(out["unfalsified"], ["F-1", "F-3", "F-4"])
+            self.assertTrue(any("UNFALSIFIED" in n and "F-1 [CRITICAL]" in n for n in out["notes"]), out["notes"])
+            self.assertTrue(all(units[i]["capSkipped"] and not units[i]["falsify"] for i in ("F-1", "F-3", "F-4")))
+            rc, chk = scall("falsify-check", "--run", str(run), "--spec", "s.md")
+            self.assertEqual(rc, 0, chk)
+            self.assertEqual(chk["counts"]["unfalsified"], ["F-1", "F-3", "F-4"])
+            brief = Path(chk["reportArgs"]["briefPath"]).read_text()
+            self.assertIn("(falsifiers_max 0)", brief)
+            for i in ("F-1", "EC-1", "F-3", "EC-3", "F-4", "Sec-2"):
+                self.assertRegex(brief, r"UNFALSIFIED[^\n]*\b" + i + r"\b")
+
+    def test_check_report_refuses_a_capped_id_that_reads_as_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _, _ = self.capped(tmp, 0)
+            lanes = "edge-case-miner,security-miner,codex-frontier"
+            head = "### Falsifier wave: 0 dispatched over 5 CRITICAL/MAJOR (falsifiers_max 0) — 0 REFUTED, 0 SURVIVES.\n"
+            tail = "EC-2 Sec-1 SURVIVES codex-frontier edge-case-miner security-miner\n" + "x" * 600
+            good = "".join(f"{i} UNFALSIFIED\n" for i in ("F-1", "EC-1", "F-3", "EC-3", "F-4", "Sec-2"))
+
+            def errors(body):
+                (run / "review-report.md").write_text(head + body + tail)
+                rc, out = rcall("check-report", "--run", str(run), "--lanes", lanes, "--manifest", lanes, "--skipped", "")
+                return [e for e in out["errors"] if "UNFALSIFIED" in e or "falsifier line" in e or "N=0" in e]
+
+            self.assertEqual(errors(good), [])
+            self.assertTrue(any("EC-1" in e for e in errors(good.replace("EC-1 UNFALSIFIED", "EC-1 SURVIVES"))))
+            self.assertTrue(any("F-3" in e for e in errors(good.replace("F-3 UNFALSIFIED\n", ""))))
+
     def test_invalid_merge_asks_for_a_repair_then_gives_up(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = self.merged_run(tmp)

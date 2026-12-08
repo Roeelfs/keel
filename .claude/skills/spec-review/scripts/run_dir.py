@@ -943,6 +943,11 @@ def cmd_merge_check(a):
     return emit({"ok": True, "totalIds": len(findings), "clusters": len(units)})
 
 
+def unfalsified_units(units):
+    """Units the admission's falsifier cap left with no verdict, CRITICAL first."""
+    return sorted((u for u in units or [] if u.get("capSkipped")), key=lambda u: -SEV_RANK[u["severity"]])
+
+
 def cmd_falsify_plan(a):
     run = Path(a.run)
     a.lanes = ",".join(expand_labels(run, csv(a.lanes)))
@@ -957,9 +962,19 @@ def cmd_falsify_plan(a):
     if units is None:
         raise StageError("merged.json missing: run merge-check before falsify-plan")
     lane_of = {f["id"]: f["lane"] for f in findings}
+    max_batches = int(a.max_batches or 6)
+    cap = ((read_json(run / "plan.json") or {}).get("budget") or {}).get("falsifiersMax")
+    if cap is not None:
+        # A batch has no size limit, so a cap packs every unit into fewer batches. Only 0 leaves any out.
+        max_batches = min(max_batches, cap)
+        if cap == 0:
+            units = [{**u, "falsify": False, "capSkipped": True} if u.get("falsify", True) else u for u in units]
+            if not a.dry:
+                write(run / "merged.json", json.dumps({"units": units}, indent=1))
+    unfalsified = [u["id"] for u in unfalsified_units(units)]
     units = [u for u in units if u.get("falsify", True)]
     by_unit = {u["id"]: u for u in units}
-    batches = plan_batches(units, int(a.max_batches or 6))
+    batches = plan_batches(units, max_batches) if units else []
     plan, errors = [], []
     for n, b in enumerate(batches, 1):
         items = []
@@ -992,7 +1007,8 @@ def cmd_falsify_plan(a):
         plan.append({"batch": n, "ids": b["ids"], "seams": b["seams"], "prompt": str(path)})
     if errors:
         return emit({"ok": False, "errors": errors}, False)
-    return emit({"ok": True, "totalUnits": len(units), "totalIds": sum(len(u["members"]) for u in units), "plan": plan})
+    return emit({"ok": True, "totalUnits": len(units), "totalIds": sum(len(u["members"]) for u in units), "plan": plan,
+                 "unfalsified": unfalsified})
 
 
 def falsifier_counts(run, expected_ids):
@@ -1131,6 +1147,13 @@ def cmd_check_report(a):
     line = f"{n} dispatched over {m} CRITICAL/MAJOR"
     if not re.search(re.escape(line) + r"[^\n]*?\b" + str(refuted) + r"\s+REFUTED,\s*" + str(n - refuted) + r"\s+SURVIVES", text, re.I):
         errors.append(f"falsifier line must read '{line} — {refuted} REFUTED, {n - refuted} SURVIVES.'")
+    capped = unfalsified_units(load_units(run))
+    if "(falsifiers_max 0)" in text and (read_json(run / "plan.json") or {}).get("budget", {}).get("falsifiersMax") != 0:
+        errors.append("falsifier line declares (falsifiers_max 0) but the run's plan has no such cap")
+    for i in [x for u in capped for x in (u["id"], *u["members"])]:
+        lines = [l for l in text.splitlines() if re.search(r"(?<![A-Za-z0-9-])" + re.escape(i) + r"(?![A-Za-z0-9])", l)]
+        if not any("UNFALSIFIED" in l for l in lines) or any(re.search(r"\bSURVIVES\b", l) for l in lines):
+            errors.append(f"{i} was never falsified (falsifiers_max): its lines must say UNFALSIFIED and never SURVIVES")
     miss = [i for i, v in verdicts.items() if v == "MISSING"]
     if miss:
         errors.append(f"falsifier verdict files missing for {miss}")
@@ -1343,9 +1366,25 @@ def _replan(m, tier, gates, lane_plan, scope, dropped):
             raise StageError(f"admission ceiling: re-plan at tier {tier} failed: {'; '.join(errors)}")
 
 
+LEGAL_LANE = "legal-auditor"
+
+
+def _require_legal(m, plan, rec, from_id):
+    """`legal_lane: true`: the plan runs the legal auditor, whatever its gate, tier, repo or lanePlan said."""
+    if any(e["label"] == LEGAL_LANE for e in plan["run"]):
+        return plan
+    entry = next(e for e in m["lanes"] if e["label"] == LEGAL_LANE)
+    rec["added"] = [LEGAL_LANE]
+    rec["dropped"] = [d for d in rec["dropped"] if d["label"] != LEGAL_LANE]
+    return _recount({**plan, "run": plan["run"] + [{k: entry[k] for k in SLIM if k in entry}],
+                     "skipped": [s for s in plan["skipped"] if s["label"] != LEGAL_LANE],
+                     "laneReasons": {**plan["laneReasons"], LEGAL_LANE: "admission ceiling legal_lane" + (f" ({from_id})" if from_id else "")}})
+
+
 def apply_ceiling(run, ceiling, spec=None, from_id=None):
-    """Clamp the run's plan to an admission ceiling (`review_tier`, `lanes_max`; nothing else is applied) and
-    write plan.json. No ceiling restores the original. -> the plan prepare must use."""
+    """Apply an admission ceiling to the run's plan and write plan.json: `review_tier` and `lanes_max` lower it,
+    `legal_lane` keeps the legal auditor in it, `falsifiers_max` caps the falsifier batches (budget.falsifiersMax).
+    The other ceiling keys are only printed. No ceiling restores the original. -> the plan prepare must use."""
     run = Path(run)
     pre = read_json(run / PRE_CEILING)
     if not isinstance(pre, dict):
@@ -1362,8 +1401,9 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
     rec = {"from_id": from_id, "tier_before": tier, "tier_after": tier, "lanes_before": pre["planned"],
            "lanes_after": pre["planned"], "floor_reason": None, "dropped": []}
     plan = pre
+    m = read_json(run / "manifest.json") or load_manifest()
+    legal = bool(ceiling.get("legal_lane"))
     if tier in TIER_ORDER:
-        m = read_json(run / "manifest.json") or load_manifest()
         spec = Path(spec or pre.get("spec") or "")
         scope = {**(pre.get("scope") or {}), "specPaths": spec_paths(spec.read_text(encoding="utf-8", errors="replace")) if spec.is_file() else []}
         floor, why = _floor(m, gates, scope)
@@ -1378,6 +1418,8 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
             plan = {**plan, **{k: pre[k] for k in ("files", "scope", "lanePlan", "spec") if k in pre}}
             kept = {e["label"] for e in plan["run"]}
             rec["dropped"] += [{"label": e["label"], "reason": f"tier {tier} -> {new}"} for e in pre["run"] if e["label"] not in kept]
+        if legal:
+            plan = _require_legal(m, plan, rec, from_id)
         cap = ceiling.get("lanes_max")
         if cap is not None and plan["planned"] > cap:
             by = {e["label"]: e for e in m["lanes"]}
@@ -1385,7 +1427,8 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
 
             def held(label):
                 e = by.get(label, {})
-                return bool(label == "codex-frontier" or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
+                return bool(label == "codex-frontier" or (legal and label == LEGAL_LANE)
+                            or (new == "critical" and label == "codex-adversarial") or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
                             or (new == "light" and runtime and e.get("keepFrom")))
             labels = [e["label"] for e in plan["run"]]
             order = [l for l in reversed(add) if l in labels] + [e["label"] for e in reversed(m["lanes"]) if e["label"] in labels and e["label"] not in add]
@@ -1402,9 +1445,13 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
                     "skipped": plan["skipped"] + [{"label": l, "reason": reason} for l in cut]}
             rec["dropped"] += [{"label": l, "reason": reason} for l in cut]
         plan = _recount(plan)
-        rec.update(tier_after=plan["tier"], lanes_after=plan["planned"])
     else:
         rec["note"] = f"tier {tier} is outside the ladder: never clamped"
+        if legal:
+            plan = _require_legal(m, plan, rec, from_id)
+    rec.update(tier_after=plan["tier"], lanes_after=plan["planned"])
+    if ceiling.get("falsifiers_max") is not None:
+        plan = {**plan, "budget": {**plan["budget"], "falsifiersMax": ceiling["falsifiers_max"]}}
     plan = {**plan, "ceiling": rec}
     write(run / "plan.json", json.dumps(plan, indent=1))
     return plan

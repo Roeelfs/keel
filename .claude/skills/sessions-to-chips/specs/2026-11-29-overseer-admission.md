@@ -84,7 +84,7 @@ census. It carries the subject keys (`ticket`, `track`, `kind`, `blocks`, option
 A ruling on an existing id carries only decision keys; subject keys on it are refused.
 
 `ceiling` keys, all optional, strict: `cut` (string), `review_tier` (`light`, `standard`, `critical`),
-`lanes_max` (int ≥ 0), `legal_lane` (bool), `expires` (`YYYY-MM-DD`), `note` (string). `{}` is valid.
+`lanes_max` (int ≥ 0), `falsifiers_max` (int ≥ 0), `legal_lane` (bool), `expires` (`YYYY-MM-DD`), `note` (string). `{}` is valid.
 
 There is no `actual` key in phase 1. Per-ticket actuals are a later phase, and every seed row's `actual` is `null`.
 
@@ -194,7 +194,7 @@ admit.py request --ticket <id> --track <line|core|none> --kind spec|review|build
   [--program <slug>] [--track-step "<line>"] [--blocks A,B]
 admit.py admit|amend|park|kill --program overseer --id <adm-…> --reason "<line>" \
   [--changes "<line>"] [--revisit-when "<line>"] [--rank NEXT|PARKED] [--supersede "<why>"] \
-  [--cut "<line>"] [--review-tier light|standard|critical] [--lanes-max <n>] [--legal-lane yes|no] \
+  [--cut "<line>"] [--review-tier light|standard|critical] [--lanes-max <n>] [--falsifiers-max <n>] [--legal-lane yes|no] \
   [--expires YYYY-MM-DD] [--note "<line>"]
 admit.py appeal --id <adm-…> --text "<argument>" [--program <slug>]
 admit.py withdraw --id <adm-…> --reason "<line>" [--program <slug>]

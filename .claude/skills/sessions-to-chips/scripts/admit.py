@@ -273,9 +273,10 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
     return dict(base, **v)
 
 
-def _ceiling(cut=None, review_tier=None, lanes_max=None, legal_lane=None, expires=None, note=None):
+def _ceiling(cut=None, review_tier=None, lanes_max=None, legal_lane=None, expires=None, note=None, falsifiers_max=None):
     c = {k: v for k, v in (("cut", cut), ("review_tier", review_tier), ("lanes_max", lanes_max),
-                           ("legal_lane", legal_lane), ("expires", expires), ("note", note)) if v is not None}
+                           ("legal_lane", legal_lane), ("expires", expires), ("note", note),
+                           ("falsifiers_max", falsifiers_max)) if v is not None}
     return c or None
 
 
@@ -673,7 +674,7 @@ def _parser():
             p.add_argument(f"--{k}", **kw)
         return p
     req = {"required": True}
-    ceil = {"cut": {}, "review-tier": {"choices": TIERS}, "lanes-max": {"type": int},
+    ceil = {"cut": {}, "review-tier": {"choices": TIERS}, "lanes-max": {"type": int}, "falsifiers-max": {"type": int},
             "legal-lane": {"choices": ("yes", "no")}, "expires": {}, "note": {}}
     start = {"owner": {}, "cut-ticket": {}}
     skip = {"skip-pool": {"choices": SKIP_POOL}}
@@ -709,7 +710,7 @@ def _run(a, now):
     """One CLI verb -> its output lines (or, for `pool --json`, the summary dict). Raises Refused."""
     blocks = [b.strip() for b in (getattr(a, "blocks", "") or "").split(",") if b.strip()]
     ceiling = _ceiling(a.cut, a.review_tier, a.lanes_max, None if a.legal_lane is None else a.legal_lane == "yes",
-                       a.expires, a.note) if hasattr(a, "cut") else None
+                       a.expires, a.note, a.falsifiers_max) if hasattr(a, "cut") else None
     pool_kw = {k: getattr(a, k, None) for k in ("into", "customer", "owner", "cut_ticket", "skip_pool")}
     if a.cmd == "request":
         return request(now, a.session, a.ticket, a.track, a.kind, a.what, a.why_now, a.smallest_cut, a.est_lanes,

@@ -16,7 +16,7 @@ per-lane verdict-count summary.
 import re
 import sys
 
-VERDICT_WORDS = ("REFUTED", "SURVIVES", "DOWNGRADED")
+VERDICT_WORDS = ("REFUTED", "SURVIVES", "DOWNGRADED", "UNFALSIFIED")
 VERDICT_RE = re.compile(r"\b(?:" + "|".join(VERDICT_WORDS) + r")\b", re.IGNORECASE)
 
 # The ONE canonical falsifier-wave line format (report-template.md + SKILL.md Step 5c):
@@ -265,7 +265,8 @@ def validate(text, final=False):
         n = m_val = None
     else:
         n, m_val = int(m.group("n")), int(m.group("m"))
-        if n == 0 and m_val > 0:
+        # An admission's falsifier cap of 0 is declared on the line itself; check-report verifies it against the plan.
+        if n == 0 and m_val > 0 and "(falsifiers_max 0)" not in m.group(0):
             failures.append(
                 f"Falsifier wave dispatched N=0 while M={m_val} CRITICAL/MAJOR "
                 "findings exist -- the wave was skipped (the synthesize stage "
@@ -284,7 +285,7 @@ def validate(text, final=False):
             missing_verdict.append(rid)
     if missing_verdict:
         failures.append(
-            "CRITICAL/MAJOR finding(s) with no verdict (REFUTED/SURVIVES/DOWNGRADED) "
+            "CRITICAL/MAJOR finding(s) with no verdict (REFUTED/SURVIVES/DOWNGRADED/UNFALSIFIED) "
             "anywhere in the report: " + ", ".join(missing_verdict)
         )
 

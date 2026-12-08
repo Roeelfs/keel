@@ -220,6 +220,19 @@ class ValidateReviewReportTests(unittest.TestCase):
             self.assertEqual(r_bad.returncode, 1)
             self.assertIn("FAIL", r_bad.stdout)
 
+class FalsifierCapTests(unittest.TestCase):
+    def failures(self, aside):
+        line = f"### Falsifier wave: 0 dispatched over 3 CRITICAL/MAJOR{aside} — 0 REFUTED, 0 SURVIVES.\n"
+        return [f for f in vrr.validate(line)[1] if "N=0" in f]
+
+    def test_zero_dispatch_passes_only_when_the_line_declares_the_cap(self):
+        self.assertEqual(self.failures(" (falsifiers_max 0)"), [])
+        self.assertTrue(self.failures(""))
+
+    def test_unfalsified_is_a_verdict_that_still_counts_as_surviving(self):
+        self.assertTrue(vrr.id_has_verdict_elsewhere("F-1", "[F-1] [CRITICAL] UNFALSIFIED"))
+        self.assertFalse(vrr._id_verdict_is("F-1", "[F-1] [CRITICAL] UNFALSIFIED", ("REFUTED",)))
+
 
 if __name__ == "__main__":
     unittest.main()
