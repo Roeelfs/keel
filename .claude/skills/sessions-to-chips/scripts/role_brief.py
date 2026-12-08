@@ -448,25 +448,24 @@ def emit(text, version, out=None, settle=PIPE_SETTLE_S):
 
 
 def holder_live(value, mine, now, rows=None):
-    """True when manifest text `value` leads with a session id (`local_<hex>` or a cli uuid) that is not one of
-    `mine` and names a present [Manager] row of the session index (program_family.session_present over
+    """True when manifest text `value` names a holder (program_family.holder_ids) none of whose ids is one of
+    `mine`, and one of them names a present [Manager] row of the session index (program_family.session_present over
     HOLDER_WINDOW_S: a manager idle between wakes still holds its program). An unreadable index counts as live:
     not stealing costs one owner-slug load, stealing costs two managers ping-ponging the binding."""
-    tok = re.match(r"\s*(local_[0-9a-f-]{6,}|[0-9a-f]{8}-[0-9a-f-]{27,})", value or "")
-    if not tok:
-        return False
-    held = tok.group(1)
-    if any(i and i.startswith(held) for i in mine):
+    if not (value or "").strip():
         return False
     try:
         sys.path.insert(0, HERE)
         import program_family as pf
+        held = pf.holder_ids(value)
+        if not held or any(i and i.startswith(h) for i in mine for h in held):
+            return False
         rows = pf.session_index(write=False) if rows is None else rows
     except Exception:
         return True
-    row = next((r for r in rows.values() if (r.get("sessionId") or "").startswith(held)
-                or r.get("cliSessionId") == held), None)
-    return bool(row) and pf.is_manager(row) and pf.session_present(row, now.timestamp(), HOLDER_WINDOW_S)
+    return any(pf.is_manager(r) and pf.session_present(r, now.timestamp(), HOLDER_WINDOW_S)
+               for h in held for r in rows.values()
+               if (r.get("sessionId") or "").startswith(h) or (r.get("cliSessionId") or "").startswith(h))
 
 
 def claim_owner(slug, session, now, programs=None, rows=None):

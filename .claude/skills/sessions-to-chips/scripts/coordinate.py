@@ -31,7 +31,6 @@ ITEM_KINDS = ("ticket", "branch", "worktree", "pr", "path", "seam", "question")
 ROW_KEYS = {"ts": (str, True), "thread": (str, True), "verb": (str, True), "from": (str, True), "to": (str, True),
             "item": (str, True), "text": (str, True), "owner": (str, False), "session": (str, True)}
 THREAD_RX = re.compile(r"^c-\d{8}-[0-9a-f]{6}$")
-LOCAL_RX = re.compile(r"local_[0-9a-f-]{6,}")
 STALE_S = 24 * 3600
 RECENT_S = 24 * 3600
 SIDECAR_STALE_S = 3 * 3600
@@ -194,7 +193,7 @@ class World:
         if not self.manager_present(slug):
             return None, "manager not present"
         target, why = self.resolve(value)
-        # The resolved target can differ from the leading id checked by manager_present.
+        # manager_present passes on any holder id; the one resolved target must itself be present.
         if target:
             row = self.index[target]
             if not (pf.is_manager(row) and pf.session_present(row, self.now.timestamp(), HOLDER_WINDOW_S)):
@@ -202,15 +201,15 @@ class World:
         return target, why
 
     def resolve(self, value):
-        """-> (full sessionId | None, why) for a `local_` id or a cli uuid naming exactly one session-index row.
+        """-> (full sessionId | None, why) for the holder's `local_` id, else its cli id (program_family.holder_ids),
+        naming exactly one session-index row.
         No presence check: `contact` adds that for a program; a bare requester session is resolved as is."""
-        value = value or ""
-        hit = LOCAL_RX.search(value)
-        tok = re.match(r"\s*([0-9a-f]{8}-[0-9a-f-]{27,})", value)
-        if hit:
-            rows = [sid for sid in self.index if sid.startswith(hit.group(0))]
-        elif tok:
-            rows = [sid for sid, r in self.index.items() if r.get("cliSessionId") == tok.group(1)]
+        held = pf.holder_ids(value)
+        local = next((i for i in held if i.startswith("local_")), None)
+        if local:
+            rows = [sid for sid in self.index if sid.startswith(local)]
+        elif held:
+            rows = [sid for sid, r in self.index.items() if (r.get("cliSessionId") or "").startswith(held[0])]
         else:
             return None, "manager_session is not a local_ or cli id (Codex or other runtime)"
         if len(rows) != 1:
