@@ -584,6 +584,13 @@ what its Problems panel reports. Schema and owners: `specs/2026-11-03-manager-st
   present, or open/proposed past 24 h with both present), contested (the last settle-or-contest is a contest),
   settled (a cede, or both settle to one owner), proposed (an unmatched self-award), answered, open. A settle
   naming the other party is a cede: the item joins the settler's `ceded` and a seam leaves its `owns`.
+- **Customer work is the operator's, never a claim (founder 2026-12-09).** An operator session (cwd in the
+  org's operator workspace, operator plugin) is isolated: it has no manager and is never a family member.
+  Customer-workspace work is never routed to a monorepo lane, session or manager; the manager hands the item to
+  the org's operator session with `send_message` by its session id and tracks it until the operator's artifact
+  lands. The one exception: an operator that cannot finish because of a platform issue (unsolvable from
+  workspace context) may ask a platform session for a fix, spec or plan, or plan it with the founder; that gap
+  enters the map as a platform item (a tracker issue) for a monorepo session, never as customer work.
 - **Contested live-vs-live → `AskUserQuestion`** by the manager that asked (the thread's founder liaison),
   naming both goals and the overlapping item; then that manager records the answer with `coordinate.py ruling`. Never silently double-own.
 - Path locking inside one repo goes through the repo's own claim-scope CLI where one exists. The
@@ -1208,6 +1215,10 @@ There is no default wake cadence.
   **continuation**, never a replay.
 - **A child session's report is a claim.** Check its PR (`gh pr view <n> --json mergedAt,state`)
   and branch before updating a ledger row. Merged is not baked.
+
+- **Customer-workspace work is graded by the operator's artifact.** A monorepo lane is never counted as the
+  owner of customer-workspace work, even when it touched the same org; only the operator session's artifact
+  closes the item (§Membership and collisions).
 
 ## Review convergence
 
