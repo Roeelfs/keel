@@ -11,12 +11,16 @@ The table (one row per ship, plus `DEFER` rows for scope that leaves this spec):
     | 2 caller | 3-5 | `src/api/x.ts` | 1 schema | gate-rule:schema-before-caller |
     | DEFER | 6 | - | TKT-12 | none |
 
+An optional `Kind` column marks DROP ships. Put `DROP` in the migration row and leave
+the other rows blank. Keep the ship names and dependency types as usual.
+
 Dependency is `none`, `data`, `contract`, `gate-rule:<name>` or `bake-carve-out`. Checks:
 - every blockedBy names a ship in the table, and a serial edge is never typed `none`
   (a `none` ship has an empty blockedBy and dispatches concurrently);
 - a typed dependency has a blockedBy edge; a `gate-rule:<name>` names a loaded rule;
 - split rules: a ship whose files hit both sides of a rule is refused, and a ship holding a rule's
-  `after` side must be blockedBy the ship holding its `before` side;
+  `after` side must be blockedBy a non-DROP ship holding its `before` side, when one exists.
+  Each DROP ship holding the `before` side must list every `after` ship in its own `blockedBy`;
 - a DEFER row names a tracker id in blockedBy;
 - every numbered item under `## Scope` (else `## User Stories`) maps to a ship or a DEFER row.
 
@@ -53,9 +57,9 @@ def table(body):
     if not rows:
         return None, []
     head = [h.lower().replace(" ", "") for h in rows[0]]
-    col = {n: next((i for i, h in enumerate(head) if h.startswith(n)), None) for n in COLUMNS}
+    col = {n: next((i for i, h in enumerate(head) if h.startswith(n)), None) for n in COLUMNS + ("kind",)}
     get = lambda r, n: r[col[n]] if col[n] is not None and col[n] < len(r) else ""
-    return col, [{n: get(r, n) for n in COLUMNS} for r in rows[1:]]
+    return col, [{n: get(r, n) for n in col} for r in rows[1:]]
 
 
 def numbers(cell):
@@ -114,15 +118,22 @@ def check(text, rules):
             errors.append(f"ship '{name}' declares dependency {dep!r} but no blockedBy edge")
         if kind == "gate-rule" and dep.split(":", 1)[-1] not in rule_names:
             errors.append(f"ship '{name}' cites {dep!r}, which is not a loaded split rule")
+    drop_ships = {n for n, r in ships.items() if r["kind"].upper() == "DROP"}
     for rule in rules:
         before = [n for n, r in ships.items() if hits(paths(r["files"]), rule.get("before") or [])]
         after = [n for n, r in ships.items() if hits(paths(r["files"]), rule.get("after") or [])]
         for n in sorted(set(before) & set(after)):
             errors.append(f"ship '{n}' holds both sides of split rule '{rule['name']}'; split it in the declared order")
+        forward = set(before) - drop_ships
         for n in sorted(set(after) - set(before)):
-            if before and not set(ships[n]["edges"]) & set(before):
+            if forward and not set(ships[n]["edges"]) & forward:
                 errors.append(f"ship '{n}' holds the after side of split rule '{rule['name']}' but is not blockedBy "
-                              f"{', '.join(sorted(before))}")
+                              f"{', '.join(sorted(forward))}")
+        for n in sorted(drop_ships.intersection(before).difference(after)):
+            missing_callers = sorted(set(after) - set(ships[n]["edges"]))
+            if missing_callers:
+                errors.append(f"DROP ship '{n}' holds the before side of split rule '{rule['name']}' "
+                              f"but is not blockedBy {', '.join(missing_callers)}")
     for r in rows:
         if r["ship"].upper() == "DEFER" and r["blockedby"].strip().lower() in EMPTY:
             errors.append(f"DEFER row for scope '{r['scope']}' names no tracker id in blockedBy")

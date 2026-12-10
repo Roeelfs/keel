@@ -67,6 +67,27 @@ class ShipPlanTests(unittest.TestCase):
         unordered = SPEC.replace("| A schema | gate-rule:schema-before-caller |", "| C docs | data |")
         self.assertTrue(any("not blockedBy A schema" in e for e in errs(unordered)))
 
+    def test_drop_ship_requires_all_caller_ships_before_it(self):
+        plan = """\
+## Ships
+| Ship | Scope items | Files and contracts | blockedBy | Dependency | Kind |
+|---|---|---|---|---|---|
+| A | 1 | `src/api/reader.ts` | {caller_blocked_by} | {caller_dependency} | |
+| B | 2 | `src/jobs/reader.ts` | {caller_blocked_by} | {caller_dependency} | |
+| C | 3 | `db/migrations/0043_drop.sql` | {drop_blocked_by} | {drop_dependency} | DROP |
+"""
+        reversed_order = plan.format(caller_blocked_by="-", caller_dependency="none",
+                                     drop_blocked_by="A, B", drop_dependency="gate-rule:schema-before-caller")
+        self.assertEqual(errs(reversed_order), [])
+        old_order = plan.format(caller_blocked_by="C", caller_dependency="gate-rule:schema-before-caller",
+                                drop_blocked_by="-", drop_dependency="none")
+        self.assertEqual(errs(old_order), [
+            "DROP ship 'C' holds the before side of split rule 'schema-before-caller' but is not blockedBy A, B",
+        ])
+        self.assertEqual(errs(reversed_order.replace("| A, B |", "| A |")), [
+            "DROP ship 'C' holds the before side of split rule 'schema-before-caller' but is not blockedBy B",
+        ])
+
     def test_defer_row_needs_a_tracker_and_scope_must_be_covered(self):
         self.assertTrue(any("names no tracker id" in e for e in errs(SPEC.replace("| TKT-12 |", "| - |"))))
         dropped = SPEC.replace("| DEFER | 4 | - | TKT-12 | none |\n", "")

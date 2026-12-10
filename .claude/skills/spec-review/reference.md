@@ -512,8 +512,11 @@ one after another. Four report tables move that discovery to review time and tur
   with a recommended answer, grilled in one round before the spec merges, so a spec merges once.
 - **Ship plan (F4).** The spec's `## Ships` table (`ship | scope items | files and contracts | blockedBy | dependency`)
   is checked by `scripts/ship_plan.py`: a serial edge is never typed `none`, a typed dependency has an edge, a ship
-  holding both sides of a repo split rule (for example schema-before-caller) is refused, the after side must be
-  blocked by the before side, and every numbered scope item maps to a ship or a `DEFER` row with a tracker id.
+  holding both sides of a repo split rule (for example schema-before-caller) is refused, and every numbered scope
+  item maps to a ship or a `DEFER` row with a tracker id. A ship on the rule's after side must list a non-DROP ship
+  on the before side in `blockedBy` when one exists. To reverse the order for a DROP migration, add an optional
+  `Kind` column and put `DROP` on the migration row. The DROP ship must list every after-side ship in its own
+  `blockedBy`.
   Split rules are per repo (`<root>/.claude/split-rules.json`); they plan splits repo law already forces, never new
   slicing. Tickets and `blockedBy` edges are created from this table; `none` ships dispatch concurrently. The check
   is a separate script because every `stage.py` command is scoped to a run directory and the plan is checked on the
