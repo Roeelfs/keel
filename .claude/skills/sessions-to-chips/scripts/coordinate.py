@@ -662,8 +662,13 @@ def _cede(world, me, owner, item):
     seam = item[len("seam:"):] if item.startswith("seam:") else None
 
     def fn(m):
-        ceded = [c for c in m.get("ceded") or [] if c.get("item") != item] + [{"item": item, "to": owner}]
-        m = dict(m, ceded=ceded)
+        ceded, handoff = [], {"item": item}
+        for entry in m.get("ceded", []):
+            if entry.get("item") == item:
+                handoff = {**handoff, **entry}
+            else:
+                ceded.append(entry)
+        m = dict(m, ceded=[*ceded, dict(handoff, to=owner)])
         if seam is not None and "owns" in m:
             m["owns"] = [o for o in m["owns"] if o["seam"] != seam]
         return m
@@ -759,8 +764,8 @@ def main(argv=None):
     cmd("takeover", **{"from": {"required": True, "dest": "peer"}, "item": {"required": True},
                        "text": {"default": ""}})
     a = ap.parse_args(argv)
-    world = World(dt.datetime.now(dt.timezone.utc))
     try:
+        world = World(dt.datetime.now(dt.timezone.utc))
         if a.cmd == "peers":
             v = view(a.program, world, a.all_)
             print(json.dumps(v, indent=2) if a.json else render(a.program, v))
