@@ -7,6 +7,7 @@
     "hotfix": {"profile": "hotfix", "budget": {"maxLanes": 5, "maxCodexLanes": 4, "falsifier": "all", "tokenCeiling": 3000000}}
   },
   "agentTurnCaps": {"synthesis-writer": 40, "context-dossier-miner": 80},
+  "lightTokenReservations": {"codex": 200000, "claude": 2100000, "critic": 2100000, "extractor": 600000, "merge": 1000000, "report": 2100000},
   "cynapRepos": ["cynap-monorepo-next"],
   "gates": ["liveSurface", "security", "cutover", "runtimeWiring", "operatorSurface", "legalSurface", "decisionSurface", "adrTouched", "dependencyChange", "externalShape"],
   "pathFloors": [

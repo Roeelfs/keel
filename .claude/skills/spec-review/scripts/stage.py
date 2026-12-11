@@ -99,7 +99,7 @@ def has_envelope(run, label):
 
 
 # ---------------------------------------------------------------------------
-# spend: log every run, warn at the ceiling, stop launching optional work at 1.5x
+# spend: log every run. Light uses pre-launch admission instead of the 1.5x optional-work stop.
 # ---------------------------------------------------------------------------
 def spend_gate(run, checkpoint, sid=None, wf_dirs=None):
     plan = load_plan(run)
@@ -108,6 +108,8 @@ def spend_gate(run, checkpoint, sid=None, wf_dirs=None):
         sid = sid_file.read_text(encoding="utf-8").strip()
     ceiling = plan["budget"]["tokenCeiling"]
     sp = lane_spend.run_spend(str(run), sid, ceiling, wf_dirs=wf_dirs)
+    if plan["tier"] == "light":
+        sp["stop"] = False
     prior = rd.read_json(Path(run) / "lane-spend.json", {}) or {}
     sp["checkpoints"] = (prior.get("checkpoints") or []) + [{"at": checkpoint, "total": sp["total"], "ratio": sp["ratio"]}]
     sp["stoppedLanes"] = prior.get("stoppedLanes", [])
@@ -120,6 +122,30 @@ def note_stopped(run, labels):
     sp = rd.read_json(p, {}) or {}
     sp["stoppedLanes"] = sorted(set(sp.get("stoppedLanes", [])) | set(labels))
     rd.write(p, json.dumps(sp, indent=1))
+
+
+def light_budget(plan, at, kinds, spent=0):
+    """Admit a complete launch using reserved tokens and spend already measured."""
+    if plan["tier"] != "light":
+        return
+    budget = plan.get("budget") or {}
+    ceiling = budget.get("tokenCeiling")
+    reservations = rd.load_manifest().get("lightTokenReservations") or {}
+    costs = [reservations.get(kind) for kind in kinds] if isinstance(reservations, dict) else [None]
+    if (type(ceiling) is not int or ceiling <= 0 or budget.get("falsifier") != "off"
+            or any(type(cost) is not int or cost <= 0 for cost in costs)):
+        raise rd.StageError(f"LIGHT BUDGET REFUSED at {at}: missing or invalid token budget")
+    reserved = sum(costs)
+    if spent + reserved > ceiling:
+        raise rd.StageError(f"LIGHT BUDGET REFUSED at {at}: {spent:,} spent + {reserved:,} reserved "
+                            f"exceeds the {ceiling:,}-token ceiling")
+
+
+def light_review_budget(plan, at, labels=None, spent=0):
+    if plan["tier"] != "light":
+        return
+    kinds = [e["kind"] for e in plan["run"] if labels is None or e["label"] in labels]
+    light_budget(plan, at, [*kinds, "merge", "report"], spent)
 
 
 def quota_gate(run, at, sid=None, wf_dirs=None):
@@ -184,6 +210,18 @@ def spend_note(sp, at):
 def cmd_spend(a):
     sp = spend_gate(a.run, a.checkpoint or "manual", a.sid or None, [d for d in rd.csv(a.wf_dirs)] or None)
     return rd.emit({"ok": True, "spend": spend_brief(sp), "path": str(Path(a.run) / "lane-spend.json")})
+
+
+def cmd_review_budget(a):
+    """The Codex wrapper shares the pre-wave spend snapshot with the parallel Workflow launch."""
+    plan = load_plan(a.run)
+    if plan["tier"] == "light":
+        sp = rd.read_json(Path(a.run) / "lane-spend.json", {}) or {}
+        spent = next((c["total"] for c in reversed(sp.get("checkpoints", [])) if c["at"] == "pre-review"), None)
+        if type(spent) is not int or spent < 0:
+            raise rd.StageError("LIGHT BUDGET REFUSED: run finish-prepare before launching the review")
+        light_review_budget(plan, "Codex review", load_state(a.run).get("rerun") or None, spent)
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -395,13 +433,17 @@ def cmd_why_gate(a):
         return rd.emit({"ok": False, "errors": ["--admission-override needs the founder's words"]}, False)
     if a.skip_pool and a.admission_override is None:
         return rd.emit({"ok": False, "errors": ["--skip-pool goes with --admission-override (pool spec §9)"]}, False)
-    decision, lines, _ = admission_gate(run, a, "why-gate", a.admission_override)
+    decision, lines, plan = admission_gate(run, a, "why-gate", a.admission_override)
     if decision == "refused" and receipts(run)[-1]["why"] == "override not needed":
         return rd.emit({"ok": False, "admission": decision, "output": lines}, False)
     if decision in ("stop", "refused"):
         return admission_stop(run, lines, decision)
-    admission_clear(run)
     adm = {"admission": decision, "admissionOutput": lines}
+    try:
+        light_review_budget(plan, "why-gate")
+    except rd.StageError as exc:
+        return rd.emit({"ok": False, "errors": [str(exc)], **adm}, False)
+    admission_clear(run)
     reason = why_skip_reason(run, a)
     if reason:
         first = rec.get("status") != "skipped"
@@ -654,6 +696,8 @@ def cmd_prepare(a):
     decision, lines, plan = admission_gate(a.run, a, "prepare")
     if decision in ("stop", "refused"):
         return admission_stop(a.run, lines, decision)
+    if not a.prior:
+        light_review_budget(plan, "prepare")
     rc, init = sub(rd.cmd_init, run=a.run, spec=a.spec, root=a.root, sid=a.sid, runtime=a.runtime, skill_dir=a.skill_dir)
     if rc:
         return rd.emit(init, False)
@@ -681,6 +725,10 @@ def cmd_finish_prepare(a):
         return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["admission"],
                         "errors": [STOPPED if st.get("admission") == "stopped" else "no successful `stage.py prepare` in state.json: run it first"]}, False)
     labels = st.get("rerun") or [e["label"] for e in plan["run"]]
+    if plan["tier"] == "light":
+        light_review_budget(plan, "finish-prepare", labels)
+        sp = spend_gate(run, "pre-review")
+        light_review_budget(plan, "finish-prepare", labels, sp["total"])
     rc, lanes = sub(rd.cmd_lanes, run=a.run, spec=a.spec, lanes=",".join(labels))
     if rc:
         return rd.emit(lanes, False)
@@ -707,6 +755,9 @@ def cmd_post_review(a):
     present = [l for l in st["claude"] if has_envelope(run, l)]
     failed = [l for l in st["claude"] if l not in present]
     if failed:
+        if plan["tier"] == "light":
+            sp = spend_gate(run, "pre-review-relaunch")
+            light_review_budget(plan, "review relaunch", failed, sp["total"])
         return rd.emit({"ok": False, "failed": failed,
                         "errors": [f"{l}: FAILED (no envelope written)" for l in failed],
                         "relaunch": {"stage": "review", "lanes": [lane_meta(by[l]) for l in failed]},
@@ -730,7 +781,10 @@ def cmd_post_review(a):
         notes.append(note)
     todo_briefs = [b for b in briefs if not has_envelope(run, b)]
     dropped = []
-    if sp["stop"]:
+    if plan["tier"] == "light" and not a.final and (todo_briefs or unanswered):
+        kinds = ["claude"] * len(todo_briefs) + [by[l]["kind"] for l in unanswered]
+        light_budget(plan, "review repair", [*kinds, "merge", "report"], sp["total"])
+    elif sp["stop"]:
         dropped = [b for b in todo_briefs]
         todo_briefs = []
         for l in list(unanswered):
@@ -857,6 +911,8 @@ def cmd_synth_prep(a):
         if not Path(x["promptPath"]).is_file():
             rd.write(x["promptPath"], extractor_prompt(str(run), by[x["label"]]))
     if pending["critics"] or pending["extractors"]:
+        kinds = ["critic"] * len(pending["critics"]) + ["extractor"] * len(pending["extractors"])
+        light_budget(plan, "synthesis fallbacks", [*kinds, "merge", "report"], sp["total"])
         return rd.emit({"ok": True, "pending": True, "criticsArgs": {"stage": "critics", **pending}, "notes": notes, "spend": spend_brief(sp)})
 
     planned = [e["label"] for e in plan["run"]] + [e["label"] for e in subs]
@@ -876,6 +932,8 @@ def cmd_synth_prep(a):
     st["synth"] = {"ok": ok, "failed": failed, "dead": dead, "subs": [e["label"] for e in subs], "notes": notes}
     save_state(run, st)
     rc, mc = sub(rd.cmd_merge_check, run=a.run, lanes=",".join(ok))
+    if not mc.get("ok"):
+        light_budget(plan, "finding merge", ["merge", "report"], sp["total"])
     out = {"ok": True, "pending": False, "lanesOk": ok, "failedLanes": failed, "notes": notes, "spend": spend_brief(sp), "mergeNeeded": not mc.get("ok"),
            "mergeArgs": {"stage": "merge", "ok": ok, "indexPath": mc.get("indexPath") or str(run / "merge-index.txt"), "totalIds": mc.get("totalIds", 0)}}
     if mc.get("ok"):
@@ -892,6 +950,7 @@ def cmd_falsify_prep(a):
     stop = quota_gate(run, "falsify-prep")
     if stop:
         return quota_emit(stop)
+    light_budget(plan, "falsifier plan", [])
     ok = st["synth"]["ok"]
     rc, mc = sub(rd.cmd_merge_check, run=a.run, lanes=",".join(ok))
     if not mc.get("ok"):
@@ -899,6 +958,9 @@ def cmd_falsify_prep(a):
         save_state(run, st)
         if st["mergeAttempts"] > 2:
             return rd.emit({"ok": False, "errors": [f"finding merge failed validation after 2 repairs: {'; '.join(mc.get('errors', []))}"]}, False)
+        if plan["tier"] == "light":
+            sp = spend_gate(run, "pre-merge-repair")
+            light_budget(plan, "finding merge repair", ["merge", "report"], sp["total"])
         return rd.emit({"ok": True, "mergeNeeded": True, "mergeArgs": {"stage": "merge", "ok": ok, "indexPath": mc.get("indexPath") or str(run / "merge-index.txt"),
                                                                        "totalIds": mc.get("totalIds", 0), "repairErrors": mc.get("errors", [])}})
     notes = [f"merge: {mc['totalIds']} CRITICAL/MAJOR ids -> {mc['clusters']} F-N units"]
@@ -1016,6 +1078,9 @@ def cmd_falsify_check(a):
     stop = quota_gate(run, "falsify-check")
     if stop:
         return quota_emit(stop)
+    if plan["tier"] == "light":
+        sp = spend_gate(run, "falsify-check")
+        light_budget(plan, "report writer", ["report"], sp["total"])
     ok = st["synth"]["ok"]
     rc, s = sub(rd.cmd_summary, run=a.run, lanes=",".join(ok), planned=",".join(e["label"] for e in plan["run"]))
     notes = []
@@ -1034,7 +1099,8 @@ def cmd_falsify_check(a):
     unfalsified = [u["id"] for u in rd.unfalsified_units(rd.load_units(run))]
     if unfalsified:
         notes.append(f"falsifiers_max 0: UNFALSIFIED (not confirmed): {', '.join(unfalsified)}")
-    sp = spend_gate(run, "falsify-check")
+    if plan["tier"] != "light":
+        sp = spend_gate(run, "falsify-check")
     st["reviewPath"] = a.review_path or None
     brief, summ = report_prompt(run, plan, st, sp, a)
     brief_path = run / "prompts" / "synthesis-writer.md"
@@ -1042,7 +1108,10 @@ def cmd_falsify_check(a):
     save_state(run, st)
     if summ["hardStop"]:
         notes.append(f"HARD STOP surfaced in review-report.md ({', '.join(summ['hardStopReasons'])})")
-    return rd.emit({"ok": True, "redo": False, "reportArgs": {"stage": "report", "briefPath": str(brief_path), "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}, "counts": {"raw": s["raw"], "surviving": s["surviving"], "refuted": s["refuted"], "falsifierDispatched": total, "unfalsified": unfalsified},
+    report_args = {"stage": "report", "briefPath": str(brief_path), "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}
+    if plan["tier"] == "light":
+        report_args["singleAttempt"] = True
+    return rd.emit({"ok": True, "redo": False, "reportArgs": report_args, "counts": {"raw": s["raw"], "surviving": s["surviving"], "refuted": s["refuted"], "falsifierDispatched": total, "unfalsified": unfalsified},
                     "hardStop": s["hardStop"], "hardStopReasons": s["hardStopReasons"], "notes": notes, "spend": spend_brief(sp)})
 
 
@@ -1144,6 +1213,7 @@ def main(argv=None):
     add("mark-applied", cmd_mark_applied, "ids", "status")
     add("quota-clear", cmd_quota_clear, "after")
     add("spend", cmd_spend, "checkpoint", "sid", "wf-dirs")
+    add("review-budget", cmd_review_budget)
     a = ap.parse_args(argv)
     if hasattr(a, "status") and not a.status:
         a.status = "true"

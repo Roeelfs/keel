@@ -112,6 +112,42 @@ def fake_workflow_dir(tmp, run, tokens):
 
 
 class ExtractTests(unittest.TestCase):
+    def record_light_ceiling_spend(self, run):
+        ceiling = stage.load_plan(run)["budget"]["tokenCeiling"]
+        (run / "codex" / "context-dossier-miner.log").write_text(f"tokens used: {ceiling}\n")
+
+    def test_light_refuses_before_returning_review_launch_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = new_run(tmp, tier="light")
+            stage.save_state(run, {"prepare": "ok"})
+            self.record_light_ceiling_spend(run)
+            with mock.patch.object(stage, "sub", return_value=(1, {})) as dispatch_plan:
+                rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("LIGHT BUDGET REFUSED", out["errors"][0])
+            self.assertNotIn("codexCommand", out)
+            dispatch_plan.assert_not_called()
+
+    def test_light_refuses_before_returning_synthesis_launch_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = new_run(tmp, tier="light")
+            stage.save_state(run, {"synth": {"ok": []}})
+            self.record_light_ceiling_spend(run)
+            with mock.patch.object(stage, "sub") as summarize:
+                rc, out = scall("falsify-check", "--run", str(run), "--spec", "spec.md")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("LIGHT BUDGET REFUSED", out["errors"][0])
+            self.assertNotIn("reportArgs", out)
+            summarize.assert_not_called()
+
+    def test_light_budget_accepts_exact_fit_and_refuses_unknown_cost(self):
+        plan = {"tier": "light", "budget": {"tokenCeiling": 2_000_000, "falsifier": "off"}}
+        stage.light_budget(plan, "merge", ["merge"], spent=1_000_000)
+        with self.assertRaisesRegex(run_dir.StageError, "exceeds"):
+            stage.light_budget(plan, "merge", ["merge"], spent=1_000_001)
+        with self.assertRaisesRegex(run_dir.StageError, "missing or invalid"):
+            stage.light_budget(plan, "review", ["unknown"])
+
     def test_prepare_writes_codex_miner_prompts_and_a_dossier_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
@@ -557,6 +593,9 @@ class LaneCostTests(unittest.TestCase):
         for tier, capped in (("light", True), ("standard", False)):
             with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
                 run, root = new_run(tmp, tier=tier)
+                if capped:
+                    plan = stage.load_plan(run)
+                    (run / "plan.json").write_text(json.dumps({**plan, "budget": {**plan["budget"], "tokenCeiling": 10_000_000}}))
                 full_prepare(run, root)
                 prompt = (run / "codex" / "edge-case-miner.prompt.md").read_text()
                 self.assertIn("You run as a Codex lane", prompt)

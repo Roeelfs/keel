@@ -78,6 +78,7 @@ fi
 
 PLAN="$RUN/codex/plan.tsv"
 [ -f "$PLAN" ] || { echo "run-codex-lanes: no $PLAN -- run stage.py finish-prepare first" >&2; exit 1; }
+python3 "$HERE/stage.py" review-budget --run "$RUN" || exit 1
 dispatch_all "$PLAN"
 grade_all "$PLAN" "$RUN/codex/status.tsv" "$FLOOR"
 echo "profile=$PROFILE"

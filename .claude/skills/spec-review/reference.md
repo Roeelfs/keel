@@ -313,7 +313,16 @@ critical 45,000,000, standard 22,000,000, light 6,000,000, hotfix 3,000,000. Spe
 plus the `tokens used` of this run's Codex dispatches. Every gate in `stage.py` re-measures it into
 `<run>/lane-spend.json` (the per-lane spend log of every run; `report-check` writes the final one
 automatically). At 1.0x of the ceiling the gate prints `SPEND WARNING` (also in the report's Lane plan block).
-At 1.5x it prints `SPEND STOP`: no NEW optional work is launched, and the report names what ran and what did not
+Light uses pre-launch admission. The gate adds measured spend to the reservations in `lanes.json`
+for the whole reviewer wave (including Codex envelope extraction), finding merge and report writer.
+It refuses the run before returning launch arguments if the sum exceeds the ceiling or a reservation
+is missing. The current default light plan reserves 3.7M tokens against the 6M ceiling.
+Reservations round up the observed costs in four archived light runs, including cache reads.
+Follow-up review and synthesis launches are checked again with measured spend. Rerun
+`falsify-check` before retrying or repairing a light report. The Workflow and Codex dispatches
+can exceed a reservation while running, so final spend is recorded separately.
+
+For other tiers, at 1.5x the gate prints `SPEND STOP`: no NEW optional work is launched, and the report names what ran and what did not
 (`stoppedLanes` in `lane-spend.json`). Never dropped by the stop: the mandatory review itself, tier-floor
 (`floor`) lanes, fired-gate lanes, codebase-verifier, the Astra frontier judge (and its critic), the coverage
 repair of a floor or fired-gate lane, and the falsification of every CRITICAL unit. Droppable at the stop: the

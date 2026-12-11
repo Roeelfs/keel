@@ -186,9 +186,10 @@ async function report() {
   const repair = (A.repairErrors && A.repairErrors.length)
     ? `\nYour report ${RUN}/review-report.md failed the mechanical check. Read it and the brief, fix ONLY what these errors name, and rewrite ${RUN}/review-report.md.\nERRORS:\n${A.repairErrors.join('\n')}`
     : ''
-  const w = await withDeadRetry('synthesis-writer', (extra) => dispatch(`ROLE: synthesis-writer\nYour complete brief is the file ${brief}. Read it now and follow every rule in it; spec ${SPEC}.${repair}${capRule('synthesis-writer')}${extra}`,
-    { label: repair ? 'synthesis-writer:repair' : 'synthesis-writer', phase: 'Synthesize', agentType: 'synthesis-writer', model: 'opus', schema: SYNTH }))
-  if (!w) throw new Error('spec-review: synthesis writer died twice (no result within the turn cap); report failed')
+  const writeReport = (extra) => dispatch(`ROLE: synthesis-writer\nYour complete brief is the file ${brief}. Read it now and follow every rule in it; spec ${SPEC}.${repair}${capRule('synthesis-writer')}${extra}`,
+    { label: repair ? 'synthesis-writer:repair' : 'synthesis-writer', phase: 'Synthesize', agentType: 'synthesis-writer', model: 'opus', schema: SYNTH })
+  const w = A.singleAttempt ? await writeReport('') : await withDeadRetry('synthesis-writer', writeReport)
+  if (!w) throw new Error(A.singleAttempt ? 'spec-review: synthesis writer returned nothing; rerun the budget gate before retrying' : 'spec-review: synthesis writer died twice (no result within the turn cap); report failed')
   return { stage: 'report', runDir: RUN, reportPath: RUN + '/review-report.md', gateLog }
 }
 
