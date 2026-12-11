@@ -19,6 +19,8 @@ import work_state_store as st  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 25, 12, 0, tzinfo=dt.timezone.utc)
 REPO = "acme/app"
+# Entry copied from a real program manifest's ceded list.
+LEGACY_CEDE = "site/pricing page -> [Manager] Marketing"
 
 
 def iso(delta_s=0):
@@ -128,6 +130,32 @@ class Owns(Base):
                 st.validate_owns(bad)
 
 
+class CededManifest(Base):
+    def test_readers_return_normalized_entries(self):
+        self.manifest("aa", ceded=[LEGACY_CEDE])
+        want = [{"item": LEGACY_CEDE, "to": None}]
+        self.assertEqual(st.read_manifest("aa", self.dir)["ceded"], want)
+        self.assertEqual(st.read_all(self.dir)["aa"]["ceded"], want)
+        with st._Locked("aa", self.dir) as locked:
+            self.assertEqual(locked.manifest["ceded"], want)
+
+    def test_standalone_object_keeps_its_keys(self):
+        entry = {"paths": ["src/**"], "to_program": "bb", "note": "handoff"}
+        self.manifest("aa", ceded=entry)
+        self.assertEqual(st.read_manifest("aa", self.dir)["ceded"], [entry])
+
+    def test_malformed_entries_fail_at_read_boundary(self):
+        for entry in (1, None, [], {}, {"why": "handoff"}, {"item": "seam:auth", "to": []}):
+            with self.subTest(entry=entry):
+                self.manifest("aa", ceded=[entry])
+                for read in (lambda: st.read_manifest("aa", self.dir), lambda: st.read_all(self.dir)):
+                    with self.assertRaisesRegex(st.SchemaError, r"aa\.json.*ceded\[0\]"):
+                        read()
+                with self.assertRaisesRegex(st.SchemaError, r"aa\.json.*ceded\[0\]"):
+                    with st._Locked("aa", self.dir):
+                        self.fail("locked read accepted a malformed entry")
+
+
 class Ledger(Base):
     def setUp(self):
         super().setUp()
@@ -141,6 +169,32 @@ class Ledger(Base):
 
     def thread_of(self, out):
         return json.loads(out.splitlines()[-1])["message"].split("]")[0].split()[-1]
+
+    def test_settle_with_legacy_cedes_preserves_existing_records(self):
+        existing = [
+            {"paths": ["src/old/**"], "ceded_to": "bb", "why": "handoff"},
+            {"scope": "old backend", "to_program": "bb", "paths": ["src/old/**"], "evidence": "test"},
+            {"request_id": "REQ-1", "to_program": "bb", "scope": ["src/old"], "excluded": []},
+        ]
+        prior = {"item": "seam:auth", "to": "cc", "note": "keep the handoff note"}
+        self.manifest("aa", ceded=[LEGACY_CEDE, *existing, prior])
+        _, out = co.ask(self.world(), "bb", "aa", "seam:auth", "may I?")
+        tid = self.thread_of(out)
+        co.answer(self.world(), "aa", "settle", tid, "yours", owner="bb")
+        self.assertEqual(self.state(tid), ("settled", "bb"))
+        with open(st.manifest_path("aa", self.dir)) as fh:
+            self.assertEqual(json.load(fh)["ceded"], [
+                {"item": LEGACY_CEDE, "to": None}, *existing, dict(prior, to="bb"),
+            ])
+
+    def test_settle_rejects_malformed_cede_before_writing_ledger(self):
+        _, out = co.ask(self.world(), "bb", "aa", "seam:auth", "may I?")
+        tid = self.thread_of(out)
+        world = self.world()
+        self.manifest("aa", ceded=[42])
+        with self.assertRaisesRegex(st.SchemaError, r"ceded\[0\]"):
+            co.answer(world, "aa", "settle", tid, "yours", owner="bb")
+        self.assertEqual(co.read_rows(self.dir)[0], world.ledger)
 
     def test_6_thread_states(self):
         ok, out = co.ask(self.world(), "bb", "aa", "question:who owns deploys?", "?")

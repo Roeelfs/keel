@@ -284,8 +284,39 @@ def events_path(slug, programs=None):
 
 
 def read_manifest(slug, programs=None):
-    with open(manifest_path(slug, programs)) as fh:
-        return json.load(fh)
+    return _read_manifest_path(manifest_path(slug, programs))
+
+
+def _read_manifest_path(path):
+    with open(path) as fh:
+        manifest = json.load(fh)
+    if not isinstance(manifest, dict) or "ceded" not in manifest:
+        return manifest
+    entries = manifest["ceded"]
+    if isinstance(entries, dict):
+        entries = [entries]  # Older manifests also record one handoff as a standalone object.
+    if not isinstance(entries, list):
+        raise SchemaError(f"{path}: ceded must be a list or a handoff object")
+    return dict(manifest, ceded=[_ceded_entry(entry, f"{path}: ceded[{i}]") for i, entry in enumerate(entries)])
+
+
+def _ceded_entry(entry, where):
+    if isinstance(entry, str):
+        return {"item": entry, "to": None}  # Free-form prose has no reliable destination field.
+    if isinstance(entry, dict):
+        if "item" in entry or "to" in entry:
+            if isinstance(entry.get("item"), str) and "to" in entry and isinstance(entry["to"], (str, type(None))):
+                return entry
+        else:
+            paths = entry.get("paths")
+            if isinstance(paths, list) and all(isinstance(p, str) for p in paths) and (
+                isinstance(entry.get("ceded_to"), str) or isinstance(entry.get("to_program"), str)
+            ):
+                return entry
+            if isinstance(entry.get("request_id"), str) and isinstance(entry.get("to_program"), str):
+                return entry
+    raise SchemaError(f"{where}: expected a string or a handoff object with item/to, "
+                      "paths and a destination, or request_id/to_program")
 
 
 class _Locked:
@@ -298,12 +329,12 @@ class _Locked:
 
     def __enter__(self):
         self.fh = open(self.lock, "a")
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
-        if self.create and not os.path.exists(self.path):
-            self.manifest = {}
-            return self
-        with open(self.path) as fh:
-            self.manifest = json.load(fh)
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            self.manifest = {} if self.create and not os.path.exists(self.path) else _read_manifest_path(self.path)
+        except BaseException:
+            self.fh.close()
+            raise
         return self
 
     def write(self, manifest):
@@ -529,8 +560,9 @@ def read_all(programs=None):
         if "." in slug:
             continue
         try:
-            with open(f) as fh:
-                m = json.load(fh)
+            m = _read_manifest_path(f)
+        except SchemaError:
+            raise
         except (OSError, ValueError):
             continue
         if isinstance(m, dict) and m.get("program"):
