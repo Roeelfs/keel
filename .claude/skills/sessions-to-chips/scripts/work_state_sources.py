@@ -8,6 +8,7 @@ non-blocking flock: a reader never waits on it). On a rate limit the stale tier 
 (program_family), lane rows from their cached byte offset, one `ps`, one bounded git probe per
 bound worktree (snapshot only; the guard runs no git and no network).
 """
+import datetime as dt
 import fcntl
 import json
 import os
@@ -15,8 +16,9 @@ import shlex
 import subprocess
 import time
 
-import program_family as pf
+from admit_selection import dispatch_holds
 import lane_proof
+import program_family as pf
 import work_state_store as st
 
 ANALYTICS = os.environ.get("WORK_STATE_ANALYTICS") or os.path.join(st.HOME, "analytics/work-state.jsonl")
@@ -327,6 +329,10 @@ def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, program
     offline = mode == "guard"
     tracker, t_age, notes, events = load_tracker(slug, manifest, cache, now, refresh=refresh, offline=offline,
                                                  runner=runner, check=check)
+    tickets = {c["ticket"] for c in (tracker or {}).get("children") or []}
+    admission_holds, admission_notes = dispatch_holds(tickets, dt.datetime.fromtimestamp(now, dt.timezone.utc),
+                                                      programs) if tickets else ({}, [])
+    notes += admission_notes
     prs, gh_age, gh_notes = load_gh(slug, bindings, cache, now, refresh=refresh, offline=offline, runner=runner)
     notes += gh_notes
     rows = pf.session_index()
@@ -377,7 +383,7 @@ def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, program
            "pids": pmap, "outfiles": outfiles, "git": git, "state": facts, "live_bg": live_bg,
            "fp_cache": cache.get("fp") or {}, "ready_since": cache.get("ready_since") or {},
            "floor": st.migration_floor(slug, programs), "pending_events": events, "notes": notes,
-           "fold_members": folded}
+           "fold_members": folded, "admission_holds": admission_holds}
     shared = {k: ctx[k] for k in ("sessions", "cli", "lanes", "pids", "outfiles", "proof_failures")}
     for f in folded:
         if f["sub"] is not None:

@@ -1,7 +1,7 @@
 """Select the ledger id that answers an admission check or an open request."""
 import re
 
-from admit_schema import admitted, expired, kinds_for, last_decision, state, subject
+from admit_schema import Ledger, STATE_OF, admitted, effective, expired, kinds_for, last_decision, state, subject
 
 
 def _pick(found, now):
@@ -47,3 +47,30 @@ def _answer(led, ticket, kind, now):
     ruled = sorted([(a, rs) for a, rs in mine if subject(rs)["kind"] in kinds_for(kind) + ("census",) and state(rs, now) == "ruled"],
                    key=lambda x: last_decision(x[1])["ts"])
     return ruled[-1] + ("standing",) if ruled else (None, None, None)
+
+
+def dispatch_holds(tickets, now, programs=None):
+    """Read ticket-level holds for the dispatch guard, which has no admission kind in its tracker facts."""
+    ledger = Ledger(programs)
+    if ledger.error or ledger.bad or ledger.legacy:
+        return {}, ["admission_holds_unavailable"]
+
+    latest = {}
+    for rows in ledger.ids.values():
+        opening = subject(rows)
+        ticket = opening["ticket"]
+        if ticket in tickets and (ticket not in latest or opening["ts"] >= subject(latest[ticket])["ts"]):
+            latest[ticket] = rows
+
+    holds, notes = {}, []
+    for ticket, rows in latest.items():
+        try:
+            status = state(rows, now)
+        except ValueError:  # a deadline can have valid RFC3339 shape but an impossible date
+            notes.append(f"admission_hold_invalid_deadline:{ticket}")
+            continue
+        if status == "ruled":
+            status = STATE_OF[effective(last_decision(rows))]
+        if status in ("pending", "timed-out", "appealed", "parked", "killed", "joined"):
+            holds[ticket] = {"ticket": ticket, "reason": f"admission:{subject(rows)['id']}", "args": [status]}
+    return holds, notes
