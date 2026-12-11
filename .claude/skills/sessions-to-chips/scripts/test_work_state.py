@@ -23,6 +23,8 @@ ENV = {"S2C_CLAUDE_HOME": TMP, "S2C_STORE": os.path.join(TMP, "store"),
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 with mock.patch.dict(os.environ, ENV):
+    import admit_schema as admission
+    import jsonl_ledger
     import program_family as pf
     import work_state as ws
     import work_state_migrate as wm
@@ -673,6 +675,42 @@ class CacheAndCommands(unittest.TestCase):
         self.assertNotIn("T-2", flagged(snapshot, "READY_NOT_DISPATCHED"))
         self.assertIn("T-6", flagged(snapshot, "READY_NOT_DISPATCHED"))
         self.assertTrue(snapshot["holds"][0]["valid"])
+
+    def test_guard_reads_admission_hold_and_releases_it_on_admit(self):
+        ws.run_snapshot(self.slug, runner=FakeRunner(), now=NOW)
+        facts = {"state_facts": {"status": "WORKING", "holds": [
+            {"ticket": "T-3", "reason": "admission:adm-20261103-000001", "args": []}]}, "live_bg": []}
+        aid = "adm-20261103-000001"
+        with tempfile.TemporaryDirectory() as programs:
+            path = admission.ledger_path(programs)
+            with open(st.manifest_path(self.slug)) as source, open(st.manifest_path(self.slug, programs), "w") as dest:
+                dest.write(source.read())
+            request = dict(
+                id=aid, verb="request", ts=iso(-60), session="manager", program=self.slug,
+                ticket="T-6", kind="fix", track="core", blocks=[], what="Fix review findings",
+                why_now="Review finished", smallest_cut="Fix one finding", est_lanes=1, deadline=iso(3600),
+            )
+            jsonl_ledger.append(path, request, admission.validate_row)
+
+            def guard():
+                return ws.run_snapshot(self.slug, mode="guard", runner=FakeRunner(), now=NOW,
+                                       stdin_facts=facts, programs=programs)[0]
+
+            held = guard()
+            self.assertNotIn("T-6", flagged(held, "READY_NOT_DISPATCHED"))
+            self.assertIn("T-3", flagged(held, "READY_NOT_DISPATCHED"))
+            self.assertIn({"item": "T-3", "flag": "READY_NOT_DISPATCHED"},
+                          [{k: b[k] for k in ("item", "flag")} for b in held["blocking"]])
+            self.assertTrue(any(h["ticket"] == "T-6" and h["valid"] for h in held["holds"]))
+
+            newer = "adm-20261103-000002"
+            jsonl_ledger.append(path, dict(request, id=newer, ts=iso(-30)), admission.validate_row)
+            jsonl_ledger.append(path, dict(id=aid, verb="admit", ts=iso(-1), session="overseer",
+                                          decided_by="overseer", reason="Approved"), admission.validate_row)
+            self.assertNotIn("T-6", flagged(guard(), "READY_NOT_DISPATCHED"))
+            jsonl_ledger.append(path, dict(id=newer, verb="admit", ts=iso(0), session="overseer",
+                                          decided_by="overseer", reason="Approved"), admission.validate_row)
+            self.assertIn("T-6", flagged(guard(), "READY_NOT_DISPATCHED"))
 
     def test_one_wake_carries_many_bindings(self):
         kids = {c["ticket"] for c in TRACKER["children"]}

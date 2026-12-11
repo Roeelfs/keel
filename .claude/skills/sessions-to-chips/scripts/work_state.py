@@ -375,7 +375,9 @@ def derive(ctx):
         return cstate[k][0] is not False  # None (unknown) counts live: never a false STALLED
 
     # Holds (R23)
-    holds, valid_hold = [], {}
+    # Admission holds are sourced locally from the ledger, outside the writable state facts.
+    valid_hold = dict(ctx.get("admission_holds") or {})
+    holds = [dict(h, valid=True, why=None) for h in valid_hold.values()]
     for h in ctx["state"].get("holds") or []:
         why = validate_hold(h, ctx, kids, by_ticket, live_of)
         holds.append(dict(h, valid=why is None, why=why))
