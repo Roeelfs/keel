@@ -263,7 +263,7 @@ def admission_gap(policy, running, now_ns=None):
 
 
 def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job_class=None, job_id=None,
-               owner=None):
+               owner=None, *, ticket=None):
     """Claim an eligible slot when queue position fits the remaining total-job ceiling.
 
     Returns (stream, slot) or (None, reason). Only slots at or below policy.slots are eligible;
@@ -276,6 +276,7 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
 
     The whole check-and-write runs under `admission.lock`, so two claimers never price the host
     from the same reading (2026-12-08: two burst claimers 15 ms apart both saw no young lease).
+    Queued callers recheck their position here because waiters can arrive during budget reads.
     The lock is never waited on: a claimer that finds it held defers as `resource_busy` and
     retries on its next poll, so a stopped claimer cannot wedge the queue past its deadline.
     """
@@ -304,6 +305,8 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
         held = MAX_SLOTS - len(free)  # Read while every free slot is still locked here.
         eligible = [(stream, slot) for stream, slot in free if slot <= policy.slots]
         available = min(len(eligible), max(0, policy.slots - held))
+        if ticket is not None:
+            position = queue_position(inventory.live_tickets(ticket.parent), ticket, inventory.fresh_after(policy))
         if position > available:
             after_orphans = min(len(eligible) + low_orphans, policy.slots - held + orphaned)
             return None, 'previous_job_alive' if position <= after_orphans else 'resource_busy'
@@ -419,10 +422,18 @@ def consult_jev(directory, job_id, command, policy):
               file=sys.stderr)
 
 
+def ticket_order(path):
+    name = path.name
+    if name.startswith('0-'):
+        return (0, name[2:])
+    return (1, name.removeprefix('1-'))  # Legacy and prefixed normal tickets share FIFO.
+
+
 def queue_position(live, ticket, fresh_after):
     """1 + the live, fresh, NON-yielding tickets ahead. A yielding ticket (refused for memory,
     within YIELD_MAX_SECONDS) lets a smaller job behind it take the slot it cannot use."""
-    return 1 + sum(1 for path in inventory.contending(live, fresh_after) if path < ticket)
+    order = ticket_order(ticket)
+    return 1 + sum(1 for path in inventory.contending(live, fresh_after) if ticket_order(path) < order)
 
 
 def job_budget(command, policy):
@@ -492,8 +503,10 @@ def job_priority(env=None):
 
 
 def ticket_name(priority, now_ns, pid):
-    """Ticket names sort into queue order: lane first, then enqueue time."""
-    return f'{PRIORITY_LANES[priority]}-{now_ns:020d}-{pid}.json'
+    """Keep normal ticket names compatible with timestamp-only runners."""
+    lane = PRIORITY_LANES[priority]
+    stamp = f'{now_ns:020d}-{pid}.json'
+    return f'{lane}-{stamp}' if priority == 'urgent' else stamp
 
 
 def acquire(directory, policy, job_id, command):
@@ -540,7 +553,7 @@ def acquire(directory, policy, job_id, command):
                 jev_admit = jev_admits(command, policy)
                 stream, claimed = claim_slot(directory, policy, position, budget_mb=budget_mb,
                                              jev_admit=jev_admit, job_class=job_class_of(command),
-                                             job_id=job_id, owner=owner)
+                                             job_id=job_id, owner=owner, ticket=ticket)
                 if stream:
                     if jev_admit:
                         invalidate_jev_admit(command)  # one admit = one job

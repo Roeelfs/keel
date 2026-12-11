@@ -57,7 +57,7 @@ class CommandPolicyTests(unittest.TestCase):
 
     def run_wrapper(self, args, **extra):
         env = {**os.environ, "HOME": self.tmp.name, "KEEL_HEAVY_POLL_SECONDS": "0.05",
-               "KEEL_HEAVY_MIN_FREE_PERCENT": "0", **extra}
+               "KEEL_HEAVY_MIN_FREE_PERCENT": "0", "KEEL_HEAVY_PRIORITY": "normal", **extra}
         return subprocess.run([self.wrapper, *args], env=env, capture_output=True, text=True, timeout=15)
 
     def events(self):
