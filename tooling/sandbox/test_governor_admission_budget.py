@@ -11,10 +11,12 @@ import os
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest import mock
 
-from heavy_resources import Policy, write_record
+from heavy_resources import Policy, Process, write_record
 import heavy_runner
 
 TOTAL = 24576.0
@@ -106,6 +108,63 @@ class AdmitIsOneJobTests(JevAdmitsTests):
             stream, slot = heavy_runner.acquire(Path(tmp), Policy(jev_admission='enforce'), 'job1', ['pnpm'])
         self.assertEqual(slot, 1)
         self.assertFalse((self.governor_dir / 'decision.pnpm.json').exists())
+
+
+class PriorityLaneTests(unittest.TestCase):
+    def test_only_urgent_is_urgent_and_an_unknown_value_is_normal(self):
+        self.assertEqual(heavy_runner.job_priority({'KEEL_HEAVY_PRIORITY': 'urgent'}), 'urgent')
+        self.assertEqual(heavy_runner.job_priority({}), 'normal')
+        with mock.patch('sys.stderr'):
+            self.assertEqual(heavy_runner.job_priority({'KEEL_HEAVY_PRIORITY': 'URGENT!'}), 'normal')
+
+    def test_ticket_names_sort_by_lane_then_enqueue_time(self):
+        names = [heavy_runner.ticket_name('normal', 1, 9), heavy_runner.ticket_name('urgent', 5, 9),
+                 heavy_runner.ticket_name('normal', 2, 9), heavy_runner.ticket_name('urgent', 3, 9)]
+        self.assertEqual(names[0], '00000000000000000001-9.json')
+        self.assertEqual(sorted(names), [names[3], names[1], names[0], names[2]])
+
+    def test_legacy_and_prefixed_normal_tickets_share_fifo(self):
+        names = ('00000000000000000001-1.json', '1-00000000000000000002-2.json',
+                 '00000000000000000003-3.json', '0-00000000000000000004-4.json')
+        with tempfile.TemporaryDirectory() as tmp:
+            tickets = [Path(tmp) / name for name in names]
+            for ticket in tickets:
+                write_record(ticket, {})
+            fresh = time.time() - 10
+            self.assertEqual([heavy_runner.queue_position(tickets, ticket, fresh) for ticket in tickets],
+                             [2, 3, 4, 1])
+
+    def test_urgent_ticket_published_during_budget_read_blocks_normal_claim(self):
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=1) as executor:
+            directory = Path(tmp)
+            owner = Process(os.getpid(), os.getppid(), os.getpgrp(), 10.0, 'test-start', 'R')
+            process_table = {owner.pid: owner}
+            budget_started = Event()
+
+            def publish_urgent():
+                if not budget_started.wait(timeout=5):
+                    raise AssertionError('normal waiter never reached the budget read')
+                ticket = directory / 'queue' / heavy_runner.ticket_name('urgent', time.time_ns(), owner.pid)
+                write_record(ticket, {'pid': owner.pid, 'identity': owner.identity, 'priority': 'urgent'})
+
+            publication = executor.submit(publish_urgent)
+
+            def read_budget(*_args):
+                budget_started.set()
+                publication.result(timeout=5)
+                return 1000.0
+
+            policy = Policy(slots=1, wait_seconds=0, min_free_percent=0, max_load_per_core=0,
+                            protected_apps=[])
+            with mock.patch.dict(os.environ, {'KEEL_HEAVY_PRIORITY': 'normal'}), \
+                    mock.patch.object(heavy_runner, 'processes', return_value=process_table), \
+                    mock.patch.object(heavy_runner.inventory, 'processes', return_value=process_table), \
+                    mock.patch.object(heavy_runner, 'job_budget', side_effect=read_budget), \
+                    mock.patch.object(heavy_runner, 'announce_governor_context'):
+                claim = heavy_runner.acquire(directory, policy, 'normal', ['true'])
+            if claim:
+                claim[0].close()
+            self.assertIsNone(claim, 'the only slot belongs to the newly queued urgent waiter')
 
 
 class BudgetAndBackfillTests(unittest.TestCase):

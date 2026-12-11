@@ -12,6 +12,7 @@ import time
 import uuid
 
 from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds, background_load, cpu_state, event, free_percent,
+                             observed_load1,
                              job_members, load_policy, processes, read_record, total_memory_mb, write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
@@ -262,7 +263,7 @@ def admission_gap(policy, running, now_ns=None):
 
 
 def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job_class=None, job_id=None,
-               owner=None):
+               owner=None, *, ticket=None):
     """Claim an eligible slot when queue position fits the remaining total-job ceiling.
 
     Returns (stream, slot) or (None, reason). Only slots at or below policy.slots are eligible;
@@ -275,6 +276,7 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
 
     The whole check-and-write runs under `admission.lock`, so two claimers never price the host
     from the same reading (2026-12-08: two burst claimers 15 ms apart both saw no young lease).
+    Queued callers recheck their position here because waiters can arrive during budget reads.
     The lock is never waited on: a claimer that finds it held defers as `resource_busy` and
     retries on its next poll, so a stopped claimer cannot wedge the queue past its deadline.
     """
@@ -303,6 +305,8 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
         held = MAX_SLOTS - len(free)  # Read while every free slot is still locked here.
         eligible = [(stream, slot) for stream, slot in free if slot <= policy.slots]
         available = min(len(eligible), max(0, policy.slots - held))
+        if ticket is not None:
+            position = queue_position(inventory.live_tickets(ticket.parent), ticket, inventory.fresh_after(policy))
         if position > available:
             after_orphans = min(len(eligible) + low_orphans, policy.slots - held + orphaned)
             return None, 'previous_job_alive' if position <= after_orphans else 'resource_busy'
@@ -418,10 +422,18 @@ def consult_jev(directory, job_id, command, policy):
               file=sys.stderr)
 
 
+def ticket_order(path):
+    name = path.name
+    if name.startswith('0-'):
+        return (0, name[2:])
+    return (1, name.removeprefix('1-'))  # Legacy and prefixed normal tickets share FIFO.
+
+
 def queue_position(live, ticket, fresh_after):
     """1 + the live, fresh, NON-yielding tickets ahead. A yielding ticket (refused for memory,
     within YIELD_MAX_SECONDS) lets a smaller job behind it take the slot it cannot use."""
-    return 1 + sum(1 for path in inventory.contending(live, fresh_after) if path < ticket)
+    order = ticket_order(ticket)
+    return 1 + sum(1 for path in inventory.contending(live, fresh_after) if ticket_order(path) < order)
 
 
 def job_budget(command, policy):
@@ -476,19 +488,42 @@ def start_jev_consult(directory, job_id, command, policy):
     return thread
 
 
+# The queue is first come, first served within a lane; the urgent lane is served first. The caller
+# decides what is urgent (the runner stays repo-agnostic) and says so with KEEL_HEAVY_PRIORITY.
+PRIORITY_LANES = {'urgent': '0', 'normal': '1'}
+
+
+def job_priority(env=None):
+    """'urgent' when the caller set KEEL_HEAVY_PRIORITY=urgent, else 'normal'."""
+    value = (os.environ if env is None else env).get('KEEL_HEAVY_PRIORITY', '').strip()
+    if value and value not in PRIORITY_LANES:
+        print(f'with-heavy-lock: ignoring KEEL_HEAVY_PRIORITY={value!r}; expected urgent or normal.',
+              file=sys.stderr)
+    return value if value in PRIORITY_LANES else 'normal'
+
+
+def ticket_name(priority, now_ns, pid):
+    """Keep normal ticket names compatible with timestamp-only runners."""
+    lane = PRIORITY_LANES[priority]
+    stamp = f'{now_ns:020d}-{pid}.json'
+    return f'{lane}-{stamp}' if priority == 'urgent' else stamp
+
+
 def acquire(directory, policy, job_id, command):
     queue = directory / 'queue'
     queue.mkdir(exist_ok=True, mode=0o700)
     started = time.monotonic()
     deadline = started + policy.wait_seconds
     owner = processes()[os.getpid()]
-    ticket = queue / f'{time.time_ns():020d}-{owner.pid}.json'
+    priority = job_priority()
+    ticket = queue / ticket_name(priority, time.time_ns(), owner.pid)
     # 'class' lets admit_preview price the queue by what is actually waiting, not by the caller.
     record = {'pid': owner.pid, 'identity': owner.identity, 'job_id': job_id, 'enqueued': time.time(),
-              'class': Path(command[0]).name if command else 'other-heavy'}
+              'class': Path(command[0]).name if command else 'other-heavy', 'priority': priority}
     event(directory, 'queued', job_id=job_id, pid=os.getpid(), cwd=working_directory(),
           executable=Path(command[0]).name, args=event_args(command),
-          wait_seconds=policy.wait_seconds, caller=caller_runtime())
+          wait_seconds=policy.wait_seconds, caller=caller_runtime(), priority=priority,
+          load1=observed_load1())
     progress_at = None
     budget_mb = None  # this job's class p90 RSS, read once on first reaching the front
     last_consult = time.monotonic()  # the first JEV consult starts with the first QUEUED line
@@ -518,7 +553,7 @@ def acquire(directory, policy, job_id, command):
                 jev_admit = jev_admits(command, policy)
                 stream, claimed = claim_slot(directory, policy, position, budget_mb=budget_mb,
                                              jev_admit=jev_admit, job_class=job_class_of(command),
-                                             job_id=job_id, owner=owner)
+                                             job_id=job_id, owner=owner, ticket=ticket)
                 if stream:
                     if jev_admit:
                         invalidate_jev_admit(command)  # one admit = one job
@@ -535,7 +570,8 @@ def acquire(directory, policy, job_id, command):
             if now >= deadline:
                 event(directory, 'deferred', job_id=job_id, reason=reason,
                       waited_seconds=round(now - started, 1), wait_seconds=policy.wait_seconds,
-                      position=position, holder=holder_fields(directory, policy))
+                      position=position, holder=holder_fields(directory, policy),
+                      priority=priority, load1=observed_load1())
                 print('with-heavy-lock: DEFERRED (' + reason + '); no command started. '
                       'Do not retry unchanged or treat this as test success. No CI push is authorized.',
                       file=sys.stderr)
@@ -544,7 +580,8 @@ def acquire(directory, policy, job_id, command):
             if progress_at is None or now >= progress_at:
                 if progress_at is None:
                     start_jev_consult(directory, job_id, command, policy)
-                label = 'QUEUED' if progress_at is None else 'still QUEUED'
+                label = ('QUEUED' if progress_at is None else 'still QUEUED') + \
+                    (' (urgent)' if priority == 'urgent' else '')
                 waited = '' if progress_at is None else f' after {now - started:.0f}s'
                 print(f'with-heavy-lock: {label} at position {position}{waited}; '
                       f'{holder_description(directory, policy)}; waiting up to {policy.wait_seconds:g}s.',
