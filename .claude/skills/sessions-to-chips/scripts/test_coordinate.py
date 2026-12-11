@@ -68,6 +68,39 @@ class Base(unittest.TestCase):
                             "holdings": holdings}, **extra), fh)
 
 
+class Unanswered(Base):
+    def test_recipient_response_or_terminal_resolution_clears_the_original_ask(self):
+        ask = {"ts": iso(-29 * 3600), "thread": "c-20261124-000001", "verb": "ask",
+               "from": "aa", "to": "bb", "item": "seam:shared", "text": "", "session": ""}
+        co.append_row(ask, self.dir)
+        co.append_row(dict(ask, ts=iso(-60), verb="settle", owner="aa"), self.dir)
+        self.assertEqual(co.unanswered("bb", NOW, self.dir), [(ask["thread"], 29 * 3600)])
+        self.assertEqual(co.unanswered("aa", NOW, self.dir), [])
+        co.append_row(dict(ask, ts=iso(), verb="settle", owner="aa", **{"from": "bb", "to": "aa"}), self.dir)
+        self.assertEqual(co.unanswered("bb", NOW, self.dir), [])
+        for verb in ("ruling", "takeover"):
+            with self.subTest(verb=verb):
+                tid = co.new_thread(NOW)
+                co.append_row(dict(ask, thread=tid), self.dir)
+                co.append_row(dict(ask, thread=tid, ts=iso(), verb=verb, owner="aa"), self.dir)
+                self.assertEqual(co.unanswered("bb", NOW, self.dir), [])
+
+    def test_missing_unreadable_and_malformed_ledger(self):
+        path = co.ledger_path(self.dir)
+        with self.assertRaisesRegex(OSError, "FileNotFoundError"):
+            co.unanswered("bb", NOW, self.dir)
+        os.mkdir(path)
+        with self.assertRaisesRegex(OSError, "IsADirectoryError"):
+            co.unanswered("bb", NOW, self.dir)
+        os.rmdir(path)
+        with open(path, "w") as fh:
+            fh.write("broken row\n")
+        with self.assertRaisesRegex(ValueError, "1 invalid row"):
+            co.unanswered("bb", NOW, self.dir)
+        open(path, "w").close()
+        self.assertEqual(co.unanswered("bb", NOW, self.dir), [])
+
+
 class Overlaps(Base):
     def test_1_same_ticket_one_line_each_naming_first_claim(self):
         self.manifest("aa", bindings=[binding("T-123", since=-7200)])

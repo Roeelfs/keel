@@ -52,18 +52,18 @@ def append(path, row, validate, lock_path=None):
     return row
 
 
-def read(path, validate, errors=(ValueError,)):
+def read(path, validate, errors=(ValueError,), *, missing_ok=True):
     """-> (valid rows in file order, skipped-line count, source error | None).
-    A missing or zero-length file is empty. A line that is not JSON or fails `validate` (raising one of `errors`)
+    A zero-length file is empty, as is a missing file when `missing_ok` is true.
+    A line that is not JSON or fails `validate` (raising one of `errors`)
     is skipped and counted, never fatal. Any other open or read failure, including one mid-read, is a source
     error: the rows are then incomplete and the caller must not read them as the whole ledger."""
     rows, bad = [], 0
     try:
         fh = open(path, encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return [], 0, None
     except OSError as exc:
-        return [], 0, f"{type(exc).__name__}: {exc}"
+        error = None if missing_ok and isinstance(exc, FileNotFoundError) else f"{type(exc).__name__}: {exc}"
+        return rows, bad, error
     try:
         with fh:
             for line in fh:

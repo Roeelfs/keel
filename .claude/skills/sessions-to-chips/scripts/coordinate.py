@@ -251,6 +251,32 @@ def threads(rows):
     return out
 
 
+def unanswered(program, now, programs=None):
+    """Read the Stop guard's outstanding asks as (thread ID, seconds since ask).
+
+    An ask needs a reply, settle or contest from its recipient to its sender, or a ruling or
+    takeover on the thread. The obligation is independent of the peer view's liveness and age.
+    """
+    path = ledger_path(programs)
+    rows, bad, error = jl.read(path, validate_row, missing_ok=False)
+    if error:
+        raise OSError(error)
+    if bad:
+        raise ValueError(f"{path}: {bad} invalid row(s)")
+    pending = []
+    for tid, (ask, *followups) in threads(rows).items():
+        if ask["verb"] != "ask" or ask["to"] != program:
+            continue
+        if any(r["verb"] in ("ruling", "takeover") or (
+            r["verb"] in ("reply", "settle", "contest") and r["from"] == program and r["to"] == ask["from"]
+        ) for r in followups):
+            continue
+        if not ask["ts"]:
+            raise ValueError(f"{path}: missing ask timestamp for {tid}")
+        pending.append((tid, max(0, int(now.timestamp() - st.parse_iso(ask["ts"])))))
+    return pending
+
+
 def _holds(owner, item, world):
     return item in claims(owner, world) or (item.startswith("seam:") and any(
         o["seam"] == item[5:] for s in world.members(owner) for o in (world.manifests.get(s) or {}).get("owns") or []))
