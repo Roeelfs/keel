@@ -322,15 +322,31 @@ def _ceded_entry(entry, where):
 class _Locked:
     """Exclusive flock on <slug>.json.lock for one read-modify-write of the manifest."""
 
-    def __init__(self, slug, programs=None, create=False):
+    def __init__(self, slug, programs=None, create=False, *, timeout=None):
         self.path = manifest_path(slug, programs)
         self.lock = self.path + ".lock"
         self.create = create
+        self.timeout = timeout
+
+    def _acquire(self):
+        if self.timeout is None:
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            return
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"lock busy: {self.lock}") from None
+                time.sleep(min(0.1, remaining))
 
     def __enter__(self):
         self.fh = open(self.lock, "a")
         try:
-            fcntl.flock(self.fh, fcntl.LOCK_EX)
+            self._acquire()
             self.manifest = {} if self.create and not os.path.exists(self.path) else _read_manifest_path(self.path)
         except BaseException:
             self.fh.close()

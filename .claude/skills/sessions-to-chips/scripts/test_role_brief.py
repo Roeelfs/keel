@@ -2,6 +2,7 @@
 """role_brief.py: the computed role version, the load record and its status, the change delta, the keel
 behind-origin line on a real git pair, the staged-diff check, and one end-to-end load into a temp programs dir."""
 import datetime as dt
+import fcntl
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -379,6 +381,20 @@ class OwnerClaim(Base):
     def read(self, slug):
         with open(os.path.join(self.programs, slug + ".json")) as fh:
             return json.load(fh)
+
+    def test_a_busy_owner_lock_still_records_the_load(self):
+        self.manifest("demo", manager_session="old-session")
+        out = io.StringIO()
+        with mock.patch.object(rb, "brief", return_value=("role", "test-version", {}, False)), \
+             mock.patch("sys.stdout", out), ThreadPoolExecutor(max_workers=1) as worker:
+            with open(os.path.join(self.programs, "demo.json.lock"), "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                load = worker.submit(rb.main, ["--program", "demo", "--session", ME])
+                self.assertEqual(load.result(timeout=15), 0)
+                ack = rb.read_ack("demo", self.programs)
+                self.assertEqual((ack["version"], ack["session_id"]), ("test-version", ME))
+                self.assertEqual(self.read("demo")["manager_session"], "old-session")
+        self.assertEqual(out.getvalue().splitlines().count("owner claim skipped: lock busy"), 1)
 
     def test_the_absorber_gets_the_running_session(self):
         self.manifest("harness", manager_session="local_2d34eeca (old account)", orchestrator_session="old-cli",

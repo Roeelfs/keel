@@ -34,10 +34,12 @@ import datetime as dt
 import hashlib
 import json
 import os
+import queue
 import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -52,6 +54,8 @@ DIGEST_SHOW = 3
 DIGEST_WIDTH = 160
 PIPE_SETTLE_S = 0.3  # time for a `| head -N` reader to exit before the end-of-brief probe write
 HOLDER_WINDOW_S = 3 * 3600  # a manager seen this recently still holds its program (wakes are capped at 2700 s)
+OWNER_LOCK_TIMEOUT_S = 10
+SESSION_STORE_TIMEOUT_S = 10
 ROLE_LABELS = ("role", "overlay", "overseer")  # sources whose `## Changes` lines are role changes; the ledgers carry rulings
 
 
@@ -221,17 +225,30 @@ def keel_behind(run=subprocess.run, path=SKILL):
 
 
 def own_ids(session):
-    """This session's ids: the given one, plus the store's `local_` id when it is a CLI uuid. Lazy store read."""
-    ids = {session} if session else set()
-    if session and not session.startswith("local_"):
+    """This session's ids: the given one, plus the store's `local_` id when it is a CLI uuid."""
+    if not session:
+        return set()
+    if session.startswith("local_"):
+        return {session}
+
+    result = queue.Queue()
+
+    def resolve():
         try:
             sys.path.insert(0, HERE)
             import program_family as pf
             import state_view as sv
-            ids.add(sv.resolve_writer(session, pf.load_store(pf.STORE)[0])[0])
+            local, _ = sv.resolve_writer(session, pf.load_store(pf.STORE)[0])
         except Exception:  # an unresolvable id only weakens the foreign check; it never breaks the load
-            pass
-    return ids
+            local = session
+        result.put(local)
+
+    # A stalled filesystem read can outlive the wait. The daemon never holds up CLI exit.
+    try:
+        threading.Thread(target=resolve, daemon=True).start()
+        return {session, result.get(timeout=SESSION_STORE_TIMEOUT_S)}
+    except (queue.Empty, RuntimeError):
+        return {session}
 
 
 def newest_event(path):
@@ -491,7 +508,7 @@ def claim_owner(slug, session, now, programs=None, rows=None):
         local = next((i for i in mine if i.startswith("local_")), None)
         cli = None if session.startswith("local_") else session
         value = f"{local} (cli {cli})" if local and cli else session
-        with ws._Locked(owner, programs) as lk:
+        with ws._Locked(owner, programs, timeout=OWNER_LOCK_TIMEOUT_S) as lk:
             m = lk.manifest
             if owner != slug and holder_live(m.get("manager_session"), mine, now, rows):
                 return owner, None  # the owner has its own live manager: leave the binding alone
@@ -502,6 +519,8 @@ def claim_owner(slug, session, now, programs=None, rows=None):
                 return owner, None
             lk.write(dict(m, **want, updated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ")))
         return owner, None
+    except TimeoutError:
+        return None, "owner claim skipped: lock busy"
     except Exception as exc:  # a claim that cannot write never blocks the load
         return None, f"owner manifest not updated ({type(exc).__name__}: {str(exc)[:120]})"
 
