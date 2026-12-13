@@ -74,3 +74,19 @@ def dispatch_holds(tickets, now, programs=None):
         if status in ("pending", "timed-out", "appealed", "parked", "killed", "joined"):
             holds[ticket] = {"ticket": ticket, "reason": f"admission:{subject(rows)['id']}", "args": [status]}
     return holds, notes
+
+
+def shadow_phases(ledger, tickets, program, now):
+    """Same-program phase history as of Stop, newest request first."""
+    cutoff = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    phases = {}
+    for rows in ledger.ids.values():
+        opening = subject(rows)
+        ticket = opening["ticket"]
+        if (ticket in tickets and opening.get("program") == program
+                and opening["kind"] != "census" and opening["ts"] <= cutoff):
+            phases.setdefault(ticket, []).append([row for row in rows if row["ts"] <= cutoff])
+    return {
+        ticket: sorted(history, key=lambda phase: subject(phase)["ts"], reverse=True)
+        for ticket, history in phases.items()
+    }

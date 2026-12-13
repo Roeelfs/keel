@@ -10,6 +10,7 @@ reached only through the manifest's `map.snapshot_cmd` (contract `work-state-tra
 Commands (all take --program <slug>):
   snapshot [--refresh] [--json]   remote tiers by TTL (tracker 300 s, gh 120 s), local probes
   guard                           no network, no git; state facts on stdin; exit 4 = blocking
+  shadow-ready                    narrow READY ids on stdin for shadow logging only
   bind | carrier | retire         the only writers of manifest `bindings` (work_state_store.py)
   migrate [--all] [--dry-run]     lanes/claims -> bindings + events (work_state_migrate.py)
   migrate --folds --census|--apply|--finish|--verify   legacy fold shapes -> fold records
@@ -737,7 +738,7 @@ def _retire_allow(slug, programs=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("snapshot", "guard", "bind", "carrier", "retire", "bake-body", "bake-exempt"):
+    for name in ("snapshot", "guard", "shadow-ready", "bind", "carrier", "retire", "bake-body", "bake-exempt"):
         p = sub.add_parser(name)
         p.add_argument("--program", required=name not in ("bake-exempt",))
     sp = sub.choices
@@ -792,6 +793,12 @@ def main(argv=None):
     mg.add_argument("--resolved", action="append", default=[], help="a todo key the manager completed")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "shadow-ready":
+            from work_state_shadow import ready_items
+
+            facts = json.load(sys.stdin)
+            _emit(ready_items(a.program, facts["ready"], facts))
+            return 0
         if a.cmd in ("snapshot", "guard"):
             facts = json.loads(sys.stdin.read() or "{}") if a.cmd == "guard" else None
             snap, rc = run_snapshot(a.program, mode=a.cmd, refresh=getattr(a, "refresh", False), stdin_facts=facts)
