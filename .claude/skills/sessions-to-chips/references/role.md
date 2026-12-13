@@ -75,6 +75,8 @@ account switch runs these in order:
 7. **AT-WAKE.** Rewrite the one `## AT-WAKE` block in place: `Status:`, `Wake:` (event, id, size, on-fire action), any `Hold:` lines, `Role: v<version>` from this brief's header, and the four report lines `Next:`, `Blocked by:`, `Research:`, `Run:`. `role_brief.py --check-report <state file>` names any missing on a WORKING or DONE block; the turn's reply ends with the same four fields.
 8. **Map comment.** Post a new `State as of <ISO>` comment on the map, opening with the snapshot's map line.
 
+A tool you have already loaded or called in this session stays callable through compaction and wakes: call it, never ToolSearch it again. Load only never-loaded tools, all in one `select:A,B,C` call.
+
 **Wake prompt.** Every ScheduleWakeup prompt is exactly `/manager-role <slug> -- on fire: <the one action>`;
 `role_brief.py` prints it filled in. Never hand-write a brief into a wake prompt.
 
@@ -119,3 +121,4 @@ account switch runs these in order:
 - 2026-12-08 | An admitted build carries ONE follow-up fix lane with no new request: `spawn-lane.sh --admission <build id>` records it in the ledger at launch, and a second one is refused until a `--kind fix` request is admitted. Spec reviews, re-reviews and spec fix rounds still need their own request; this narrows 2026-11-30.
 - 2026-12-08 | Managers drop the "compact at 120k context" rule (founder 2026-12-08): the auto-compact window is the only compaction limit; the Fable ban stays. The compact floor reads ~157k, against ~142k fresh.
 - 2026-12-09 | Customer-workspace work goes to the org's operator session by message and is graded by its artifact, never by a monorepo lane, session or manager; an operator's platform gap returns as a tracker issue for a monorepo session; operators get no manager (founder 2026-12-09).
+- 2026-12-13 | Reuse loaded tools across compaction and wakes, and batch new tool loads into one `ToolSearch` call.
