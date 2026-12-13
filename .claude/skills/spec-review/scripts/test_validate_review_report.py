@@ -120,6 +120,13 @@ class ValidateReviewReportTests(unittest.TestCase):
         bulleted = PASSING_REPORT.split("| ID |")[0] + "- Obs-1, F-1 — tracked as a follow-up\n"
         self.assertTrue(any("Proof column" in f for f in vrr.validate(bulleted)[1]))
 
+    def test_follow_up_row_needs_a_backlog_ticket_id(self):
+        base = "test: `request_id_threads_through_worker`"
+        ok_report = PASSING_REPORT.replace(base, "follow-up: ABC-123")
+        self.assertFalse(any("follow-up" in f for f in vrr.validate(ok_report)[1]))
+        bare = PASSING_REPORT.replace(base, "follow-up: later")
+        self.assertTrue(any("no backlog ticket id" in f for f in vrr.validate(bare)[1]))
+
     def test_critical_tier_needs_a_drive_and_a_bake_row_with_owner_and_date(self):
         report = with_follow_on(PASSING_REPORT.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n### Profile: full (tier critical)"))
         failures = vrr.validate(report)[1]

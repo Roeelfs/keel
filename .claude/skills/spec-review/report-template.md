@@ -259,7 +259,7 @@ Tier rows: `standard` with runtime or portal behavior adds a PRE-MERGE DRIVE row
 real auth; backend: staging/test-org probe of the changed seam; interaction UI: a browser scenario);
 `critical` adds a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row. Drive, bake and owed rows need an owner
 and a close-by date (YYYY-MM-DD). The build PR reproduces this table with each row's receipt.
-Omit the section only when no finding survived and the tier is not critical.
+A `FOLLOW-UP` finding (SKILL.md Step 5c: hardening off the working-feature path, never a CRITICAL) takes Proof `follow-up: <ticket id>` and is not a build obligation. Omit the section only when no finding survived and the tier is not critical.
 
 | ID | Obligation | Proof | Owner | Close-by |
 |---|---|---|---|---|

@@ -138,6 +138,8 @@ def carried_errors(text, surviving_ids):
         proof = cell(r, "proof")
         if proof.lower() in EMPTY_CELLS:
             errors.append(f"carried row '{r[0]}' has no named proof (test, probe, drive or bake): {proof!r}")
+        if proof.lower().startswith("follow-up") and not re.search(r"\b[A-Z]{2,}-\d+\b|to-file", proof):
+            errors.append(f"carried row '{r[0]}' is a follow-up with no backlog ticket id: {proof!r}")
         boundary = DRIVE in row_text.upper() or BAKE in row_text.upper() or "owed" in proof.lower()
         if boundary and (cell(r, "owner").lower() in EMPTY_CELLS or not DATE_RE.search(cell(r, "close-by"))):
             errors.append(f"carried row '{r[0]}' is a drive, bake or owed proof without an owner and a close-by date (YYYY-MM-DD)")

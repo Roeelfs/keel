@@ -413,7 +413,7 @@ usable prior result, and a lane that raised a finding `mark-applied` recorded as
 also re-runs fired-gate lanes and lanes whose prior findings name a changed section heading or `section N`;
 fix-verify re-runs a gate lane only if its gate is newly fired. Every other lane is CARRIED: prior envelope and
 findings copied minus REFUTED and applied findings, listed as "carried forward". Re-run briefs get the delta block.
-Merge and falsifier waves run over carried + new findings. No new dossier in either mode; a prior run without
+Merge and falsifier waves run over carried + new findings. The re-review's Why (`inputs/context.md`) must tag every item added since the prior round `NOW` or `FOLLOW-UP` (SKILL.md Step 5c triage); only `NOW` items may amend the spec. No new dossier in either mode; a prior run without
 `inputs/spec.snapshot.md` cannot seed a re-review: run a full review. No spec is ever skipped by this ladder.
 `report-check` archives every run dir it passes (`stage.py` `archive_run`: `$SPEC_REVIEW_ARCHIVE/<spec stem>/<run name>`,
 default base `~/.claude/spec-review/runs`) and prints it as `archivePath`; `mark-applied` updates the archived
@@ -534,3 +534,12 @@ charting and label each with the chain taxonomy: knowable at spec, knowable with
 or deferred, end goal undefined, serial but parallelizable, split too early, gate-driven. Each `State as of` map
 comment reports the running count (`discovered: N since charting`). It is the data any future appetite or reference-class rule would need; no stop rule uses it until
 that data exists.
+
+## Scope triage: NOW vs FOLLOW-UP
+
+Founder 2026-12-13: a review aims at the ultimate working feature, with initial architecture and design first; hardening is backlog, not build scope. Measured: one spec carried 11 review MAJORs as build obligations although working installs needed two fixes.
+
+- The Why states the **smallest working feature** (one sentence). Each surviving finding is `NOW` or `FOLLOW-UP` against it.
+- `NOW`: the feature cannot work on its own use path without the fix, or an unfalsified CRITICAL (security, data loss, compliance, rollback). A round that adds a `NOW` item says in one line why the feature fails without it.
+- `FOLLOW-UP`: any MAJOR/MINOR that strengthens, hardens or extends (audience limits, guidance parity, debt alarms, replay identity, census). One backlog ticket, no spec amendment; its Carried row Proof is `follow-up: <ticket id>` (validator refuses a follow-up with no ticket id). The build PR lists these rows and builds none.
+- Re-review: the Why tags every item added since the prior round `NOW` or `FOLLOW-UP`; only `NOW` items may amend the spec. A round whose edit grew the spec more than it fixed is a scope defect.
