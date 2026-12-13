@@ -276,7 +276,7 @@ class ManifestTests(unittest.TestCase):
 
     def test_ceilings_are_calibrated_and_enforced(self):
         ceilings = {t: v["budget"]["tokenCeiling"] for t, v in MANIFEST["tiers"].items()}
-        self.assertEqual(ceilings, {"critical": 45_000_000, "standard": 22_000_000, "light": 2_000_000, "hotfix": 3_000_000})
+        self.assertEqual(ceilings, {"critical": 45_000_000, "standard": 22_000_000, "light": 6_000_000, "hotfix": 3_000_000})
         stage = (HERE / "stage.py").read_text()
         self.assertIn("lane_spend.STOP_RATIO", stage)
         self.assertEqual(__import__("lane_spend").STOP_RATIO, 1.5)

@@ -308,7 +308,7 @@ the Codex `verify`, `falsifier` or `frontier` class (Codex lanes route by `codex
 `falsifier` (`all|uncorroborated|critical|off`) and `tokenCeiling`, which is calibrated and ENFORCED.
 
 **Token ceilings.** Calibrated at about 0.7x the measured means (64.6M critical, 32.3M standard):
-critical 45,000,000, standard 22,000,000, light 2,000,000, hotfix 3,000,000. Spend is Claude lane tokens
+critical 45,000,000, standard 22,000,000, light 6,000,000, hotfix 3,000,000. Spend is Claude lane tokens
 (`lane_spend.py`: input + cache + output per `ROLE:` lane, counting only agents whose prompt names this run dir)
 plus the `tokens used` of this run's Codex dispatches. Every gate in `stage.py` re-measures it into
 `<run>/lane-spend.json` (the per-lane spend log of every run; `report-check` writes the final one

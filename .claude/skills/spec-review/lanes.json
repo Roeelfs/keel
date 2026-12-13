@@ -3,7 +3,7 @@
   "tiers": {
     "critical": {"profile": "full", "budget": {"maxLanes": 24, "maxCodexLanes": 12, "falsifier": "uncorroborated", "tokenCeiling": 45000000}},
     "standard": {"profile": "standard", "budget": {"maxLanes": 11, "maxCodexLanes": 5, "falsifier": "critical", "tokenCeiling": 22000000}},
-    "light": {"profile": "light", "budget": {"maxLanes": 4, "maxCodexLanes": 3, "falsifier": "off", "tokenCeiling": 2000000}},
+    "light": {"profile": "light", "budget": {"maxLanes": 4, "maxCodexLanes": 3, "falsifier": "off", "tokenCeiling": 6000000}},
     "hotfix": {"profile": "hotfix", "budget": {"maxLanes": 5, "maxCodexLanes": 4, "falsifier": "all", "tokenCeiling": 3000000}}
   },
   "agentTurnCaps": {"synthesis-writer": 40, "context-dossier-miner": 80},

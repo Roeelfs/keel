@@ -320,7 +320,7 @@ class SpendTests(unittest.TestCase):
             run, root = new_run(tmp, tier="light")
             wf = fake_workflow_dir(tmp, run, 500)
             rc, out = scall("spend", "--run", str(run), "--checkpoint", "t", "--wf-dirs", str(wf))
-            self.assertEqual((rc, out["spend"]["total"], out["spend"]["ceiling"]), (0, 500, 2_000_000))
+            self.assertEqual((rc, out["spend"]["total"], out["spend"]["ceiling"]), (0, 500, 6_000_000))
             self.assertEqual(json.loads((run / "lane-spend.json").read_text())["checkpoints"][0]["at"], "t")
 
 
