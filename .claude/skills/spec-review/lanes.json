@@ -15,7 +15,7 @@
     {"class": "billing-ledger", "pattern": "(^|/)(billing|ledger|payments?|invoic[a-z]*|wallet)([/._-]|$)"},
     {"class": "migrations", "pattern": "(^|/)migrations?/"},
     {"class": "infra-stack", "pattern": "(^|/)(infra|infrastructure|terraform|cdk|stacks?)/|\\.tf$"},
-    {"class": "credentials-kms", "pattern": "(credential|secret|kms|keystore|vault)"},
+    {"class": "credentials-kms", "pattern": "(credential|secret(?!ary(?:\\b|_))|kms|keystore|vault)"},
     {"class": "shared-reader", "pattern": "(^|/)shared/"}
   ],
   "lanes": [

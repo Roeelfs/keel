@@ -182,6 +182,56 @@ class LanePlanTests(unittest.TestCase):
         self.assertEqual(plan("standard", specPaths=paths, harnessOnly=True)[1], [])
         self.assertEqual(plan("standard", specPaths=["lib/util.ts", "docs/readme.md"])[1], [])
 
+    def test_credentials_floor_keeps_credential_path_shapes(self):
+        paths = (
+            "demo/credentials.ts",
+            "demo/credential-bundle/entry.ts",
+            "demo/schemas/credentials/[credentialId]/entry.ts",
+            "demo/validate-credential-receipt.test.ts",
+            "demo/legacy-credentialed-session.md",
+            "demo/verify_token_credential.sql",
+            "demo/20260101000000_add_client_secret.sql",
+            "demo/provider_client_secret.test.ts",
+            "demo/client-secret-metadata.json",
+            "demo/local-run-secrets.sh",
+            "demo/check-secrets/entry.ts",
+            "demo/secret.txt",
+            "demo/SECRET-HMAC-check.mjs",
+            ".secretguardignore",
+            ".secretguardrc.json",
+            "demo/records/src%2Fcredentials%2Fentry.ts.json",
+            "demo/records/src%2Frotate-service-secrets.ts.json",
+            "demo/check-kms-signing.test.ts",
+            "demo/keystore.config.json",
+            "demo/vault/entry.ts",
+            "demo/secretary/service-secret.json",
+        )
+        for tier in ("standard", "light"):
+            for path in paths:
+                with self.subTest(tier=tier, path=path):
+                    errors = plan(tier, specPaths=[path])[1]
+                    self.assertTrue(any("R5" in error and "credentials-kms" in error for error in errors))
+
+    def test_credentials_floor_ignores_secretary_names(self):
+        for name in (
+            "demo/secretary/entry.ts",
+            "demo/secretary-appointments/settings.json",
+            "demo/Secretary_appointments.sql",
+            "demo/secretary.test.ts",
+            "demo/records/src%2Fsecretary%2Fentry.ts.json",
+            "Scheduler/Secretary",
+            "Secretary/Scheduler",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(plan("standard", specPaths=[name])[1], [])
+
+    def test_http_session_prose_only_hits_auth_session(self):
+        paths = run_dir.spec_paths("Use HTTP/session for the transport.")
+        self.assertEqual(paths, ["HTTP/session"])
+        errors = plan("standard", specPaths=paths)[1]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("auth-session path(s) ['HTTP/session']", errors[0])
+
     def test_adr_and_dependency_lanes_run_only_when_their_gate_fired(self):
         """adr-auditor and dependency-currency are gated, not always-on (founder 2026-11-04)."""
         for tier in ("critical", "standard", "hotfix"):
@@ -752,6 +802,13 @@ class ApplyCeilingTests(unittest.TestCase):
             self.assertEqual((p["tier"], p["ceiling"]["floor_reason"], p["budget"]["maxLanes"]), ("light", None, 4))
             self.assertEqual(labels(p), ["codebase-verifier", "edge-case-miner", "codex-frontier"])
             self.assertTrue(all(d["reason"] == "tier critical -> light" for d in p["ceiling"]["dropped"]))
+
+    def test_apply_ceiling_respects_credentials_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, spec = ceiling_run(tmp, "critical", "Edit `demo/verify-kms-signature.ts`.", floorDomain="security")
+            plan_after = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec)
+            self.assertEqual(plan_after["tier"], "critical")
+            self.assertEqual(plan_after["ceiling"]["floor_reason"], "floor critical: path class credentials-kms")
 
     def test_apply_ceiling_lanes_max_keeps_floor_gate_keepfrom_and_frontier_lanes(self):
         with tempfile.TemporaryDirectory() as tmp:
