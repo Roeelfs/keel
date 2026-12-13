@@ -3,6 +3,7 @@ name: synthesis-writer
 description: Report writer for a multi-lane review — reads the brief file it is handed and writes the final report exactly as that brief specifies. Carries only file and shell tools, so its first turn stays small. Use for the spec-review synthesis stage and its repair pass.
 model: opus
 tools: Read, Write, Edit, Bash, Grep, Glob
+omitClaudeMd: true
 ---
 
 <Agent_Prompt>
