@@ -211,7 +211,7 @@ class DispatchArgv(unittest.TestCase):
                            env={**os.environ, "CODEX_DISPATCH_DRY_RUN": "1",
                                 "CODEX_HEADROOM_LOG": "/dev/null"})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("model=gpt-6.2-astra", r.stdout)
+        self.assertIn("model=gpt-6.3-astra", r.stdout)
         self.assertIn("effort=high", r.stdout)
 
     def test_a_model_the_cli_predates_is_named_as_a_stale_cli(self):
