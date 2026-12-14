@@ -4,19 +4,18 @@ The synthesis agent writes `<run-dir>/review-report.md` to this shape. Section o
 no content are omitted except the header block, the lane manifest and the falsifier-wave line.
 The pipeline checks mechanically (scripts/run_dir.py `check-report` + scripts/validate_review_report.py):
 the one canonical `### Falsifier wave:` line with the real counts; every CRITICAL/MAJOR id from any lane
-envelope present with a REFUTED/SURVIVES verdict on its line (SURVIVES with a "not falsified at tier" note when the tier's falsifier scope excludes it; when an admission's falsifiers_max 0 left a unit unjudged, its ids appear ONLY on its prescribed UNFALSIFIED status line and its own Carried obligations row with the prescribed Obligation cell, both copied from the writer's brief, and the falsifier line then carries "(falsifiers_max 0)" before the dash); every lane in the manifest as run or
-`SKIPPED (gate: <reason>)`; a Codex Frontier (Astra) or critic-frontier result; no unfilled placeholders;
-a `### Carried obligations` table with a non-empty Proof cell for every surviving CRITICAL/MAJOR id (any lane),
+envelope present with a REFUTED/SURVIVES verdict on its line (SURVIVES with a "not falsified at tier" note when the tier's falsifier scope excludes it; when an admission's falsifiers_max 0 left a unit unjudged, its ids appear ONLY on its prescribed UNFALSIFIED status line and its own Carried obligations row with the prescribed Obligation cell if owed, both copied from the writer's brief, and the falsifier line then carries "(falsifiers_max 0)" before the dash); every lane in the manifest as run or
+`SKIPPED (gate: <reason>)`; a round-1 Codex Frontier (Astra) or critic-frontier result; no unfilled placeholders;
+a `### Carried obligations` table with a non-empty Proof cell for every owed CRITICAL/MAJOR id (any lane),
 and, at tier critical, a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row with owner and close-by date;
 at standard/critical (and light with a runtime path) a `### Follow-on dispositions` table where every row has
-evidence and one disposition, PARALLEL-TICKET/DEFER rows a tracker id, DEFER rows a trigger; a `### Unknowns`
+evidence and one disposition; a `### Unknowns`
 row with probe, time-box and blocked ship for every PROBE; a recommended answer on every founder decision owed.
 Completion rules (standard/critical): a `### Done scenario:` header line; a `### Cut list` with at least one
-`- <item> -> <tracker id | dropped>` line; Carried obligations rows with Scope `NOW`/`FOLLOW-UP` and a Repro
-(file:line plus a probe command or failing test) on every NOW finding row, at most 5 NOW rows unless a
-`### Cap override:` line quotes a founder ruling, a CRITICAL never FOLLOW-UP, and no deferral phrase (`at bake`,
+`- <item> -> <tracker id | dropped>` line; Carried obligations rows with Scope `NOW` and a Repro on every NOW finding row, at most 5 NOW rows unless a
+`### Cap override:` line quotes a founder ruling, and no deferral phrase (`at bake`,
 `during bake`, `post-deploy will confirm`, `verify in prod`, `confirm live`) in a NOW row's Proof or Repro except
-the POST-DEPLOY BAKE row. A re-review (`### Review round:` 2 or more) carries the `### Spec delta:` line; growth over
+the POST-DEPLOY BAKE row. A re-review (`### Review round:` 2) carries the `### Spec delta:` line; growth over
 twice the deletions with no NOW item added says `scope-growth` and is a founder decision owed. Where
 primitive-reuse-auditor ran, a `### Primitive map` table.
 
@@ -140,7 +139,7 @@ same local project scope.
 
 | Drift ID | Severity | Evidence | Impact | Recommended Action | Decision |
 |---|---|---|---|---|---|
-| DRIFT-1 | CRITICAL / MAJOR / MINOR | <worktree/spec/file/commit> | <what goes stale/conflicts> | update-current-spec / update-other-spec / amend-both / sequence-after / combine-specs / move-section / split-new-spec / create-missing-spec / mark-intentional / no-action | applied / user-decision-needed / follow-up |
+| DRIFT-1 | CRITICAL / MAJOR / MINOR | <worktree/spec/file/commit> | <what goes stale/conflicts> | update-current-spec / update-other-spec / amend-both / sequence-after / combine-specs / move-section / split-new-spec / create-missing-spec / mark-intentional / no-action | applied / user-decision-needed / noted, not owed |
 
 When sibling specs under one map share a contract, reproduce the scout's Contract Agreement table
 (| Shared contract | Spec A says | Spec B says | Agree? | Action |); each NO row is a MAJOR DRIFT row with
@@ -149,7 +148,7 @@ When sibling specs under one map share a contract, reproduce the scout's Contrac
 CRITICAL/MAJOR drift findings with `update-current-spec` are auto-applied when
 the change is unambiguous and inside the target spec's scope. Findings that
 touch sibling specs, other active worktrees, spec consolidation, moving sections,
-or creating a new spec require explicit user decision or a follow-up issue —
+or creating a new spec require explicit user decision —
 do not silently edit another worktree. `mark-intentional` requires user
 confirmation and should become project memory if accepted.
 
@@ -249,22 +248,18 @@ names the deferred item and where it goes:
 - <deferred item> -> <tracker id | dropped>
 
 ### Follow-on dispositions
-The completeness-reviewer's section H census ("this spec merged 30 days ago and more missions were needed: name
-them"), one row per evidence-backed candidate. Disposition: `IN` (spec amended now), `PARALLEL-TICKET` (filed and
-dispatched in the same turn, never riding this build), `PROBE` (a row in Unknowns), `DEFER -> <named map or
-ticket>` with a trigger event, or `OUT: <why>`. A candidate the spec's own goal needs is `IN` or `PARALLEL-TICKET`,
-never `DEFER`. No candidates: write `no candidates: <classes checked>` instead of an empty table.
+The completeness-reviewer's evidence-backed candidates, with disposition `IN` (spec edit), `PROBE` (a row in
+Unknowns) or `NOTED` (see Step 5c). Without candidates, write `no candidates: <classes checked>`.
 
-| # | Candidate | Class | Evidence | Disposition | Tracker | Trigger |
-|---|---|---|---|---|---|---|
-| 1 | <the missing mission> | <1-6 or other> | <spec line / file:line / PR / ledger row> | IN / PARALLEL-TICKET / PROBE / DEFER -> <target> / OUT: <why> | <ticket id, required for PARALLEL-TICKET and DEFER> | <event, required for DEFER> |
+| # | Candidate | Class | Evidence | Disposition |
+|---|---|---|---|---|
+| 1 | <candidate> | <1-6 or other> | <spec line / file:line / PR / ledger row> | IN / PROBE / NOTED |
 
 ### Unknowns
-Every claim the spec relies on that nothing has proven yet: an uncaptured external sample, a deployed limit
+Every unresolved claim about the acceptance path or an in-force rule: an uncaptured external sample, a deployed limit
 (synth/diff, quota and import listings), a read-only dry run of EACH seam on real target bytes (per seam: the first
 failure masks the next), fixture readiness for every drive or bake leg, and for a performance goal a full-path trace
-with per-hop timing. Each row becomes a read-only, time-boxed probe ticket dispatched in parallel before build; build
-tickets on that seam are blocked by it, and probe results amend the spec once (fix-verify re-review). At most 3
+with per-hop timing. Run each read-only, time-boxed probe before the affected build and apply its result to the spec before fix verification. At most 3
 rows: merge probes that share a seam, or add `probe cap override: <reason>` under the table. Probes run on the
 cheapest lane class (Codex `luna` first, Sonnet or Haiku fallback, never Opus).
 
@@ -280,26 +275,24 @@ first) before the spec merges, so the spec merges once, after review fixes and r
 |---|---|---|---|
 | D-1 | <the question> | <answer that "yes" settles> | <ship name or spec merge> |
 
+### Noted, not owed
+List the finding ids, verdict and reason that each item falls outside Step 5c. Keep these ids out of Carried obligations.
+
 ### Carried obligations
-The review-to-build closure table: one row per SURVIVING CRITICAL/MAJOR finding from ANY lane
-(EC/Sec/Obs/LE ids and every F-N unit; one row may list several ids), whether it was fixed in spec
-prose or left for the build, plus one `UX-N` row per interaction/UX acceptance line the spec states.
+The review-to-build closure table: one row per owed CRITICAL/MAJOR finding from ANY lane
+(EC/Sec/Obs/LE ids and every F-N unit; one row may list several ids), plus one `UX-N` row per interaction/UX acceptance line the spec states.
 Proof names the test, probe, drive or bake that closes the row ("TBD" or "owed" alone is refused).
 Tier rows: `standard` with runtime or portal behavior adds a PRE-MERGE DRIVE row (portal: preview with
 real auth; backend: staging/test-org probe of the changed seam; interaction UI: a browser scenario);
 `critical` adds a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row. Drive, bake and owed rows need an owner
 and a close-by date (YYYY-MM-DD). The build PR reproduces this table with each row's receipt.
-Scope (standard/critical): `NOW` only with a Repro, a file:line anchor plus a probe command or failing test showing
-the done scenario fails without the fix; without one the finding is `FOLLOW-UP`, or an Unknowns PROBE if it might
-block the done scenario. A `FOLLOW-UP` finding (SKILL.md Step 5c: hardening off the working-feature path, never a
-CRITICAL; an unfalsified security/data-loss CRITICAL still needs its Repro) takes Proof `follow-up: <ticket id>` and
-is not a build obligation. At most 5 NOW finding rows; more needs a `### Cap override: <founder ruling, quoted>` line
-under the table. Omit the section only when no finding survived and the tier is not critical.
+For each owed finding, use Scope `NOW`. Repro cites the affected file:line plus the failing acceptance test
+or probe, or reads `in-force rule: <citation and conflict>` with a file:line anchor. At most 5 NOW finding
+rows without a quoted founder ruling under `### Cap override:`.
 
 | ID | Obligation | Scope | Proof | Repro | Owner | Close-by |
 |---|---|---|---|---|---|---|
 | F-1, EC-3 | <what must be true in the build> | NOW | test: `<test name>` | <path>:<line>; test `<test name>` fails today | - | - |
-| Obs-2 | <the hardening the build does not owe> | FOLLOW-UP | follow-up: <ticket id> | - | - | - |
 | UX-1 | <the stated interaction acceptance line> | NOW | drive: <browser scenario> | - | <owner> | <YYYY-MM-DD> |
 | PRE-MERGE DRIVE | <the changed seam> | NOW | drive: <preview / staging probe / browser scenario> | - | <owner> | <YYYY-MM-DD> |
 | POST-DEPLOY BAKE | <the live signal watched> | NOW | bake: <metric/alarm and window> | - | <owner> | <YYYY-MM-DD> |

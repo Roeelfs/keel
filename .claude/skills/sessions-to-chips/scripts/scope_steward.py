@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scope steward: one feature in flight per program, and no new spec while its acceptance is red. Read-only.
+"""Scope steward: one feature in flight per program, and no new spec while product acceptance is red. Read-only.
 
 Run at every manager wake (references/role.md step 3d; references/manager-contract.md "Scope steward"):
   scope_steward.py --program SLUG [--registry PATH]
@@ -18,7 +18,8 @@ Reads three things:
 An entry belongs to the program when its `program` is the slug (any case) or its `map` is the program's map
 issue. `last_green.date`, when present, dates the red: a spec started before that day is not counted.
 A spec for a ticket a red entry names in `unblocks` (or its own `ticket`) is the work that turns it green, so it
-is allowed while red; every other open spec is not.
+is allowed while product acceptance is red. Harness reds do not restrict new specs.
+The first tier recorded on an admission start is frozen until a founder amend ruling absorbs or splits scope.
 
 Exit 0: nothing violated. Exit 1: one VIOLATION line per broken rule. Exit 2: CANNOT CHECK, which is never a pass
 (no registry declared, one unreadable or malformed, or a program with work in flight and no entry).
@@ -176,12 +177,12 @@ def _retired(family, programs):
 
 
 def open_specs(family, programs, now):
-    """-> [(ticket, started ISO, source)], oldest first."""
+    """Return (ticket, started ISO, source) records and any scope-freeze violations."""
     led = adm.Ledger(programs)
     if led.error:
         raise CannotCheck(f"admissions ledger unreadable: {led.error}")
     retired = _retired(family, programs)
-    found = []
+    found, violations = [], []
     for aid, rows in led.ids.items():
         first = adm.subject(rows)
         if first.get("kind") != "spec" or first.get("program") not in family:
@@ -190,10 +191,32 @@ def open_specs(family, programs, now):
         ended = adm.state(rows, now) in CLOSED_SPEC or adm.effective(d) in adm.POOL_VERDICTS
         if not ended and retired.get(first["ticket"], "") <= first["ts"]:
             found.append((first["ticket"], first["ts"], aid))
+            violation = tier_violation(first["ticket"], aid, rows)
+            if violation:
+                violations.append(violation)
     for m in family.values():
         found += [(b["ticket"], str(b.get("bound_at") or ""), b["artifact"]) for b in m.get("bindings") or []
                   if SPEC_FILE.search(str(b.get("artifact") or ""))]
-    return sorted(found, key=lambda s: s[1])
+    return found, violations
+
+
+def tier_violation(ticket, aid, rows):
+    frozen, current = None, None
+    for row in rows:
+        if adm.effective(row) not in adm.STARTS:
+            continue
+        tier = (row.get("ceiling") or {}).get("review_tier")
+        if tier is None:
+            continue
+        current = tier
+        if frozen is None or (row["verb"] == "ruling" and row["reason"].strip().lower() in ("absorb", "split")):
+            frozen = tier
+    if current is None or adm.TIERS.index(current) <= adm.TIERS.index(frozen):
+        return None
+    return (f"VIOLATION scope-freeze: {ticket} ({aid}) review tier {frozen} -> {current}. "
+            f"Restore the admitted tier or obtain a founder ruling and run: {adm.CMD} ruling --id {aid} "
+            f'--verdict amend --review-tier {current} --reason <absorb-or-split> '
+            '--quote "<founder words>" --changes "<approved scope>"')
 
 
 def red_since(red):
@@ -266,7 +289,8 @@ def check(slug, programs, now, registry=None):
     family = load_family(slug, programs)
     entries, read = load_registry(list(family.values()), registry)
     mine = owned(entries, family)
-    flight, specs = features(family, mine), open_specs(family, programs, now)
+    flight = features(family, mine)
+    specs, out = open_specs(family, programs, now)
     if not mine:
         if flight or specs:
             raise CannotCheck(f"{slug} has work in flight and no entry in the acceptance registry "
@@ -274,19 +298,20 @@ def check(slug, programs, now, registry=None):
         return 0, [f"scope: OK {slug}: nothing in flight and no acceptance entry"]
     red = [e for e in mine if e["status"] == "red"]
     ids = ", ".join(e["id"] for e in red)
-    out = []
     if red and len(flight) > 1:
         out.append(f"VIOLATION wip: acceptance {ids} is red with {len(flight)} features in flight "
                    f"(limit 1): {', '.join(flight)}")
-    since = red_since(red)
+    product_red = [e for e in red if e.get("red_reason") != "harness"]
+    since = red_since(product_red)
     started = {}
-    allowed = set().union(*(scenario_tickets(e) for e in red))
-    for ticket, ts, _ in specs if red else []:
+    allowed = set().union(*(scenario_tickets(e) for e in product_red))
+    for ticket, ts, _ in specs if product_red else []:
         if ts[:10] >= since and ticket not in allowed:
             started[ticket] = max(started.get(ticket, ""), ts[:10])
     if started:
         newest = sorted(started, key=lambda t: (started[t], t), reverse=True)
-        out.append(f"VIOLATION spec-while-red: acceptance {ids} is red with {len(started)} open specs (newest first): "
+        product_ids = ", ".join(e["id"] for e in product_red)
+        out.append(f"VIOLATION spec-while-red: acceptance {product_ids} is red with {len(started)} open specs (newest first): "
                    + ", ".join(f"{t} ({started[t]})" for t in newest))
     state = f"red ({ids})" if red else "green"
     head = f"scope: {'VIOLATED' if out else 'OK'} {slug}: acceptance {state}, {len(flight)} in flight"

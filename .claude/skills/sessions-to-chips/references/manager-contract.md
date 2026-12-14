@@ -1073,19 +1073,24 @@ merges while the feature still failed for a user. The scope is therefore fixed b
 - **WIP is one feature per program.** A feature in flight is an open binding with a worker carrier (lane,
   session, agent, workflow or background id). The map issue and the scenario's own ticket do not count.
   Fold follow-ups of the one feature into its ticket instead of binding each one.
-- **No new spec while the program's acceptance scenario is red.** Make it green with the primitives that
-  exist. A spec that turns the scenario green is allowed: list its ticket in the entry's `unblocks`. Any
-  other spec waits; if one is truly needed, the case for it goes to the founder in the grill round.
+- **Product acceptance red blocks new specs.** Add a spec's ticket to the entry's `unblocks`
+  when it turns that scenario green. `red_reason: harness` leaves product specs eligible. Missing
+  or unrecognized reasons count as product red. The WIP and scope-parking rules still use all reds.
+- **Freeze review scope at admission.** Record the spec tier on the start with
+  `admit.py admit --review-tier <tier>` (alongside the usual admission arguments). The ledger's first
+  recorded tier is the baseline. A rise needs the founder's existing amend ruling with `--reason absorb`
+  or `--reason split`, the approved `--review-tier`, `--changes` and the founder's words in `--quote`.
+  For a split, keep only the approved scope on the original spec. The steward prints the next command
+  when a rise lacks that ruling. Older admissions without a recorded tier have no baseline to compare.
 - **A ticket closes only on a cited green acceptance run.** The closing comment names the run (log path
   or URL, and date). A merge, a green CI run or a lane's report closes nothing.
 - **A direction change edits the acceptance scenario first.** Change the scenario and its registry entry,
   then the map, then the work. Work that the new scenario does not need is retired in the same turn.
-- **A spec past review round 2 needs the founder's cut.** `spec-review` refuses round 3 without
-  `--founder-cut "<the founder's words>"`; grill for the cut, never reword the spec to get a fresh round 1.
+- **Spec review follows the two-round flow in [spec-review](../../spec-review/SKILL.md#flow).**
 
-**The check.** Wake step 3d runs `scripts/scope_steward.py --program <slug>`. It covers the first two rules;
-the other three are the manager's to keep. It reads the program manifest, the admissions ledger (`spec`
-requests) and the registry, and never writes.
+**The check.** Wake step 3d runs `scripts/scope_steward.py --program <slug>`. It checks WIP,
+product-red spec starts and changes to admitted review tiers. It reads manifests, the admissions ledger
+and registry.
 
 | Exit | Meaning | Do |
 |---|---|---|
