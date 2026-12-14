@@ -54,7 +54,11 @@ MANIFEST = run_dir.load_manifest()
 # archive layout, the override line and the rationale live in reference.md.
 # 2026-12-14: 16900 -> 16950. Two new reviewers (constraint-reconciler, primitive-reuse-auditor) are named in the
 # frontmatter lane count; their briefs live in prompts/ and the rationale in reference.md.
-MAX_SKILL_BYTES = 16950
+# 2026-12-14: 16950 -> 17850. Completion rules: the done scenario and the primitives are Step 1 frame fields, the
+# --founder-cut round breaker is a Step 2 refusal, NOW-needs-a-Repro, the cap, the cut list and probe-don't-defer are
+# Step 5c duties, and build_readiness.py is a Step 9b gate plus a process gate; the formats and the 71-day rationale
+# live in reference.md.
+MAX_SKILL_BYTES = 17850
 
 # Lanes that are gated supplements / substitutes, not part of the "15 reviewers".
 SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "critic-adversarial", "critic-frontier", "dependency-currency", "fable-frontier-judge", "critic-security"}

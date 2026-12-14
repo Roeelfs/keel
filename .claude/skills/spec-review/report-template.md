@@ -188,6 +188,12 @@ no existing primitive can express it (a NEW without a reason is a MAJOR "paralle
 |---|---|---|---|
 | <what the spec needs> | <path>:<line> <name> | REUSE / EXTEND / NEW | <why nothing existing expresses it, NEW only> |
 
+### Constraint Reconciliation (from the Constraint Reconciler — standard/critical)
+One line per RECON-N conflict: the constraint the spec adds or tightens and the lifecycle it cannot survive, each
+with its anchor, the failing sequence, and the smallest reconciliation. `None found` when every pair holds.
+
+- [RECON-N] [CRITICAL|MAJOR|MINOR] <constraint> (<spec section or file:line>) vs <lifecycle> (<file:line>): <sequence that breaks> — <smallest reconciliation> — <SURVIVES|REFUTED|not falsified at tier>
+
 ### Coexistence / Contract-Copy Findings (from Cutover Architect — when dispatched)
 Its CRITICAL rows (a contract left at ≥2 hand-maintained representations with no
 gate-invoked parity instrument; a new plane/profile/twin with no named shared owner) are

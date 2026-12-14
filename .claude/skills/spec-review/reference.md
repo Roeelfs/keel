@@ -267,15 +267,16 @@ when its `profiles` list holds the tier's profile OR its domain gate fired OR th
 
 | tier | profile | default lanes (plus every gate-fired lane) | falsifier |
 |---|---|---|---|
-| critical | `full` | the full 13-lane set (incl. legal, provider-fit, observability, drift, 3 extra Codex) | every CRITICAL, plus each MAJOR only one lane raised (`uncorroborated`) |
-| standard | `standard` | completeness, codebase-verifier, edge-case, codex-frontier | CRITICAL only |
-| light | `light` | codebase-verifier, edge-case, codex-frontier (plus completeness when `frame.runtimePath` is set); refused if any gate fired | off |
+| critical | `full` | the full 15-lane set (incl. legal, provider-fit, observability, drift, constraint-reconciler, primitive-reuse-auditor, 3 extra Codex) | every CRITICAL, plus each MAJOR only one lane raised (`uncorroborated`) |
+| standard | `standard` | completeness, codebase-verifier, edge-case, constraint-reconciler, primitive-reuse-auditor, codex-frontier | CRITICAL only |
+| light | `light` | codebase-verifier, edge-case, primitive-reuse-auditor, codex-frontier (plus completeness when `frame.runtimePath` is set); refused if any gate fired | off |
 | hotfix | `hotfix` | codebase-verifier, architecture, critic-hotfix, codex-frontier | every CRITICAL/MAJOR (`all`) |
 
 Findings outside the falsifier scope still appear in the report (verdict word SURVIVES with a
 "not falsified at tier" note naming why: corroborated by a second lane, outside the tier scope or ceiling stop); only the falsifier dispatch is narrowed (`run_dir.py` `FALSIFIER_MODES`). An admission's `falsifiers_max` caps the batch count: units are packed into that many batches, and at 0 every unit in scope, including one the spend stop skipped, is named `UNFALSIFIED` in the stage output and the report; `check-report` refuses any line naming its ids other than the prescribed status line and its Carried obligations row. CRITICAL units lead every batch. `uncorroborated` is decided per merged unit after the merge: a MAJOR unit whose members come from two or more distinct lanes skips the falsifier; any unit with a CRITICAL member is always falsified.
 `fable-frontier-judge` (Fable 5.2, alias `fable`) is in no tier's default set (founder 2026-11-29: Fable needs a very good reason to activate). It runs only when `lanePlan.add` names it at tier critical with a reason of 80+ chars that says why Opus 5.5 beside the Astra judge cannot settle this spec (`run_dir.py` `fable_add_errors`); it runs beside Astra, never instead of it. The plan stores that reason as the lane's `fableWhy`, and the workflow sends it as the dispatch's `Fable-why:` line, which the harness model gate (`agent-prompt-normalizer.py`) requires on every Fable call.
-`floor` lanes (codex-frontier, codebase-verifier) are non-droppable, as is any lane whose gate fired. A lane's `gate`
+`floor` lanes (codex-frontier, codebase-verifier, primitive-reuse-auditor) are non-droppable and must run in every
+non-hotfix profile (`validate_manifest`), as is any lane whose gate fired. A lane's `gate`
 may be a list (live-evidence-auditor: `liveSurface` or `externalShape`); any one fired runs it. A `keepFrom` lane
 (completeness-reviewer, `keepFrom: standard`) cannot be dropped, disabled or retuned out of its profiles at that tier
 and above, nor at `light` when `runtimePath` is set: a "reduced round" never loses the consumer census (P4).
@@ -461,7 +462,7 @@ assumption needs an eval row, not prose.
 ## Closure: carried obligations and proof per tier
 
 A review finding is closed by the build, not by the report (P1). `### Carried obligations` in the report is a table
-`| ID | Obligation | Proof | Owner | Close-by |` with one row per surviving CRITICAL/MAJOR finding from ANY lane
+`| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |` with one row per surviving CRITICAL/MAJOR finding from ANY lane
 (EC/Sec/Obs/LE and every F-N unit; a row may list several ids) and per interaction/UX acceptance line the spec
 states (`UX-N`). Proof names a test, probe, drive or bake. `validate_review_report.py` refuses a missing id, a
 table with no Proof column and an empty or "TBD"/"owed" proof. The build PR body reproduces the table with each
@@ -546,9 +547,26 @@ that data exists.
 
 ## Scope triage: NOW vs FOLLOW-UP
 
-Founder 2026-12-13: a review aims at the ultimate working feature, with initial architecture and design first; hardening is backlog, not build scope. Measured: one spec carried 11 review MAJORs as build obligations although working installs needed two fixes.
+Founder 2026-12-13: a review aims at the ultimate working feature, with initial architecture and design first; hardening is backlog, not build scope. Measured: one spec carried 11 review MAJORs as build obligations although working installs needed two fixes. A later 71-day investigation of one stuck feature found the review itself biased toward scope: of 32 blockers about 29 surfaced only at the live bake, 1 at spec review and 0 in CI, though about 24 were knowable from existing code; about 76% of review recommendations added scope, 8% cut it and 3.2% asked for end-to-end proof; unknowns were deferred to the bake; every round grew the spec; new features invented parallel architectures. The rules below define "done" and make the review produce completion. Industry anchors: spec-kit `/speckit.analyze` (a 50-finding cap and simplicity/anti-abstraction gates), Kiro (requirements, design, tasks), Shape Up (appetite and a circuit breaker), the tracer bullet / walking skeleton, ATDD (the acceptance test first).
 
-- The Why states the **smallest working feature** (one sentence). Each surviving finding is `NOW` or `FOLLOW-UP` against it.
-- `NOW`: the feature cannot work on its own use path without the fix, or an unfalsified CRITICAL (security, data loss, compliance, rollback). A round that adds a `NOW` item says in one line why the feature fails without it.
-- `FOLLOW-UP`: any MAJOR/MINOR that strengthens, hardens or extends (audience limits, guidance parity, debt alarms, replay identity, census). One backlog ticket, no spec amendment; its Carried row Proof is `follow-up: <ticket id>` (validator refuses a follow-up with no ticket id). The build PR lists these rows and builds none.
-- Re-review: the Why tags every item added since the prior round `NOW` or `FOLLOW-UP`; only `NOW` items may amend the spec. A round whose edit grew the spec more than it fixed is a scope defect.
+- **Why block.** It states the **smallest working feature** (one sentence) and, at `standard`/`critical`, the **done scenario**: ONE executable acceptance scenario, given as a command or test path, plus the target environment/fixture and the expected terminal state (`Done scenario: <command or test> on <env/fixture> -> <terminal state>`). `stage.py why-gate` and `prepare` refuse a standard/critical run whose `context.md` lacks the line. The report header carries it verbatim as `### Done scenario: ...`. The frame also names the existing primitives the spec builds on: one path, no additional architecture.
+- **NOW = reproduced.** A surviving CRITICAL/MAJOR is `NOW` only with a **Repro**: a file:line anchor plus a probe command or failing test showing the done scenario fails without the fix. Without one it is `FOLLOW-UP` (one backlog ticket, no spec amendment, Proof `follow-up: <ticket id>`; the build PR lists these rows and builds none), or an Unknowns `PROBE` if it might block the done scenario. An unfalsified security/data-loss CRITICAL is never downgraded to FOLLOW-UP, and it still needs its Repro.
+- **Cap.** At most **5 NOW finding rows** (drive, bake and UX rows do not count). More needs a `### Cap override: <quoted founder ruling>` line; otherwise the validator fails and the main loop grills the founder for a cut decision, recommended answer first.
+- **Cut list.** `### Cut list` (standard/critical, at least one line): what the smallest working feature explicitly does NOT include, one `- <item> -> <tracker id | dropped>` line each (`to-file` until Step 5c files it; `--final` refuses it).
+- **Probe, don't defer.** A NOW row's Proof or Repro never reads `at bake`, `during bake`, `post-deploy will confirm`, `verify in prod` or `confirm live` (case-insensitive); the tier-critical POST-DEPLOY BAKE row keeps its role. An unknown that could block the done scenario is a probe run BEFORE build, and build tickets on its seam stay blocked until it lands.
+- **Round circuit breaker.** `prepare --prior` counts rounds from the archived run chain (`state.json` `round`; an older archive without the counter counts as round 1, or 2 when it had a prior). A 3rd round or later is a hard stop unless `--founder-cut "<founder's words>"` is passed, only in the founder's own turn (the `--admission-override` pattern). Re-review reports carry `### Review round: <n>` and `### Spec delta: +A/-D lines, N NOW items added`; `stage.py` computes A/D from the spec diff and hands them to the writer. A > 2xD with no NOW item added must say `scope-growth` and be listed under Founder decisions owed.
+- **Primitive map.** Where `primitive-reuse-auditor` ran (every tier but hotfix), `### Primitive map` lists each capability the spec needs, its existing primitive with file:line, `REUSE`/`EXTEND`/`NEW`, and for NEW the reason nothing existing expresses it. A NEW with no reason, or a second owner for a contract that already has one, is a MAJOR "parallel architecture" finding.
+- **Lifetime reconciliation.** `constraint-reconciler` (standard/critical) pairs every value the spec adds or tightens (TTL, lease, expiry, token lifetime, scope binding, strict validation, uniqueness, retry/backoff) with every lifecycle it must survive (credential rotation, reconnect, re-install, expiry/refresh, retry, concurrent actor, migration of existing rows) and reports each conflict with both anchors. Example class: a lease longer than the credential it is bound to strands every long-lived claim.
+
+## Build readiness (the executable implementation review)
+
+No build dispatch until `python3 <skill-dir>/scripts/build_readiness.py <spec> [--root <repo root>]` exits 0. It reads a `## Build readiness` section from the spec or its `.review.md`:
+
+- `Acceptance:` the done-scenario command or test path; a repo path in it must exist.
+- `Last run: <YYYY-MM-DD> pass` or `Last run: <YYYY-MM-DD> fail — first refusal: <file:line or error text>`: the scenario ran at least once and fails at a KNOWN first refusal, or passes.
+- `### Gate walk` table `| Site | Guard | Status |`: every refusal/guard site on the target path, status `pass|fail|unknown`; any `unknown` blocks.
+- `### Lifetimes` table `| Lifetime A | Value A | Lifetime B | Value B | Status |`: each interacting pair, `ok|conflict`; any conflict blocks (or `none: <why>`).
+- `### Environment` table `| Need | Status |`: flags, fixtures and credentials, `present|missing`; any missing blocks (or `none: <why>`).
+- `Order:` confirms the end-to-end path (walking skeleton) is built first.
+
+Exit 0 prints `[]`; non-zero prints a JSON list of blockers, each with a `next:` command, so a block names its unblock step. It is a script, not another LLM read.
