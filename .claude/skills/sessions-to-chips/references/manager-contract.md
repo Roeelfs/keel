@@ -1064,7 +1064,8 @@ merges while the feature still failed for a user. The scope is therefore fixed b
   session, agent, workflow or background id). The map issue and the scenario's own ticket do not count.
   Fold follow-ups of the one feature into its ticket instead of binding each one.
 - **No new spec while the program's acceptance scenario is red.** Make it green with the primitives that
-  exist. If that is impossible, the case for a spec goes to the founder in the grill round.
+  exist. A spec that turns the scenario green is allowed: list its ticket in the entry's `unblocks`. Any
+  other spec waits; if one is truly needed, the case for it goes to the founder in the grill round.
 - **A ticket closes only on a cited green acceptance run.** The closing comment names the run (log path
   or URL, and date). A merge, a green CI run or a lane's report closes nothing.
 - **A direction change edits the acceptance scenario first.** Change the scenario and its registry entry,

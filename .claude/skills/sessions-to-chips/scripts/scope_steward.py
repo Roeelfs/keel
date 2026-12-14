@@ -17,6 +17,8 @@ Reads three things:
 
 An entry belongs to the program when its `program` is the slug (any case) or its `map` is the program's map
 issue. `last_green.date`, when present, dates the red: a spec started before that day is not counted.
+A spec for a ticket a red entry names in `unblocks` (or its own `ticket`) is the work that turns it green, so it
+is allowed while red; every other open spec is not.
 
 Exit 0: nothing violated. Exit 1: one VIOLATION line per broken rule. Exit 2: CANNOT CHECK, which is never a pass
 (no registry declared, one unreadable or malformed, or a program with work in flight and no entry).
@@ -203,8 +205,9 @@ def check(slug, programs, now, registry=None):
                    f"(limit 1): {', '.join(flight)}")
     since = red_since(red)
     started = {}
+    allowed = {t for e in red for t in [e.get("ticket"), *(e.get("unblocks") or [])] if t}
     for ticket, ts, _ in specs if red else []:
-        if ts[:10] >= since:
+        if ts[:10] >= since and ticket not in allowed:
             started[ticket] = max(started.get(ticket, ""), ts[:10])
     if started:
         newest = sorted(started, key=lambda t: (started[t], t), reverse=True)

@@ -114,6 +114,15 @@ class Specs(Base):
         self.assertIn("VIOLATION spec-while-red", out)
         self.assertIn("T-9 (2026-12-12)", out)
 
+    def test_a_spec_that_unblocks_the_red_scenario_is_allowed(self):
+        self.rows(request("adm-20261212-aaaaaa", "T-9"), request("adm-20261212-bbbbbb", "T-ACC"))
+        self.registry([entry(unblocks=["T-9"])])
+        self.assertEqual(self.run_ss()[0], 0)
+        self.registry([entry(unblocks=["T-7"])])
+        rc, out = self.run_ss()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("1 open specs", out)
+
     def test_green_other_program_and_other_kind_pass(self):
         self.rows(request("adm-20261212-aaaaaa", "T-9", program="other"),
                   request("adm-20261212-bbbbbb", "T-8", kind="build"))
