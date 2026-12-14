@@ -317,6 +317,10 @@ class CompletionRuleTests(unittest.TestCase):
         skipped = report.replace("| run |", "| SKIPPED (gate: lanePlan drop) |")
         self.assertFalse(any("Primitive map" in f for f in self.errs(skipped)))
 
+    def test_primitive_map_heading_in_report_template_is_recognized(self):
+        template = SCRIPT.parent.parent / "report-template.md"
+        self.assertIsNotNone(vrr.section_block(template.read_text(encoding="utf-8"), "Primitive map"))
+
 
 class FalsifierCapTests(unittest.TestCase):
     def failures(self, aside):

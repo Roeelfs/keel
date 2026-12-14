@@ -179,7 +179,8 @@ it is not severity-ranked against defects:
 - [BUILD / KEEP-OWNED] — <which tripwire disqualified adoption: boundary-flattening / live-subsystem-duplication / regulated-data-upstream / buys-nothing> ; scope any vendor to <the surface your stack physically cannot reach>
 - [GATE] — substrate swap must land as a gated spike with a measured cost bake + adapter seam
 
-### Primitive map (from the Primitive-Reuse Auditor — every tier it ran)
+### Primitive map
+(from the Primitive-Reuse Auditor — every tier it ran)
 One row per capability the spec needs. REUSE/EXTEND name the existing primitive with a file:line; NEW states why
 no existing primitive can express it (a NEW without a reason is a MAJOR "parallel architecture" finding above).
 
