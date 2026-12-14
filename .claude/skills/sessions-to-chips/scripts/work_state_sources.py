@@ -6,7 +6,7 @@ repo (TTL 120 s), both kept in `~/.claude/state/work-state/<slug>.json` (disposa
 non-blocking flock: a reader never waits on it). On a rate limit the stale tier is kept and a
 `linear-reset` pending event is emitted; nothing retries. Local: the incremental session index
 (program_family), lane rows from their cached byte offset, one `ps`, one bounded git probe per
-bound worktree (snapshot only; the guard runs no git and no network).
+bound worktree (snapshot only). The offline guard reads local Git refs only to prove scope parking.
 """
 import datetime as dt
 import fcntl
@@ -19,6 +19,7 @@ import time
 from admit_selection import dispatch_holds
 import lane_proof
 import program_family as pf
+import scope_steward as scope
 import work_state_store as st
 
 ANALYTICS = os.environ.get("WORK_STATE_ANALYTICS") or os.path.join(st.HOME, "analytics/work-state.jsonl")
@@ -316,9 +317,18 @@ def fold_members(slug, manifest, mode, now, *, refresh=False, programs=None, run
     return out
 
 
+def read_scope_parking(slug, programs, facts):
+    if not any(str(h.get("reason") or "").lower() == scope.PARKED_HOLD for h in facts.get("holds") or []):
+        return set(), None
+    try:
+        return scope.parking_candidates(slug, programs), None
+    except scope.CannotCheck as exc:
+        return set(), str(exc)
+
+
 def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, programs=None, runner=subprocess.run,
               now=None, check=None):
-    """-> (ctx, cache, manifest). mode 'guard': no network, no git, cached remote tiers at any age."""
+    """-> (ctx, cache, manifest). mode 'guard': offline, cached remote tiers at any age."""
     now = time.time() if now is None else now
     manifest = st.read_manifest(slug, programs)
     if "lanes" in manifest or "claims" in manifest:
@@ -381,6 +391,7 @@ def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, program
            "tracker_age_s": t_age, "has_tracker_cmd": bool(tracker_cmd(manifest)[0]), "prs": prs, "gh_age_s": gh_age,
            "sessions": rows, "cli": cli, "family_sessions": lineage, "manager_ids": mgr_ids, "lanes": lanes, "proof_failures": lane_proof.failure_counts(),
            "pids": pmap, "outfiles": outfiles, "git": git, "state": facts, "live_bg": live_bg,
+           "scope_parking": read_scope_parking(slug, programs or st.PROGRAMS, facts),
            "fp_cache": cache.get("fp") or {}, "ready_since": cache.get("ready_since") or {},
            "floor": st.migration_floor(slug, programs), "pending_events": events, "notes": notes,
            "fold_members": folded, "admission_holds": admission_holds}

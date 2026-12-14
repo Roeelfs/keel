@@ -297,7 +297,7 @@ falling back to a title match (write your own session id there at takeover), rea
 turn would end WORKING with no recorded future/tracked wake, no wake armed in the transcript, and
 no live background task. Its message is the fix: arm one wake and record it, or write
 `Status: GRILLING|DONE`. **Flag step:** before the arm check it runs `work_state.py guard
---program <slug>` (no network, no git, 2 s) with the parsed state facts; the engine alone decides
+--program <slug>` (offline, 2 s, with local Git ref reads for scope parking) with the parsed state facts; the engine alone decides
 flags and exemptions, and exit 4 means UNBOUND or READY_NOT_DISPATCHED is blocking. It runs in
 SHADOW (`would_block:<flag>` is logged, nothing blocks on it, whatever `MANAGER_ARM_GUARD_FLAGS`
 says; `off` skips the step); a timeout or error logs `flags_skipped:<why>` and is counted (fail
@@ -453,8 +453,8 @@ Remaining: <unfinished accepted work, or none with supporting evidence>
 ## AT-WAKE
 Status: <WORKING | GRILLING | DONE>
 Wake: <ScheduleWakeup <id> | bg:<task-id> | agent:<id> | workflow:<id> | session:<local_id>> fires <ISO-8601 UTC or "on exit"> (<size>s) on <event>; on fire: <the one action it takes>
-Hold: <ticket> <file-collision:<ticket> <glob,glob> | completion-mode | founder-gated:<grill>> <why>
-Mode: <completion, only under §Completion mode override or §Scope steward>
+Hold: <ticket> <bake <ISO date> | file-collision:<ticket> <glob,glob> | completion-mode | founder-gated:<grill> | scope-parked> <why>
+Mode: <completion, only under §Completion mode override>
 Next: <how to proceed: one executable action and its owner, or none when the accepted outcome is verified>
 Blocked by: <exact blocker and its owner, or none>
 Research: <lane id -> the unknown it answers, reports back <when/how>; or none>
@@ -1101,9 +1101,14 @@ requests) and the registry, and never writes.
   before that day is not counted. With no such date, every open spec counts.
 - **Clearing a spec.** Retire its binding (`work_state.py retire`), or withdraw a request that has no start yet.
   An admitted request with neither stays listed until the scenario is green.
-- **Holding the rest of the map.** Use the existing freeze: `Mode: completion` in `## AT-WAKE`, plus
-  `Hold: <ticket> completion-mode <why>` per held ticket (an unbound one). Here it limits dispatch only;
-  reviews and tests of the one feature go on.
+- **Holding work outside the active feature.** Write `Hold: <ticket> scope-parked` in `## AT-WAKE`. An
+  optional explanation after the reason is for readers. The steward must find a red acceptance entry and
+  exactly one worker-bound feature across the program and its folds. The registry must link that worker
+  ticket to exactly one scenario and the held ticket to another scenario of the program, with no link
+  to the active scenario. Links come from the entry's `ticket` and `unblocks` fields. The held map ticket
+  must have no binding in the family. Report missing or unreadable evidence as a scope issue.
+  The engine rechecks each snapshot and guard run, so the hold expires automatically when the restriction
+  lifts or the evidence ceases to qualify. Reviews and tests of the active feature continue.
 
 ## Parallel by default
 

@@ -206,18 +206,30 @@ def resolve_program(row, manifests, chain_stems=()):
     return manifest_for(instance_ids(row, chain_stems), manifests) if row else None
 
 
-def load_manifests(programs_dir=None):
+def load_manifests(programs_dir=None, *, strict=False):
+    root = programs_dir or os.path.join(HOME, "orchestrator/programs")
+    if strict:
+        paths = [os.path.join(root, name) for name in os.listdir(root) if not name.startswith(".") and name.endswith(".json")]
+    else:
+        paths = glob.glob(os.path.join(root, "*.json"))
     out = []
-    for f in glob.glob(os.path.join(programs_dir or os.path.join(HOME, "orchestrator/programs"), "*.json")):
+    for f in paths:
         if "." in os.path.basename(f)[:-5]:
             continue  # variant snapshots (<slug>.interrupted-wip.json and the like)
         try:
             with open(f) as fh:
                 d = json.load(fh)
         except (OSError, ValueError):
+            if strict:
+                raise
             continue
         if not isinstance(d, dict) or not d.get("program"):
+            if strict:
+                raise ValueError(f"{f}: missing program")
             continue
+        if strict and (not isinstance(d["program"], str)
+                       or (d.get("absorbed_by") is not None and not isinstance(d["absorbed_by"], str))):
+            raise ValueError(f"{f}: invalid program or absorbed_by")
         ids = {i.removeprefix("local_") for k in ("manager_session", "orchestrator_session")
                for i in holder_ids(d.get(k))}
         out.append({"slug": d["program"], "ids": ids, "absorbed_by": d.get("absorbed_by"),

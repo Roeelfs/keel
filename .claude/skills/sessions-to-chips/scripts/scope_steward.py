@@ -34,8 +34,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import admit_schema as adm  # noqa: E402
 import program_family as pf  # noqa: E402
+import work_state_store as st  # noqa: E402
 
 ENV = "ACCEPTANCE_REGISTRY"
+PARKED_HOLD = "scope-parked"
 DECLARED = re.compile(r"^[\s>*_-]*acceptance registry[*_]*:[*_]*\s*`?([^\s`]+)", re.I | re.M)
 SPEC_FILE = re.compile(r"(^|/)specs?/[^\s]*\.md$")
 WORKERS = frozenset({"lane", "session", "agent", "workflow", "bg"})
@@ -47,20 +49,26 @@ class CannotCheck(Exception):
 
 
 def _git(repo, *args):
-    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
     return r.stdout if r.returncode == 0 else None
 
 
 def _repo_file(repo, path):
     """-> (text | None, where it was read)."""
-    ref = (_git(repo, "rev-parse", "--abbrev-ref", "origin/HEAD") or "").strip()
+    ref = (_git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+           or _git(repo, "rev-parse", "--abbrev-ref", "origin/HEAD") or "").strip()
     if ref:
-        return _git(repo, "show", f"{ref}:{path}"), f"{repo} {ref}:{path}"
+        where = f"{repo} {ref}:{path}"
+        text = _git(repo, "show", f"{ref}:{path}")
+        if text is None and _git(repo, "ls-tree", ref, "--", path) != "":
+            raise CannotCheck(f"acceptance source unreadable: {where}")
+        return text, where
     full = os.path.join(repo, path)
     try:
         with open(full, encoding="utf-8") as fh:
             return fh.read(), full
-    except OSError:
+    except FileNotFoundError:
         return None, full
 
 
@@ -76,6 +84,13 @@ def parse_registry(text, where):
         if not isinstance(e, dict) or not all(isinstance(e.get(k), str) and e[k] for k in ("id", "program")) \
                 or e.get("status") not in ("red", "green"):
             raise CannotCheck(f"acceptance registry {where} entry {i}: needs id, program and status red|green")
+        for field in ("ticket", "map"):
+            if e.get(field) is not None and not isinstance(e[field], str):
+                raise CannotCheck(f"acceptance registry {where} entry {i}: {field} must be a ticket id")
+        unblocks = e.get("unblocks")
+        if unblocks is not None and (not isinstance(unblocks, list)
+                                     or any(not isinstance(t, str) or not t for t in unblocks)):
+            raise CannotCheck(f"acceptance registry {where} entry {i}: unblocks must be a list of ticket ids")
     return entries
 
 
@@ -91,6 +106,8 @@ def load_registry(manifests, explicit=None):
     repos = sorted({os.path.expanduser(r["path"]) for m in manifests for r in m.get("repos") or [] if r.get("path")})
     entries, read = [], []
     for repo in repos:
+        if not os.path.isdir(repo):
+            raise CannotCheck(f"acceptance source repo unreadable: {repo}")
         declared = DECLARED.search(_repo_file(repo, "AGENTS.md")[0] or "")
         if not declared:
             continue
@@ -113,14 +130,33 @@ def _read_manifest(path):
         raise CannotCheck(f"program manifest unreadable: {exc}") from exc
     if not isinstance(m, dict):
         raise CannotCheck(f"program manifest {path} is not an object")
+    if set(m) & {"lanes", "claims"}:
+        raise CannotCheck(f"program manifest {path} has unmigrated bindings")
+    try:
+        st.validate_bindings(m.get("bindings", []))
+    except st.SchemaError as exc:
+        raise CannotCheck(f"program manifest {path}: {exc}") from exc
+    map_record = m.get("map")
+    if map_record is not None and (not isinstance(map_record, dict)
+                                  or (map_record.get("issue") is not None and not isinstance(map_record["issue"], str))):
+        raise CannotCheck(f"program manifest {path}: invalid map")
+    repos = m.get("repos")
+    if repos is not None and (not isinstance(repos, list)
+                             or any(not isinstance(r, dict)
+                                    or (r.get("path") is not None and not isinstance(r["path"], str)) for r in repos)):
+        raise CannotCheck(f"program manifest {path}: invalid repos")
     return m
 
 
 def load_family(slug, programs):
     """-> {slug: manifest} of the program and every program folded into it."""
     own = _read_manifest(os.path.join(programs, f"{slug}.json"))
-    rows = pf.load_manifests(programs)
+    if own.get("program") != slug:
+        raise CannotCheck(f"manifest does not identify program {slug}")
+    rows = pf.load_manifests(programs, strict=True)
     paths = {r["slug"]: r["manifest"] for r in rows}
+    if len(paths) != len(rows):
+        raise CannotCheck("duplicate program manifests")
     return {slug: own, **{s: _read_manifest(paths[s]) for s in pf.fold_family(slug, rows)}}
 
 
@@ -186,18 +222,43 @@ def red_since(red):
     return min((str((e.get("last_green") or {}).get("date") or "") for e in red), default="")
 
 
+def read_scope(slug, programs, registry=None):
+    try:
+        family = load_family(slug, programs)
+        entries, read = load_registry(list(family.values()), registry)
+    except (OSError, ValueError) as exc:
+        raise CannotCheck(f"scope source unreadable: {exc}") from exc
+    mine = owned(entries, family)
+    return family, mine, [e for e in mine if e["status"] == "red"], features(family, mine), read
+
+
+def scenario_tickets(entry):
+    return {t for t in (entry.get("ticket"), *(entry.get("unblocks") or [])) if t}
+
+
+def parking_candidates(slug, programs=None):
+    """Unbound tickets explicitly tied to an acceptance scenario outside the single active feature."""
+    family, mine, red, flight, _ = read_scope(slug, adm.programs_dir(programs))
+    if family[slug].get("absorbed_by") or not red or len(flight) != 1:
+        raise CannotCheck("scope parking requires a red acceptance entry and exactly one feature in flight")
+    active = [i for i, e in enumerate(mine) if flight[0] in scenario_tickets(e)]
+    if len(active) != 1:
+        raise CannotCheck(f"acceptance registry does not identify one scenario for active ticket {flight[0]}")
+    outside = set().union(*(scenario_tickets(e) for i, e in enumerate(mine) if i != active[0]))
+    bound = {b["ticket"] for m in family.values() for b in m.get("bindings") or []}
+    maps = {_map_issue(m) for m in family.values()}
+    return outside - scenario_tickets(mine[active[0]]) - bound - maps
+
+
 def check(slug, programs, now, registry=None):
     """-> (exit code, output lines)."""
-    family = load_family(slug, programs)
-    entries, read = load_registry(list(family.values()), registry)
-    mine = owned(entries, family)
-    flight, specs = features(family, mine), open_specs(family, programs, now)
+    family, mine, red, flight, read = read_scope(slug, programs, registry)
+    specs = open_specs(family, programs, now)
     if not mine:
         if flight or specs:
             raise CannotCheck(f"{slug} has work in flight and no entry in the acceptance registry "
                               f"({', '.join(read)}): write its acceptance scenario first")
         return 0, [f"scope: OK {slug}: nothing in flight and no acceptance entry"]
-    red = [e for e in mine if e["status"] == "red"]
     ids = ", ".join(e["id"] for e in red)
     out = []
     if red and len(flight) > 1:
@@ -205,7 +266,7 @@ def check(slug, programs, now, registry=None):
                    f"(limit 1): {', '.join(flight)}")
     since = red_since(red)
     started = {}
-    allowed = {t for e in red for t in [e.get("ticket"), *(e.get("unblocks") or [])] if t}
+    allowed = set().union(*(scenario_tickets(e) for e in red))
     for ticket, ts, _ in specs if red else []:
         if ts[:10] >= since and ticket not in allowed:
             started[ticket] = max(started.get(ticket, ""), ts[:10])

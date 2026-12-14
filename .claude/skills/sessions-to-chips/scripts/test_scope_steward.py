@@ -24,7 +24,9 @@ def git(cwd, *args):
 
 
 def binding(ticket, carrier="lane", **kw):
-    return {"ticket": ticket, "carriers": [{"type": carrier, "id": "x"}], "bound_at": "2026-12-10T00:00:00Z", **kw}
+    at = "2026-12-10T00:00:00Z"
+    return {"ticket": ticket, "carriers": [{"type": carrier, "id": at if carrier == "founder" else ticket,
+                                           "bound_at": at}], "bound_at": at, "bake": "required", **kw}
 
 
 def entry(status="red", **kw):
@@ -104,6 +106,16 @@ class Wip(Base):
         self.manifest([binding("T-1"), binding("T-2")])
         self.registry([entry(program="Display Name", map="T-MAP")])
         self.assertEqual(self.run_ss()[0], 1)
+
+    def test_parking_uses_folded_workers_and_refuses_folded_carriers(self):
+        self.manifest([binding("T-1")], slug="old", absorbed_by="demo")
+        self.registry([entry(unblocks=["T-1"]), entry("green", id="next", ticket="T-2")])
+        self.assertEqual(ss.parking_candidates("demo", self.programs), {"T-2"})
+        self.manifest([binding("T-1"), binding("T-2", "founder")], slug="old", absorbed_by="demo")
+        self.assertEqual(ss.parking_candidates("demo", self.programs), set())
+        self.write(self.programs, "old.json", "{")
+        with self.assertRaises(ss.CannotCheck):
+            ss.parking_candidates("demo", self.programs)
 
 
 class Specs(Base):
