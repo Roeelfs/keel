@@ -13,9 +13,13 @@
 # for shell syntax. Proof rc 0 passes, 75 defers (launcher rc 75), other failures exit 4.
 # Heavy commands must name the project's heavy-lock wrapper in this argv.
 #
-#   No --runtime:     codex while it has room (codex-headroom.sh --json under 100%), else the
-#                     measured Claude account with the largest pace deficit (expected usage minus
+#   No --runtime:     codex while it has room (codex-headroom.sh --json under 100%), else
+#                     plan-included API credits (lane_credits.py), else the measured Claude account with the largest pace deficit (expected usage minus
 #                     actual usage); one at or over its limit is skipped. scripts/lane_pool.py decides.
+#                     Credits within five days of expiring go before codex. A credits lane runs
+#                     claude with that organization's key for this one process, under the pool's
+#                     spend cap and without claude.ai connectors; a spent or refused key parks the
+#                     pool, and the lane ends rc=3 CREDITS PARKED: just re-spawn it.
 #                     Unmeasured pools → claude, and stderr says which and why. A claude-only
 #                     option passed for THIS lane (--worktree, --mcp-config, --mode, --max-turns,
 #                     --max-budget-usd) pins claude, loudly: stderr names the option and the
@@ -103,6 +107,7 @@ LANE_SCRIPT_DIR="$(lane_script_dir)"
 MISSION_SRC="" ; WORKTREE="" ; MODEL="" ; MODE="bypassPermissions" ; LANE_CWD="" ; MCP_CFG="" ; LANE_EFFORT="medium"
 PROOF=() ; ADMISSION="" ; TICKET="" ; MAX_TURNS="" ; MAX_BUDGET="" ; CONNECTORS=""
 RUNTIME="" ; AUTO_PICKED=0 ; NO_NETWORK=0 ; CLASS="standard" ; CLASS_SET=0 ; EFFORT_SET=0
+CREDIT_POOL="" ; CREDIT_SETTINGS="" ; CREDITS_PARKED=0
 GUARD_STATE="" ; LANE_LAUNCHED=0 ; AUTH_DEAD=0 ; LANE_PID="" ; LANE_ID="" ; FIX_LANE_SPENT=""
 
 # ---- LANE RESULT: the response a tracked caller reads -------------------------------------
@@ -155,6 +160,8 @@ lane_result() {
     "$( [ "$MISSION_SRC" = "-" ] && echo stdin || echo "${MISSION_SRC:-none}" )"
   if [ "$AUTH_DEAD" = 1 ]; then
     echo "  AUTH DEAD: run \`claude /login\`, then re-spawn the lane."
+  elif [ "$CREDITS_PARKED" = 1 ]; then
+    echo "  CREDITS PARKED: re-spawn the lane; the next pick skips credits:$CREDIT_POOL. No human step."
   elif [ "$LANE_LAUNCHED" = 1 ] && [ "$RUNTIME" = codex ]; then
     lane_final_lines "${LANE_OUT:-}" text
   elif [ "$LANE_LAUNCHED" = 1 ]; then
@@ -240,7 +247,7 @@ claim_fix_lane() {
   case "$line" in *" claims its one fix lane") FIX_LANE_SPENT="$1"; echo "spawn-lane.sh: $line" >&2 ;; esac
 }
 
-# ---- runtime: codex first, then the claude account with the largest pace deficit -----
+# ---- runtime: codex first, then api credits, then the claude account with the largest pace deficit -----
 # Native Agent/Workflow dispatch stays gated by the codex-first-gate hook (Native-why); this
 # launcher only picks the headless runtime, and refuses an option the chosen runtime would drop.
 CLAUDE_CLASS=0
@@ -294,6 +301,15 @@ if [ -z "$RUNTIME" ]; then
     case "$PICK_RUNTIME" in
       claude|codex) RUNTIME="$PICK_RUNTIME" ;;
       *) RUNTIME=claude; PICK_POOL=claude; PICK_REASON="fallback: the pool picker gave no answer" ;;
+    esac
+    case "$PICK_POOL" in credits:*)
+      CREDIT_POOL="${PICK_POOL#credits:}"
+      CREDIT_LAUNCH="$(python3 -I "$LANE_SCRIPT_DIR/lane_credits.py" launch "$CREDIT_POOL")" || CREDIT_LAUNCH=""
+      { read -r CREDIT_SETTINGS; read -r MAX_BUDGET; } <<< "$CREDIT_LAUNCH" || true
+      if [ -z "$CREDIT_SETTINGS" ] || [ -z "$MAX_BUDGET" ]; then
+        PICK_REASON="fallback: $PICK_POOL is not launchable; $PICK_REASON"
+        PICK_POOL=claude ; CREDIT_POOL="" ; CREDIT_SETTINGS="" ; MAX_BUDGET=""
+      fi ;;
     esac
     DECISION_BY=pool ; DECISION_REASON="$PICK_REASON"
     echo "spawn-lane.sh: runtime $RUNTIME (pool $PICK_POOL; $PICK_REASON)" >&2
@@ -597,6 +613,7 @@ ARGS=( --permission-mode "$MODE" --session-id "$LANE_SESSION" --model "$MODEL" -
 # registered with hideHelp() in the installed CLI; --help omits that supported option.
 [ -n "$MAX_TURNS" ] && ARGS+=( --max-turns "$MAX_TURNS" )
 [ -n "$MAX_BUDGET" ] && ARGS+=( --max-budget-usd "$MAX_BUDGET" )
+[ -n "$CREDIT_SETTINGS" ] && ARGS+=( --settings "$CREDIT_SETTINGS" )
 [ -n "$WORKTREE" ] && ARGS+=( --worktree "$WORKTREE" )
 [ -n "$MCP_CFG" ] && ARGS+=( --mcp-config "$MCP_CFG" )
 LANE_DENY="$(lane_disallowed_tools)"
@@ -620,32 +637,45 @@ ARGS+=( -p --output-format json --permission-prompts none )
 # A headless lane that is not logged in answers with envelope subtype:"success",
 # is_error:true and rc=1: indistinguishable from a work failure unless the result text is read.
 LANE_OUT="$(mktemp "${TMPDIR:-/tmp}/spawn-lane-out.XXXXXX")"  # removed by lane_result
-claude_account_preflight
+[ -n "$CREDIT_POOL" ] || claude_account_preflight
 claim_fix_lane "$LANE_SESSION"
 record_lane_row "$LANE_SESSION" claude "${LANE_RECORD_OUTFILE:-}"
 # Run claude as a child we can signal: with `exec` a kill of this pid killed claude, and
 # capturing the envelope must not turn a lane cancel into an orphaned, still-working lane.
 LANE_LAUNCHED=1
+LANE_ENV=( env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDECODE )
+# An inherited key or token would outrank the credits key helper and bill another account.
+[ -n "$CREDIT_POOL" ] && LANE_ENV+=( -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN )
+LANE_ENV+=( CLAUDE_CODE_FORK_SUBAGENT=0 CYNAP_HEADLESS_LANE=1 )
 if [ "$MISSION_SRC" = "-" ]; then
-  env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDECODE \
-    CLAUDE_CODE_FORK_SUBAGENT=0 CYNAP_HEADLESS_LANE=1 \
-    claude "${ARGS[@]}" "$MISSION" > "$LANE_OUT" &
+  "${LANE_ENV[@]}" claude "${ARGS[@]}" "$MISSION" > "$LANE_OUT" &
 else
-  env -u CLAUDE_SESSION_ID -u CLAUDE_CODE_ENTRYPOINT -u CLAUDECODE \
-    CLAUDE_CODE_FORK_SUBAGENT=0 CYNAP_HEADLESS_LANE=1 \
-    claude "${ARGS[@]}" "$MISSION" < /dev/null > "$LANE_OUT" &
+  "${LANE_ENV[@]}" claude "${ARGS[@]}" "$MISSION" < /dev/null > "$LANE_OUT" &
 fi
 await_lane $!
 CLAUDE_RC=$LANE_RC
 PROOF_RC=0
 run_proof "$LANE_SESSION" || PROOF_RC=$?
-python3 -c 'import json,sys
+# auth = the login or key was refused; credits = the balance ran out; empty = anything else.
+LANE_DEATH="$(python3 -I -c 'import json,sys
 try:
     e=json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(1)
-r=e.get("result") if isinstance(e,dict) else None
-sys.exit(0 if isinstance(e,dict) and e.get("is_error") is True and isinstance(r,str) and r.startswith(("Failed to authenticate","Not logged in")) else 1)' "$LANE_OUT" && AUTH_DEAD=1
+except (ValueError, OSError):
+    sys.exit(0)
+if isinstance(e,list):
+    e=next((x for x in reversed(e) if isinstance(x,dict) and x.get("type")=="result"), {})
+r=e.get("result") if isinstance(e,dict) and e.get("is_error") is True else None
+if isinstance(r,str):
+    if r.startswith(("Failed to authenticate","Not logged in","Invalid API key",
+            "Your apiKeyHelper script is failing")): print("auth")
+    elif r.lower().startswith(("credit balance","your credit balance")) or "credit balance is too low" in r: print("credits")
+' "$LANE_OUT")"
+if [ -n "$CREDIT_POOL" ] && [ -n "$LANE_DEATH" ]; then
+  CREDITS_PARKED=1
+  echo "spawn-lane.sh: CREDITS PARKED ($LANE_DEATH): $(python3 -I "$LANE_SCRIPT_DIR/lane_credits.py" park "$CREDIT_POOL" 2>&1)" >&2
+  exit 3
+fi
+[ "$LANE_DEATH" = auth ] && AUTH_DEAD=1
 if [ "$AUTH_DEAD" = 1 ]; then
   echo "spawn-lane.sh: AUTH DEAD: this lane's claude is not logged in. One human step: run \`claude /login\`, then re-spawn the lane." >&2
   exit 3

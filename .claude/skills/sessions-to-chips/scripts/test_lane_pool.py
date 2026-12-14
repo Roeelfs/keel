@@ -74,6 +74,28 @@ class PickTests(unittest.TestCase):
         self.assertEqual((runtime, pool), ("claude", "claude"))
         self.assertEqual(reason, "fallback: codex unmeasured, claude unmeasured")
 
+    def test_credits_about_to_expire_go_before_codex_nearest_renewal_first(self):
+        doc = {"codex": codex(5), "claude": accounts(("a", 10, 90)),
+               "credits": [{"account": "x", "days_left": 4.0}, {"account": "y", "days_left": 1.5}]}
+        runtime, pool, reason = lane_pool.pick(doc)
+        self.assertEqual((runtime, pool), ("claude", "credits:y"))
+        self.assertEqual(reason, "api credits first: credits:y expire in 1.5 days")
+
+    def test_other_credits_wait_for_codex_and_go_before_the_plan_login(self):
+        credits = [{"account": "x", "days_left": 20}]
+        claude = accounts(("a", 10, 90))
+        self.assertEqual(lane_pool.pick({"codex": codex(5), "claude": claude, "credits": credits})[1], "codex")
+        for reading in (codex(100), None):
+            with self.subTest(codex=reading):
+                got = lane_pool.pick({"codex": reading, "claude": claude, "credits": credits})
+                self.assertEqual(got[:2], ("claude", "credits:x"))
+
+    def test_bad_credit_entries_are_ignored(self):
+        bad = [{"account": "a@example.invalid", "days_left": 1}, {"account": "x"}, {"days_left": 1}, "x", None,
+               {"account": "x", "days_left": -1}]
+        for credits in (bad, "x", None):
+            self.assertEqual(lane_pool.pick({"codex": codex(5), "credits": credits})[1], "codex")
+
     def test_unknown_stale_or_malformed_codex_reading_is_unmeasured(self):
         for c in (codex(-1, verdict="unknown"), codex(90, stale=True), codex("90"), codex(True),
                   {"verdict": "ok"}, "90", []):
