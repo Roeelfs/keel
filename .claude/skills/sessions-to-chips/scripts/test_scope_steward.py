@@ -107,6 +107,30 @@ class Wip(Base):
         self.registry([entry(program="Display Name", map="T-MAP")])
         self.assertEqual(self.run_ss()[0], 1)
 
+    def test_parking_identifies_a_worker_bound_scenario_ticket(self):
+        active = binding("T-ACC")
+        second_worker = {**active["carriers"][0], "id": "signup-worker-2"}
+        active = {**active, "carriers": [*active["carriers"], second_worker]}
+        self.manifest([active, binding("T-SUPPORT")])
+        self.manifest([binding("T-BOUND", "founder")], slug="old", absorbed_by="demo",
+                      map={"issue": "T-OLD-MAP"})
+        self.registry([entry(map="T-MAP"),
+                       entry("green", id="next", ticket="T-NEXT", program="old",
+                             unblocks=["T-READY", "T-BOUND", "T-MAP", "T-OLD-MAP"]),
+                       entry("green", id="unrelated", ticket="T-OTHER", program="other")])
+        rc, out = self.run_ss()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.splitlines()[0], "scope: OK demo: acceptance red (install), 1 in flight")
+        self.assertEqual(ss.parking_candidates("demo", self.programs), {"T-NEXT", "T-READY"})
+
+    def test_parking_refuses_zero_or_multiple_active_scenarios(self):
+        self.registry([entry(), entry("green", id="next", ticket="T-NEXT", unblocks=["T-READY"])])
+        for tickets in (["T-SUPPORT"], ["T-ACC", "T-NEXT"], ["T-ACC", "T-READY"]):
+            with self.subTest(tickets=tickets):
+                self.manifest([binding(ticket) for ticket in tickets])
+                with self.assertRaises(ss.CannotCheck):
+                    ss.parking_candidates("demo", self.programs)
+
     def test_parking_uses_folded_workers_and_refuses_folded_carriers(self):
         self.manifest([binding("T-1")], slug="old", absorbed_by="demo")
         self.registry([entry(unblocks=["T-1"]), entry("green", id="next", ticket="T-2")])

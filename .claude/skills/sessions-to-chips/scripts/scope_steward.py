@@ -145,11 +145,15 @@ def owned(entries, family):
     return [e for e in entries if e["program"].casefold() in names or e.get("map") in maps]
 
 
+def worker_tickets(family):
+    maps = {_map_issue(m) for m in family.values()}
+    return {b["ticket"] for m in family.values() for b in m.get("bindings") or []
+            if b["ticket"] not in maps and any(c.get("type") in WORKERS for c in b.get("carriers") or [])}
+
+
 def features(family, entries):
-    """Tickets of open bindings with a worker carrier, less the map issues and the acceptance scripts' tickets."""
-    skip = {_map_issue(m) for m in family.values()} | {e.get("ticket") for e in entries}
-    return sorted({b["ticket"] for m in family.values() for b in m.get("bindings") or []
-                   if b["ticket"] not in skip and any(c.get("type") in WORKERS for c in b.get("carriers") or [])})
+    """The plain gate excludes the acceptance scripts' own tickets from its worker count."""
+    return sorted(worker_tickets(family) - {e.get("ticket") for e in entries})
 
 
 def _retired(family, programs):
@@ -241,12 +245,17 @@ def parking_candidates(slug, programs=None):
     entries, _ = load_registry(list(family.values()), proof=True)
     _prove_links(entries)
     mine = owned(entries, family)
-    flight = features(family, mine)
-    if family[slug].get("absorbed_by") or not any(e["status"] == "red" for e in mine) or len(flight) != 1:
+    workers = worker_tickets(family)
+    # A bound scenario ticket directly identifies its feature. With only indirect links,
+    # require a single worker ticket so unrelated work cannot make the proof ambiguous.
+    direct = any(e.get("ticket") in workers for e in mine)
+    if (family[slug].get("absorbed_by") or not any(e["status"] == "red" for e in mine)
+            or (not direct and len(workers) != 1)):
         raise CannotCheck("scope parking requires a red acceptance entry and exactly one feature in flight")
-    active = [e for e in mine if flight[0] in scenario_tickets(e)]
+    active = [e for e in mine if workers & scenario_tickets(e)]
     if len(active) != 1:
-        raise CannotCheck(f"acceptance registry does not identify one scenario for active ticket {flight[0]}")
+        tickets = ", ".join(sorted(workers))
+        raise CannotCheck(f"acceptance registry does not identify one scenario for active tickets: {tickets}")
     outside = set().union(*(scenario_tickets(e) for e in mine if e is not active[0]))
     bound = {b["ticket"] for m in family.values() for b in m.get("bindings") or []}
     return outside - scenario_tickets(active[0]) - bound - {_map_issue(m) for m in family.values()}
