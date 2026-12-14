@@ -1169,6 +1169,9 @@ def cmd_check_report(a):
         for i in ids:
             if i and not re.search(r"(?<![A-Za-z0-9-])" + re.escape(i) + r"(?![A-Za-z0-9])", text):
                 errors.append(f"lane {label} reports every finding and hand-off: id {i} is missing from review-report.md")
+    rnd = int((read_json(run / "state.json") or {}).get("round") or 1)
+    if rnd >= 2 and not re.search(r"^#+\s*Review round:\s*" + str(rnd) + r"\b", text, re.M):
+        errors.append(f"this is review round {rnd}: the header needs '### Review round: {rnd}' and the '### Spec delta:' line")
     leftovers = find_placeholders(text)
     if leftovers:
         errors.append(f"review-report.md has unfilled placeholders {sorted(set(leftovers))}")

@@ -11,6 +11,14 @@ and, at tier critical, a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row with owner a
 at standard/critical (and light with a runtime path) a `### Follow-on dispositions` table where every row has
 evidence and one disposition, PARALLEL-TICKET/DEFER rows a tracker id, DEFER rows a trigger; a `### Unknowns`
 row with probe, time-box and blocked ship for every PROBE; a recommended answer on every founder decision owed.
+Completion rules (standard/critical): a `### Done scenario:` header line; a `### Cut list` with at least one
+`- <item> -> <tracker id | dropped>` line; Carried obligations rows with Scope `NOW`/`FOLLOW-UP` and a Repro
+(file:line plus a probe command or failing test) on every NOW finding row, at most 5 NOW rows unless a
+`### Cap override:` line quotes a founder ruling, a CRITICAL never FOLLOW-UP, and no deferral phrase (`at bake`,
+`during bake`, `post-deploy will confirm`, `verify in prod`, `confirm live`) in a NOW row's Proof or Repro except
+the POST-DEPLOY BAKE row. A re-review (`### Review round:` 2 or more) carries the `### Spec delta:` line; growth over
+twice the deletions with no NOW item added says `scope-growth` and is a founder decision owed. Where
+primitive-reuse-auditor ran, a `### Primitive map` table.
 
 Severity vocabulary: CRITICAL (security, data loss, compliance, rollback safety; block ship) / MAJOR
 (correctness, availability, contract break; fix before release) / MINOR (performance, cosmetic, edge
@@ -26,6 +34,9 @@ CRITICAL keeps its severity (downgrade guard). Never inject EC/Sec/Obs/DRIFT tab
 ## Spec Review — Final Report
 
 ### Spec: <filename>
+### Done scenario: <verbatim from the Why block: the command or test path, the environment/fixture, the expected terminal state>
+### Review round: <n, from the writer's brief>
+### Spec delta: +<A>/-<D> lines, <N> NOW items added<; " — scope-growth" when A > 2xD and N is 0> (re-reviews only)
 ### Profile: <full | standard | light | hotfix> (tier <critical | standard | light | hotfix>) — runtime path: <touched runtime or portal path | none> — dropped lanes: <none | list, each `SKIPPED (gate: <reason>)`>
 ### Lane plan: <the block the pipeline gave you, verbatim: tier, planned vs ran lane counts, advisory budget, manifest files, per-lane reasons>
 ### Lane manifest
@@ -169,6 +180,14 @@ it is not severity-ranked against defects:
 - [BUILD / KEEP-OWNED] — <which tripwire disqualified adoption: boundary-flattening / live-subsystem-duplication / regulated-data-upstream / buys-nothing> ; scope any vendor to <the surface your stack physically cannot reach>
 - [GATE] — substrate swap must land as a gated spike with a measured cost bake + adapter seam
 
+### Primitive map (from the Primitive-Reuse Auditor — every tier it ran)
+One row per capability the spec needs. REUSE/EXTEND name the existing primitive with a file:line; NEW states why
+no existing primitive can express it (a NEW without a reason is a MAJOR "parallel architecture" finding above).
+
+| Capability | Existing primitive (file:line) | Verdict | Reason if NEW |
+|---|---|---|---|
+| <what the spec needs> | <path>:<line> <name> | REUSE / EXTEND / NEW | <why nothing existing expresses it, NEW only> |
+
 ### Coexistence / Contract-Copy Findings (from Cutover Architect — when dispatched)
 Its CRITICAL rows (a contract left at ≥2 hand-maintained representations with no
 gate-invoked parity instrument; a new plane/profile/twin with no named shared owner) are
@@ -218,6 +237,11 @@ Kept in its own section on purpose — elevation suggestions are NOT severity-ra
 1. <what was changed and why>
 ...
 
+### Cut list
+What the smallest working feature explicitly does NOT include (standard/critical; at least one line). Each line
+names the deferred item and where it goes:
+- <deferred item> -> <tracker id | dropped>
+
 ### Follow-on dispositions
 The completeness-reviewer's section H census ("this spec merged 30 days ago and more missions were needed: name
 them"), one row per evidence-backed candidate. Disposition: `IN` (spec amended now), `PARALLEL-TICKET` (filed and
@@ -259,13 +283,18 @@ Tier rows: `standard` with runtime or portal behavior adds a PRE-MERGE DRIVE row
 real auth; backend: staging/test-org probe of the changed seam; interaction UI: a browser scenario);
 `critical` adds a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row. Drive, bake and owed rows need an owner
 and a close-by date (YYYY-MM-DD). The build PR reproduces this table with each row's receipt.
-A `FOLLOW-UP` finding (SKILL.md Step 5c: hardening off the working-feature path, never a CRITICAL) takes Proof `follow-up: <ticket id>` and is not a build obligation. Omit the section only when no finding survived and the tier is not critical.
+Scope (standard/critical): `NOW` only with a Repro, a file:line anchor plus a probe command or failing test showing
+the done scenario fails without the fix; without one the finding is `FOLLOW-UP`, or an Unknowns PROBE if it might
+block the done scenario. A `FOLLOW-UP` finding (SKILL.md Step 5c: hardening off the working-feature path, never a
+CRITICAL; an unfalsified security/data-loss CRITICAL still needs its Repro) takes Proof `follow-up: <ticket id>` and
+is not a build obligation. At most 5 NOW finding rows; more needs a `### Cap override: <founder ruling, quoted>` line
+under the table. Omit the section only when no finding survived and the tier is not critical.
 
-| ID | Obligation | Proof | Owner | Close-by |
-|---|---|---|---|---|
-| F-1, EC-3 | <what must be true in the build> | test: `<test name>` | - | - |
-| Obs-2 | <the instrumentation the build owes> | probe: `<command>` | - | - |
-| UX-1 | <the stated interaction acceptance line> | drive: <browser scenario> | <owner> | <YYYY-MM-DD> |
-| PRE-MERGE DRIVE | <the changed seam> | drive: <preview / staging probe / browser scenario> | <owner> | <YYYY-MM-DD> |
-| POST-DEPLOY BAKE | <the live signal watched> | bake: <metric/alarm and window> | <owner> | <YYYY-MM-DD> |
+| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |
+|---|---|---|---|---|---|---|
+| F-1, EC-3 | <what must be true in the build> | NOW | test: `<test name>` | <path>:<line>; test `<test name>` fails today | - | - |
+| Obs-2 | <the hardening the build does not owe> | FOLLOW-UP | follow-up: <ticket id> | - | - | - |
+| UX-1 | <the stated interaction acceptance line> | NOW | drive: <browser scenario> | - | <owner> | <YYYY-MM-DD> |
+| PRE-MERGE DRIVE | <the changed seam> | NOW | drive: <preview / staging probe / browser scenario> | - | <owner> | <YYYY-MM-DD> |
+| POST-DEPLOY BAKE | <the live signal watched> | NOW | bake: <metric/alarm and window> | - | <owner> | <YYYY-MM-DD> |
 ```

@@ -113,9 +113,12 @@ def carried_rows(body):
     return (rows[0], rows[1:]) if rows else ([], [])
 
 
-def carried_errors(text, surviving_ids):
+def carried_errors(text, surviving_ids, severity=None):
     """P1/P3: every surviving CRITICAL/MAJOR id sits in a carried row with a named proof; a drive, bake or
-    owed proof names an owner and a close-by date; a critical-tier report carries both boundary rows."""
+    owed proof names an owner and a close-by date; a critical-tier report carries both boundary rows.
+    S1: at standard/critical each row is Scope NOW or FOLLOW-UP; a NOW finding row needs a Repro; at most
+    NOW_CAP NOW rows without a founder cap override; a CRITICAL is never FOLLOW-UP; a NOW proof never defers."""
+    severity = severity or {}
     critical = re.search(r"\(tier critical\)", text, re.IGNORECASE) is not None
     rt = re.search(r"\(tier standard\)[^\n]*?runtime path:\s*([^\n;—]+)", text, re.IGNORECASE)
     standard_runtime = rt is not None and rt.group(1).strip().strip("`<>").lower() not in ("", "none", "n/a")
@@ -126,13 +129,22 @@ def carried_errors(text, surviving_ids):
         what = f"SURVIVING CRITICAL/MAJOR finding(s) present ({', '.join(surviving_ids)})" if surviving_ids else "tier critical or a standard-tier runtime path"
         return [f"{what} but no '## Carried obligations' section exists."]
     header, rows = carried_rows(body)
-    col = {name: next((i for i, h in enumerate(header) if name in h.lower()), None) for name in ("proof", "owner", "close-by")}
+    col = {name: next((i for i, h in enumerate(header) if name in h.lower()), None) for name in ("proof", "owner", "close-by", "scope", "repro")}
     if col["proof"] is None:
-        return ["'## Carried obligations' needs a table with a Proof column (| ID | Obligation | Proof | Owner | Close-by |)."]
+        return ["'## Carried obligations' needs a table with a Proof column (| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |)."]
     cell = lambda r, k: r[col[k]] if col[k] is not None and col[k] < len(r) else ""
     errors = []
+    scoped = col["scope"] is not None
+    if full_tier(text) and rows and (not scoped or col["repro"] is None):
+        errors.append("tier standard/critical: '## Carried obligations' needs Scope (NOW|FOLLOW-UP) and Repro columns "
+                      "(| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |)")
     listed = set()
+    now_rows = []
     for r in rows:
+        if scoped:
+            errors += scope_errors(r, cell, severity)
+            if cell(r, "scope").upper().startswith("NOW") and CARRIED_ID_RE.search(" | ".join(r)):
+                now_rows.append(r[0])
         row_text = " | ".join(r)
         listed |= set(CARRIED_ID_RE.findall(row_text))
         proof = cell(r, "proof")
@@ -143,6 +155,10 @@ def carried_errors(text, surviving_ids):
         boundary = DRIVE in row_text.upper() or BAKE in row_text.upper() or "owed" in proof.lower()
         if boundary and (cell(r, "owner").lower() in EMPTY_CELLS or not DATE_RE.search(cell(r, "close-by"))):
             errors.append(f"carried row '{r[0]}' is a drive, bake or owed proof without an owner and a close-by date (YYYY-MM-DD)")
+    if len(now_rows) > NOW_CAP and not cap_override(text):
+        errors.append(f"'## Carried obligations' has {len(now_rows)} NOW rows, over the cap of {NOW_CAP}: grill the founder for a "
+                      "cut decision (recommended answer first), re-tag the rest FOLLOW-UP, or quote the founder ruling on a "
+                      "'### Cap override: <founder ruling>' line")
     missing = [i for i in surviving_ids if i not in listed]
     if missing:
         errors.append("'## Carried obligations' is missing: " + ", ".join(missing) + " (each surviving CRITICAL/MAJOR id needs a table row).")
@@ -152,6 +168,142 @@ def carried_errors(text, surviving_ids):
                 errors.append(f"tier critical: '## Carried obligations' needs a '{need}' row with owner and close-by date")
     if standard_runtime and not any(DRIVE in " | ".join(r).upper() for r in rows):
         errors.append(f"tier standard with a runtime path: '## Carried obligations' needs a '{DRIVE}' row with owner and close-by date")
+    return errors
+
+
+TIER_RE = re.compile(r"\(tier (critical|standard|light|hotfix)\)", re.IGNORECASE)
+NOW_CAP = 5
+CAP_OVERRIDE_RE = re.compile(r"^#+\s*Cap override:\s*(\S.*)$", re.MULTILINE | re.IGNORECASE)
+ANCHOR_RE = re.compile(r"(?:[\w.-]+/)*[\w.-]+\.\w+:\d+")
+REPRO_ACTION_RE = re.compile(r"`[^`]+`|\b(?:test|probe)\b", re.IGNORECASE)
+DEFERRAL_RE = re.compile(r"at bake|during bake|post-deploy will confirm|verify in prod|confirm live", re.IGNORECASE)
+
+
+def tier_of(text):
+    m = TIER_RE.search(text)
+    return m.group(1).lower() if m else None
+
+
+def full_tier(text):
+    """Standard and critical reports carry the done scenario, the cut list and the Scope/Repro columns."""
+    return tier_of(text) in ("standard", "critical")
+
+
+def cap_override(text):
+    m = CAP_OVERRIDE_RE.search(text)
+    return m is not None and "founder" in m.group(1).lower()
+
+
+def scope_errors(r, cell, severity):
+    """S1/S5: one carried row's Scope, Repro and deferral rules."""
+    row_text = " | ".join(r)
+    if DRIVE in row_text.upper() or BAKE in row_text.upper():
+        return []
+    scope = cell(r, "scope").strip().upper()
+    ids = CARRIED_ID_RE.findall(row_text)
+    if scope not in ("NOW", "FOLLOW-UP"):
+        return [f"carried row '{r[0]}' needs Scope NOW or FOLLOW-UP, got {cell(r, 'scope')!r}"]
+    if scope == "FOLLOW-UP":
+        crit = [i for i in ids if severity.get(i) == "CRITICAL"]
+        errors = [f"carried row '{r[0]}' tags CRITICAL {', '.join(crit)} FOLLOW-UP: a surviving CRITICAL is NOW, never downgraded"] if crit else []
+        if not cell(r, "proof").lower().startswith("follow-up"):
+            errors.append(f"carried row '{r[0]}' is FOLLOW-UP: its Proof is 'follow-up: <ticket id>'")
+        return errors
+    errors = []
+    repro = cell(r, "repro")
+    if ids and not (ANCHOR_RE.search(repro) and REPRO_ACTION_RE.search(repro)):
+        errors.append(f"carried row '{r[0]}' is NOW with no Repro (a file:line anchor plus a probe command or failing test "
+                      "showing the done scenario fails without the fix): re-tag it FOLLOW-UP, or make it an Unknowns PROBE "
+                      f"if it might block the done scenario; got {repro!r}")
+    for name in ("proof", "repro"):
+        hit = DEFERRAL_RE.search(cell(r, name))
+        if hit:
+            errors.append(f"carried row '{r[0]}' defers its {name} ({hit.group(0)!r}): probe it before build "
+                          "(an Unknowns row), never at the bake")
+    return errors
+
+
+DONE_RE = re.compile(r"^#+\s*Done scenario:\s*(\S.*)$", re.MULTILINE | re.IGNORECASE)
+CUT_LINE_RE = re.compile(r"^[-*]\s+(?P<item>.+?)\s*(?:->|→)\s*(?P<target>\S.*)$")
+TRACKER_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def done_errors(text):
+    """S2: a standard/critical report carries its done scenario verbatim from the Why block."""
+    if full_tier(text) and not DONE_RE.search(text):
+        return ["tier standard/critical: the header needs '### Done scenario: <command or test path> on <env/fixture> -> <terminal state>'"]
+    return []
+
+
+def cut_list_errors(text, final=False):
+    """S3: a standard/critical report names what the smallest working feature does NOT include, and where each goes."""
+    if not full_tier(text):
+        return []
+    body = section_block(text, "Cut list")
+    if body is None:
+        return ["tier standard/critical: no '### Cut list' section (what the smallest working feature does NOT include)"]
+    lines = [l.strip() for l in body.splitlines() if re.match(r"^\s*[-*]\s+\S", l)]
+    if not lines:
+        return ["'### Cut list' has no lines: write '- <deferred item> -> <tracker id | dropped>'"]
+    errors = []
+    for line in lines:
+        m = CUT_LINE_RE.match(line)
+        target = m.group("target").strip().strip("`*") if m else ""
+        ok = bool(TRACKER_ID_RE.search(target)) or target.lower().startswith("dropped") or (not final and target.lower() == TO_FILE)
+        if not ok:
+            errors.append(f"cut list line {line!r} needs '-> <tracker id | dropped>'")
+    return errors
+
+
+ROUND_RE = re.compile(r"^#+\s*Review round:\s*(\d+)", re.MULTILINE | re.IGNORECASE)
+DELTA_RE = re.compile(r"^#+\s*Spec delta:\s*\+(?P<a>\d+)\s*/\s*-(?P<d>\d+)\s+lines?,\s*(?P<n>\d+)\s+NOW items?\s+added(?P<rest>.*)$",
+                      re.MULTILINE | re.IGNORECASE)
+
+
+def delta_errors(text):
+    """S4: a re-review states how the spec moved; growth with no NOW item is scope-growth, a founder decision."""
+    m = ROUND_RE.search(text)
+    if not m or int(m.group(1)) < 2:
+        return []
+    d = DELTA_RE.search(text)
+    if not d:
+        return [f"review round {m.group(1)}: the header needs '### Spec delta: +A/-D lines, N NOW items added'"]
+    a, dl, n = int(d.group("a")), int(d.group("d")), int(d.group("n"))
+    if a > 2 * dl and n == 0:
+        errors = [] if "scope-growth" in d.group("rest").lower() else [
+            f"spec delta +{a}/-{dl} with no NOW item added: the line must say 'scope-growth'"]
+        owed = section_block(text, "Founder decisions owed") or ""
+        if "scope-growth" not in owed.lower():
+            errors.append("scope-growth: list it as a '### Founder decisions owed' row (keep or cut the growth)")
+        return errors
+    return []
+
+
+PRIMITIVE_LANE_RE = re.compile(r"^\|\s*primitive-reuse-auditor\s*\|\s*(?:run|carried forward)", re.MULTILINE | re.IGNORECASE)
+PRIMITIVE_VERDICTS = ("REUSE", "EXTEND", "NEW")
+
+
+def primitive_map_errors(text):
+    """S7: where the primitive-reuse lane ran, the report carries its map; NEW needs a reason, REUSE/EXTEND an anchor."""
+    if not PRIMITIVE_LANE_RE.search(text):
+        return []
+    body = section_block(text, "Primitive map")
+    if body is None:
+        return ["primitive-reuse-auditor ran but no '### Primitive map' section exists"]
+    rows, col = table(body, "capability", "primitive", "verdict", "reason")
+    if col["verdict"] is None or col["primitive"] is None:
+        return ["'### Primitive map' needs | Capability | Existing primitive (file:line) | Verdict | Reason if NEW |"]
+    if not rows:
+        return ["'### Primitive map' has no rows"]
+    errors = []
+    for r in rows:
+        verdict = cell_of(r, col, "verdict").strip().upper()
+        if verdict not in PRIMITIVE_VERDICTS:
+            errors.append(f"primitive map row '{r[0]}' needs a verdict of REUSE/EXTEND/NEW, got {verdict!r}")
+        elif verdict == "NEW" and cell_of(r, col, "reason").lower() in EMPTY_CELLS:
+            errors.append(f"primitive map row '{r[0]}' is NEW with no reason no existing primitive can express it")
+        elif verdict != "NEW" and not ANCHOR_RE.search(cell_of(r, col, "primitive")):
+            errors.append(f"primitive map row '{r[0]}' is {verdict} with no file:line for the existing primitive")
     return errors
 
 
@@ -298,7 +450,8 @@ def validate(text, final=False):
         if id_has_verdict_elsewhere(rid, text)
         and not _id_verdict_is(rid, text, ("REFUTED",))
     )
-    failures += carried_errors(text, surviving_ids)
+    failures += carried_errors(text, surviving_ids, ids)
+    failures += done_errors(text) + cut_list_errors(text, final) + delta_errors(text) + primitive_map_errors(text)
 
     # F1/F3/F7: follow-on dispositions, unknowns with probes, founder decisions with a recommended answer.
     fo_errors, has_probe = follow_on_errors(text, final)

@@ -196,7 +196,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("CAPTURED", (PROMPTS_DIR / "live-evidence-auditor.md").read_text())
         self.assertIn("NEEDS-LIVE-EVIDENCE", (PROMPTS_DIR / "finding-falsifier.md").read_text())
         tpl = (SKILL_DIR / "report-template.md").read_text()
-        self.assertIn("| ID | Obligation | Proof | Owner | Close-by |", tpl)
+        self.assertIn("| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |", tpl)
 
     def test_codex_lanes_have_class_and_prompts(self):
         for e in MANIFEST["lanes"]:

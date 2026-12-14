@@ -59,6 +59,25 @@ def with_follow_on(report, block=FOLLOW_ON):
 
 CARRIED_OBS_ROW = "| Obs-1 | thread a correlation id end to end | test: `request_id_threads_through_worker` | - | - |\n"
 
+LEGACY_CARRIED = ("| ID | Obligation | Proof | Owner | Close-by |\n|---|---|---|---|---|\n" + CARRIED_OBS_ROW
+                  + "| F-1 | the spec-prose fix holds in the build | test: `rejects_max_plus_one` | - | - |\n")
+SCOPED_CARRIED = ("| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |\n|---|---|---|---|---|---|---|\n"
+                  "| Obs-1 | thread a correlation id end to end | NOW | test: `request_id_threads_through_worker` | services/worker/main.py:40, test `request_id_threads_through_worker` fails | - | - |\n"
+                  "| F-1 | the spec-prose fix holds in the build | NOW | test: `rejects_max_plus_one` | api/widget.py:10, probe `curl -s localhost/widget?n=101` returns 500 | - | - |\n")
+DONE_LINE = "### Done scenario: `pytest tests/e2e/test_widget.py` on the test org -> the widget row reaches status=done"
+CUT_LIST = "### Cut list\n- retention alarms -> TKT-12\n- bulk import -> dropped\n\n"
+DRIVE7 = "| PRE-MERGE DRIVE | staging probe of the changed seam | NOW | drive: `probe-seam.sh` against the test org | - | the author | 2026-11-12 |\n"
+BAKE7 = "| POST-DEPLOY BAKE | 24h error-rate parity | NOW | bake: alarm on the changed handler | - | the author | 2026-11-14 |\n"
+
+
+def tiered(head, report=PASSING_REPORT, follow_on=FOLLOW_ON):
+    """A standard/critical report: done scenario, cut list and the Scope/Repro carried table."""
+    r = report.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n" + head + "\n" + DONE_LINE)
+    return with_follow_on(r.replace(LEGACY_CARRIED, SCOPED_CARRIED), follow_on + CUT_LIST)
+
+
+STD = "### Profile: standard (tier standard) — runtime path: none"
+
 
 def strip_falsifier_line(text):
     return "\n".join(
@@ -128,36 +147,34 @@ class ValidateReviewReportTests(unittest.TestCase):
         self.assertTrue(any("no backlog ticket id" in f for f in vrr.validate(bare)[1]))
 
     def test_critical_tier_needs_a_drive_and_a_bake_row_with_owner_and_date(self):
-        report = with_follow_on(PASSING_REPORT.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n### Profile: full (tier critical)"))
+        report = tiered("### Profile: full (tier critical)")
         failures = vrr.validate(report)[1]
         self.assertTrue(any("PRE-MERGE DRIVE" in f for f in failures) and any("POST-DEPLOY BAKE" in f for f in failures))
-        rows = ("| PRE-MERGE DRIVE | staging probe of the changed seam | drive: `probe-seam.sh` against the test org | the author | 2026-11-12 |\n"
-                "| POST-DEPLOY BAKE | 24h error-rate parity | bake: alarm on the changed handler | the author | 2026-11-14 |\n")
+        rows = DRIVE7 + BAKE7
         self.assertTrue(vrr.validate(report + rows)[0], vrr.validate(report + rows)[1])
         undated = report + rows.replace("2026-11-14", "after deploy")
         self.assertTrue(any("close-by date" in f for f in vrr.validate(undated)[1]))
 
     def test_standard_tier_runtime_path_needs_a_drive_row(self):
-        head = "## Spec Review — Final Report\n### Profile: standard (tier standard) — runtime path: services/api/handler"
-        report = with_follow_on(PASSING_REPORT.replace("## Spec Review — Final Report", head))
+        head = "### Profile: standard (tier standard) — runtime path: services/api/handler"
+        report = tiered(head)
         self.assertTrue(any("PRE-MERGE DRIVE" in f for f in vrr.validate(report)[1]))
-        row = "| PRE-MERGE DRIVE | staging probe of the changed seam | drive: `probe-seam.sh` against the test org | the author | 2026-11-12 |\n"
-        self.assertTrue(vrr.validate(report + row)[0], vrr.validate(report + row)[1])
-        none = with_follow_on(PASSING_REPORT.replace("## Spec Review — Final Report", head.replace("services/api/handler", "none")))
+        self.assertTrue(vrr.validate(report + DRIVE7)[0], vrr.validate(report + DRIVE7)[1])
+        none = tiered(head.replace("services/api/handler", "none"))
         self.assertFalse(any("PRE-MERGE DRIVE" in f for f in vrr.validate(none)[1]))
 
     def test_follow_on_section_required_where_the_census_runs(self):
-        std = PASSING_REPORT.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n### Profile: standard (tier standard) — runtime path: none")
+        std = tiered(STD, follow_on="")
         self.assertTrue(any("Follow-on dispositions" in f for f in vrr.validate(std)[1]))
-        self.assertTrue(vrr.validate(with_follow_on(std))[0], vrr.validate(with_follow_on(std))[1])
+        self.assertTrue(vrr.validate(tiered(STD))[0], vrr.validate(tiered(STD))[1])
         light = PASSING_REPORT.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n### Profile: light (tier light) — runtime path: none")
         self.assertFalse(any("Follow-on" in f for f in vrr.validate(light)[1]))
         light_rt = light.replace("runtime path: none", "runtime path: services/api")
         self.assertTrue(any("Follow-on dispositions" in f for f in vrr.validate(light_rt)[1]))
         empty = "### Follow-on dispositions\n| # | Candidate | Class | Evidence | Disposition | Tracker | Trigger |\n|---|---|---|---|---|---|---|\n\n"
-        self.assertTrue(any("no rows" in f for f in vrr.validate(with_follow_on(std, empty))[1]))
+        self.assertTrue(any("no rows" in f for f in vrr.validate(tiered(STD, follow_on=empty))[1]))
         receipt = empty + "no candidates: classes 1-6 checked, all N/A\n\n"
-        self.assertTrue(vrr.validate(with_follow_on(std, receipt))[0])
+        self.assertTrue(vrr.validate(tiered(STD, follow_on=receipt))[0])
 
     def test_follow_on_rows_need_disposition_evidence_tracker_and_trigger(self):
         def fails(row):
@@ -226,6 +243,96 @@ class ValidateReviewReportTests(unittest.TestCase):
             )
             self.assertEqual(r_bad.returncode, 1)
             self.assertIn("FAIL", r_bad.stdout)
+
+class CompletionRuleTests(unittest.TestCase):
+    """S1-S7: the review produces completion (done scenario, capped NOW with repros, cut list), not scope."""
+
+    def errs(self, report):
+        return vrr.validate(report)[1]
+
+    def test_tiered_report_passes(self):
+        self.assertEqual(self.errs(tiered(STD)), [])
+
+    def test_done_scenario_required_at_standard_and_critical(self):
+        self.assertTrue(any("Done scenario" in f for f in self.errs(tiered(STD).replace(DONE_LINE + "\n", ""))))
+        self.assertFalse(any("Done scenario" in f for f in self.errs(PASSING_REPORT)), "light/untiered reports need none")
+
+    def test_scope_and_repro_columns_required_at_standard(self):
+        legacy = tiered(STD).replace(SCOPED_CARRIED, LEGACY_CARRIED)
+        self.assertTrue(any("Scope (NOW|FOLLOW-UP) and Repro" in f for f in self.errs(legacy)))
+
+    def test_now_row_needs_a_repro_with_an_anchor_and_a_probe(self):
+        bare = tiered(STD).replace("services/worker/main.py:40, test `request_id_threads_through_worker` fails", "-")
+        self.assertTrue(any("NOW with no Repro" in f for f in self.errs(bare)))
+        no_anchor = tiered(STD).replace("services/worker/main.py:40, ", "")
+        self.assertTrue(any("NOW with no Repro" in f for f in self.errs(no_anchor)))
+
+    def test_scope_must_be_now_or_follow_up(self):
+        self.assertTrue(any("needs Scope NOW or FOLLOW-UP" in f for f in self.errs(tiered(STD).replace("| NOW | test: `rejects", "| LATER | test: `rejects"))))
+
+    def test_critical_is_never_follow_up(self):
+        row = "| F-1 | the spec-prose fix holds in the build | FOLLOW-UP | follow-up: TKT-4 | - | - | - |\n"
+        report = tiered(STD).replace(SCOPED_CARRIED.splitlines(True)[-1], row)
+        self.assertTrue(any("never downgraded" in f for f in self.errs(report)))
+
+    def test_follow_up_major_with_ticket_passes(self):
+        report = tiered(STD).replace("| F-1 | the spec-prose fix holds in the build | NOW | test: `rejects_max_plus_one` | api/widget.py:10, probe `curl -s localhost/widget?n=101` returns 500 | - | - |\n",
+                                     "| UX-1 | hardening copy | FOLLOW-UP | follow-up: TKT-4 | - | - | - |\n| F-1 | fix holds | NOW | test: `t` | api/widget.py:10, test `t` | - | - |\n")
+        self.assertEqual(self.errs(report), [])
+        self.assertTrue(any("is FOLLOW-UP: its Proof" in f for f in self.errs(report.replace("follow-up: TKT-4", "test: `x`"))))
+
+    def test_now_rows_capped_at_five_unless_founder_override(self):
+        extra = "".join(f"| EC-{i} | ob {i} | NOW | test: `t{i}` | api/x.py:{i}, test `t{i}` | - | - |\n" for i in range(2, 7))
+        report = tiered(STD).replace(SCOPED_CARRIED, SCOPED_CARRIED + extra)
+        self.assertTrue(any("over the cap of 5" in f for f in self.errs(report)))
+        self.assertTrue(any("over the cap of 5" in f for f in self.errs(report + "\n### Cap override: seven is fine\n")),
+                        "an override that quotes no founder ruling is refused")
+        ok = report + "\n### Cap override: founder 2026-12-14: \"all seven block the first install\"\n"
+        self.assertFalse(any("over the cap" in f for f in self.errs(ok)))
+
+    def test_now_proof_rejects_deferral_phrases_except_the_bake_row(self):
+        for phrase in ("at bake", "during bake", "post-deploy will confirm", "verify in prod", "Confirm live"):
+            report = tiered(STD).replace("test: `rejects_max_plus_one`", f"test: `rejects_max_plus_one`, {phrase}")
+            self.assertTrue(any("defers its proof" in f for f in self.errs(report)), phrase)
+        bake = tiered("### Profile: full (tier critical)") + DRIVE7 + BAKE7.replace("bake: alarm", "bake: confirm live alarm")
+        self.assertEqual(self.errs(bake), [])
+
+    def test_cut_list_required_with_a_destination_per_line(self):
+        self.assertTrue(any("no '### Cut list'" in f for f in self.errs(tiered(STD).replace(CUT_LIST, ""))))
+        self.assertTrue(any("has no lines" in f for f in self.errs(tiered(STD).replace(CUT_LIST, "### Cut list\n\n"))))
+        self.assertTrue(any("needs '-> <tracker id | dropped>'" in f for f in self.errs(tiered(STD).replace("-> TKT-12", "-> later"))))
+        to_file = tiered(STD).replace("-> TKT-12", "-> to-file")
+        self.assertEqual(self.errs(to_file), [])
+        self.assertTrue(any("cut list line" in f for f in vrr.validate(to_file, final=True)[1]))
+
+    def test_re_review_needs_a_spec_delta_line(self):
+        r2 = tiered(STD).replace(DONE_LINE, DONE_LINE + "\n### Review round: 2")
+        self.assertTrue(any("Spec delta" in f for f in self.errs(r2)))
+        self.assertEqual(self.errs(r2.replace("### Review round: 2", "### Review round: 2\n### Spec delta: +12/-10 lines, 0 NOW items added")), [])
+        self.assertEqual(self.errs(r2.replace("### Review round: 2", "### Review round: 2\n### Spec delta: +40/-3 lines, 1 NOW items added")), [])
+        self.assertFalse(any("Spec delta" in f for f in self.errs(tiered(STD))), "round 1 needs none")
+
+    def test_scope_growth_needs_the_marker_and_a_founder_decision(self):
+        r2 = tiered(STD).replace(DONE_LINE, DONE_LINE + "\n### Review round: 3\n### Spec delta: +40/-3 lines, 0 NOW items added")
+        failures = self.errs(r2)
+        self.assertTrue(any("must say 'scope-growth'" in f for f in failures) and any("Founder decisions owed" in f for f in failures))
+        marked = r2.replace("0 NOW items added", "0 NOW items added — scope-growth")
+        owed = "### Founder decisions owed\n| D-ID | Decision | Recommended answer | Blocks |\n|---|---|---|---|\n| D-1 | scope-growth: keep +40 lines? | cut to the done scenario | spec merge |\n\n"
+        self.assertEqual(self.errs(marked.replace("## Carried obligations", owed + "## Carried obligations")), [])
+
+    def test_primitive_map_required_where_the_lane_ran(self):
+        lane = "| primitive-reuse-auditor | run | codex-dispatch / class verify |\n"
+        report = tiered(STD) + "\n### Lane manifest\n| Lane | Status | Agent / model |\n|---|---|---|\n" + lane
+        self.assertTrue(any("no '### Primitive map'" in f for f in self.errs(report)))
+        pm = ("### Primitive map\n| Capability | Existing primitive (file:line) | Verdict | Reason if NEW |\n|---|---|---|---|\n"
+              "| claim lease | src/leases/lease.py:12 | REUSE | - |\n| rotation hook | - | NEW | no hook runs on credential rotation today |\n\n")
+        good = report.replace("### Cut list", pm + "### Cut list")
+        self.assertEqual(self.errs(good), [])
+        self.assertTrue(any("NEW with no reason" in f for f in self.errs(good.replace("no hook runs on credential rotation today", "-"))))
+        self.assertTrue(any("no file:line" in f for f in self.errs(good.replace("src/leases/lease.py:12", "the lease module"))))
+        skipped = report.replace("| run |", "| SKIPPED (gate: lanePlan drop) |")
+        self.assertFalse(any("Primitive map" in f for f in self.errs(skipped)))
+
 
 class FalsifierCapTests(unittest.TestCase):
     def failures(self, aside):

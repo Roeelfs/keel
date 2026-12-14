@@ -53,6 +53,10 @@ def gates(**fired):
     return {g: {"run": g in fired, "reason": (fired[g] + " (apps/x/y.ts:1)") if g in fired else "n/a"} for g in MANIFEST["gates"]}
 
 
+CONTEXT = ("Goal: g\nTrigger: t\nTarget outcome: o\nScope boundaries: s\nSmallest working feature: f\n"
+           "Done scenario: `pytest tests/e2e/test_f.py` on the test org -> the row reaches status=done\n")
+
+
 def new_run(tmp, tier="standard", name="run", spec=SPEC_V1, fired=None, repo="cynap-monorepo-next", add=(), **scope):
     run, root = Path(tmp) / name, Path(tmp) / "root"
     root.mkdir(exist_ok=True)
@@ -64,7 +68,7 @@ def new_run(tmp, tier="standard", name="run", spec=SPEC_V1, fired=None, repo="cy
     for d in ("inputs", "envelopes", "lanes", "codex", "prompts", "falsifiers"):
         (run / d).mkdir(parents=True, exist_ok=True)
     (run / "inputs" / "root.txt").write_text(str(root))
-    (run / "inputs" / "context.md").write_text("Goal: g\nTrigger: t\nTarget outcome: o\nScope boundaries: s\n")
+    (run / "inputs" / "context.md").write_text(CONTEXT)
     (run / "inputs" / "why-gate.json").write_text(json.dumps({"status": "skipped", "reason": "test fixture: the Why gate has its own tests"}))
     return run, root
 
@@ -731,6 +735,36 @@ class DeltaReviewTests(unittest.TestCase):
             for label in ("legal-auditor", "codex-adversarial"):
                 self.assertIn("Audit the whole current spec", run_dir.delta_block(run, label))
 
+    def test_rereview_counts_rounds_and_a_third_needs_a_founder_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.prior_run(tmp)
+            r2, _ = new_run(tmp, name="r2", spec=SPEC_V2)
+            rc, out = prepare(r2, root, "--prior", str(prior))
+            self.assertEqual(rc, 0, out)
+            st = stage.load_state(r2)
+            self.assertEqual(st["round"], 2)
+            added = sum(1 for l in (r2 / "inputs" / "spec.delta.diff").read_text().splitlines() if l.startswith("+") and not l.startswith("+++"))
+            self.assertEqual(st["specDelta"]["added"], added)
+            self.assertTrue(any("review round 2" in n for n in out["notes"]))
+            (r2 / "inputs" / "spec.snapshot.md").write_text(SPEC_V2)
+            r3, _ = new_run(tmp, name="r3", spec=SPEC_V1)
+            rc, out = prepare(r3, root, "--prior", str(r2))
+            self.assertEqual((rc, out["hardStop"], out["hardStopReasons"], out["round"]), (1, True, ["round-cap"], 3))
+            self.assertIn("--founder-cut", out["required"])
+            self.assertEqual(prepare(r3, root, "--prior", str(r2), "--founder-cut", "  ")[1]["errors"], ["--founder-cut needs the founder's words"])
+            rc, out = prepare(r3, root, "--prior", str(r2), "--founder-cut", "cut to the install path only")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual((stage.load_state(r3)["round"], stage.load_state(r3)["founderCut"]), (3, "cut to the install path only"))
+
+    def test_an_archive_without_a_round_counter_is_round_one_or_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old"
+            old.mkdir()
+            (old / "state.json").write_text(json.dumps({"prior": None}))
+            self.assertEqual(stage.review_round(old), 2)
+            (old / "state.json").write_text(json.dumps({"prior": "/some/earlier/run"}))
+            self.assertEqual(stage.review_round(old), 3)
+
     def test_unseedable_prior_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
@@ -818,6 +852,9 @@ class SynthesizeTests(unittest.TestCase):
             self.assertEqual(run_dir.find_placeholders(brief), [])
             self.assertIn("Do not read this skill's scripts", brief)
             self.assertIn("dossier.md", brief, "no spend stop: ground truth stays an input")
+            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut list"', "| Scope | Proof | Repro |"):
+                self.assertIn(line, brief)
+            self.assertNotIn("### Spec delta:", brief, "round 1 has no delta")
             stop = {"total": 3, "claudeTotal": 3, "codexTotal": 0, "ratio": 1.9, "tokenCeiling": 2, "warn": True, "stop": True}
             lean, _ = stage.report_prompt(run, stage.load_plan(run), stage.load_state(run), stop,
                                           types.SimpleNamespace(spec="spec.md", investigation=""))
@@ -844,6 +881,15 @@ class SynthesizeTests(unittest.TestCase):
                 self.assertTrue((kept / name).is_file(), f"the archive holds {name}, so a later --prior can seed from it")
             self.assertEqual(json.loads((kept / "state.json").read_text())["archivePath"], str(kept))
             self.assertEqual(scall("mark-applied", "--run", str(run), "--ids", "F-1")[0], 0)
+            st = stage.load_state(run)
+            stage.save_state(run, {**st, "round": 2, "specDelta": {"added": 30, "deleted": 4}})
+            brief2, _ = stage.report_prompt(run, stage.load_plan(run), stage.load_state(run), stop, types.SimpleNamespace(spec="spec.md", investigation=""))
+            self.assertIn("### Spec delta: +30/-4 lines", brief2)
+            self.assertIn("scope-growth", brief2)
+            with mock.patch.dict("os.environ", {"SPEC_REVIEW_ARCHIVE": str(archive)}):
+                rc, out = scall("report-check", "--run", str(run))
+            self.assertEqual(rc, 1)
+            self.assertTrue(any("### Review round: 2" in e for e in out["errors"]), out)
             units = json.loads((kept / "merged.json").read_text())["units"]
             self.assertTrue(units[0]["applied"], "mark-applied after report-check reaches the archive too")
 
@@ -940,6 +986,19 @@ class WhyGateTests(unittest.TestCase):
             rc, out = why(run, "--docs-only", "only edits docs/runbooks")
             self.assertEqual((rc, out["whyGate"], out["skipReason"]), (0, "skipped", "docs-only spec: only edits docs/runbooks"))
             self.assertEqual(prepare(run, root)[0], 0)
+
+    def test_standard_run_without_a_done_scenario_is_refused_before_any_lane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = why_run(tmp)
+            (run / "inputs" / "context.md").write_text("Goal: g\nTrigger: t\nSmallest working feature: f\n")
+            for rc, out in (why(run), prepare(run, root)):
+                self.assertEqual(rc, 1)
+                self.assertIn("Done scenario:", out["errors"][0])
+            self.assertFalse((run / "prompts" / "why-gate.md").exists(), "no lane prompt before the refusal clears")
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = new_run(tmp, tier="light")
+            (run / "inputs" / "context.md").write_text("Goal: g\nTrigger: t\n")
+            self.assertEqual(stage.done_scenario_errors(run), [], "light needs no done scenario")
 
     def test_rereview_with_prior_needs_no_new_gate(self):
         with tempfile.TemporaryDirectory() as tmp:

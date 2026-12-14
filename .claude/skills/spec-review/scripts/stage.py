@@ -7,7 +7,8 @@ the deterministic work (init, lane prompts, envelope checks, merge validation, f
 ceiling, report brief) and prints ONE JSON object with the exact args of the next Workflow stage.
 
   why-gate       admission check, then the pre-flight Why gate: write the lane prompt (or record a skip); --check judges its envelope
-  prepare        admission check again, init the run dir (+ delta re-review setup when --prior)
+  prepare        admission check again, init the run dir (+ delta re-review setup when --prior; a 3rd round
+                 needs --founder-cut)
   finish-prepare lane prompts for the lanes that run this wave
   post-review    drift briefs, question coverage, spend gate -> review2 args
   synth-prep     Codex status, substitute critics, envelope check, merge check
@@ -294,7 +295,9 @@ def build_delta(run, prior, plan):
     changed, removed = changed_sections(old, new)
     diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), "prior", "current", n=2))
     rd.write(run / "inputs" / "spec.delta.diff", diff)
-    edit_lines = sum(1 for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
+    body = [l for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+    added, deleted = sum(1 for l in body if l[0] == "+"), sum(1 for l in body if l[0] == "-")
+    edit_lines = added + deleted
     prior_gates = (rd.read_json(prior / "plan.json", {}) or {}).get("gates") or {}
     new_gates = [g for g, v in plan["gates"].items() if v["run"] and not (prior_gates.get(g) or {}).get("run")]
     mode = "fix-verify" if edit_lines <= FIX_VERIFY_MAX_LINES and not new_gates else "delta"
@@ -363,7 +366,7 @@ def build_delta(run, prior, plan):
         + (f"Removed sections: {', '.join(removed)}\n" if removed else "")))
     for label, text in own_extra.items():
         rd.write(run / "inputs" / "delta-lanes" / f"{label}.md", text + "\n")
-    return {"mode": mode, "editLines": edit_lines, "newGates": new_gates, "rerun": rerun, "carried": carried, "why": why, "changed": changed, "removed": removed, "refutedDropped": sorted(refuted), "appliedDropped": sorted(applied_ids)}
+    return {"mode": mode, "editLines": edit_lines, "added": added, "deleted": deleted, "newGates": new_gates, "rerun": rerun, "carried": carried, "why": why, "changed": changed, "removed": removed, "refutedDropped": sorted(refuted), "appliedDropped": sorted(applied_ids)}
 
 
 # ---------------------------------------------------------------------------
@@ -373,6 +376,35 @@ WHY_VERDICTS = ("PROCEED", "SIMPLIFY", "WRONG-ROUTE")
 WHY_QUESTIONS = ("q1", "q2", "q3", "q4", "q5", "q6", "q7")
 WHY_RECORD_MAX_LINES = 25
 WHY_REQUIRED = "grill the founder with a recommended answer BEFORE any review lane runs, revise the spec or the route, then rerun `stage.py why-gate`"
+
+
+DONE_SCENARIO_RE = re.compile(r"^\W*Done scenario:\s*(\S.*)$", re.M)
+DONE_REQUIRED = ("context.md has no 'Done scenario:' line: add ONE executable acceptance scenario to the Why block "
+                 "(the command or test path, the target environment/fixture, the expected terminal state), then rerun")
+
+
+def done_scenario(run):
+    """The Why block's `Done scenario:` line, or ''."""
+    ctx = Path(run) / "inputs" / "context.md"
+    m = DONE_SCENARIO_RE.search(ctx.read_text(encoding="utf-8")) if ctx.is_file() else None
+    return m.group(1).strip() if m else ""
+
+
+def done_scenario_errors(run):
+    """S2: a standard/critical run needs a done scenario before any lane runs."""
+    return [DONE_REQUIRED] if load_plan(run)["tier"] in ("standard", "critical") and not done_scenario(run) else []
+
+
+ROUND_CAP = 2
+FOUNDER_CUT_REQUIRED = ("review round {n} of this spec: rounds past {cap} grow scope, not completion. Grill the founder "
+                        "for a cut decision (recommended answer first), then rerun prepare with --founder-cut \"<the founder's words>\" "
+                        "in the founder's own turn")
+
+
+def review_round(prior):
+    """S4: the round this re-review is, from the archived prior run (an archive with no counter is round 1, or 2 if it had a prior)."""
+    st = rd.read_json(Path(prior) / "state.json", {}) or {}
+    return int(st.get("round") or (2 if st.get("prior") else 1)) + 1
 
 
 def why_path(run):
@@ -431,6 +463,8 @@ def cmd_why_gate(a):
         return rd.emit({"ok": True, "whyGate": "pass", "verdict": "PROCEED", "answers": lines, "next": "prepare"})
     if a.admission_override is not None and not a.admission_override.strip():
         return rd.emit({"ok": False, "errors": ["--admission-override needs the founder's words"]}, False)
+    if done_scenario_errors(run):
+        return rd.emit({"ok": False, "errors": done_scenario_errors(run)}, False)
     if a.skip_pool and a.admission_override is None:
         return rd.emit({"ok": False, "errors": ["--skip-pool goes with --admission-override (pool spec §9)"]}, False)
     decision, lines, plan = admission_gate(run, a, "why-gate", a.admission_override)
@@ -538,7 +572,7 @@ def filing(run, a, plan):
 
 def rerun_cmd(run, a, checkpoint):
     flags = {"why-gate": ("spec", "root", "ticket", "track", "sid", "docs_only"),
-             "prepare": ("spec", "root", "ticket", "track", "sid", "runtime", "skill_dir", "prior")}[checkpoint]
+             "prepare": ("spec", "root", "ticket", "track", "sid", "runtime", "skill_dir", "prior", "founder_cut")}[checkpoint]
     parts = [f"python3 {HERE / 'stage.py'} {checkpoint} --run {run}"]
     parts += [f"--{f.replace('_', '-')} {json.dumps(getattr(a, f))}" for f in flags if getattr(a, f, "")]
     return " ".join(parts)
@@ -689,6 +723,14 @@ def cmd_prepare(a):
     a.skill_dir = a.skill_dir or str(rd.SKILL_DIR)
     a.runtime = a.runtime or "claude"
     plan = load_plan(a.run)
+    if done_scenario_errors(a.run):
+        return rd.emit({"ok": False, "errors": done_scenario_errors(a.run)}, False)
+    rnd = review_round(a.prior) if a.prior else 1
+    if a.founder_cut and not a.founder_cut.strip():
+        return rd.emit({"ok": False, "errors": ["--founder-cut needs the founder's words"]}, False)
+    if rnd > ROUND_CAP and not a.founder_cut.strip():
+        return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["round-cap"], "round": rnd,
+                        "required": FOUNDER_CUT_REQUIRED.format(n=rnd, cap=ROUND_CAP)}, False)
     gate = rd.read_json(why_path(a.run)) or {}
     if gate.get("status") not in ("pass", "skipped") and not a.prior:
         return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["why-gate"], "verdict": gate.get("verdict", ""),
@@ -701,7 +743,8 @@ def cmd_prepare(a):
     rc, init = sub(rd.cmd_init, run=a.run, spec=a.spec, root=a.root, sid=a.sid, runtime=a.runtime, skill_dir=a.skill_dir)
     if rc:
         return rd.emit(init, False)
-    st = {"claude": [], "codex": [], "carried": [], "prior": a.prior or None, "reviewPath": None, "prepare": "ok"}
+    st = {"claude": [], "codex": [], "carried": [], "prior": a.prior or None, "reviewPath": None, "prepare": "ok", "round": rnd,
+          **({"founderCut": a.founder_cut.strip()} if a.founder_cut.strip() else {})}
     last = receipts(a.run)[-1]
     notes = [f"admission: {decision} {last['id']} {last['state']}", *lines, f"decisions mining: {init['decisionsNote']}",
              f"lane plan: tier {plan['tier']}, {plan['planned']} lanes ({plan['plannedCodex']} Codex) from {', '.join(plan['files'])}"
@@ -709,7 +752,10 @@ def cmd_prepare(a):
     out = {"ok": True, "decisions": init["decisions"], "notes": notes}
     if a.prior:
         d = build_delta(a.run, a.prior, plan)
-        st.update({"rerun": d["rerun"], "carried": d["carried"], "why": d["why"], "reMode": d["mode"]})
+        st.update({"rerun": d["rerun"], "carried": d["carried"], "why": d["why"], "reMode": d["mode"],
+                   "specDelta": {"added": d["added"], "deleted": d["deleted"]}})
+        notes.append(f"review round {rnd}" + (f" (founder cut: {a.founder_cut.strip()})" if a.founder_cut.strip() else "")
+                     + f"; spec delta +{d['added']}/-{d['deleted']} lines")
         notes.append(f"{d['mode']} re-review of {a.prior} ({d['editLines']} changed lines): re-run {len(d['rerun'])} lane(s), carried {len(d['carried'])}; changed sections: {len(d['changed'])}")
         out.update({"next": "finish-prepare", "delta": {k: d[k] for k in ("mode", "rerun", "carried", "why")}})
     else:
@@ -997,6 +1043,25 @@ def cmd_falsify_prep(a):
                     "falsifyArgs": {"stage": "falsify", "batches": [{"batch": b["batch"], "prompt": b["prompt"]} for b in fp["plan"]]}})
 
 
+def completion_rules(run, P, st, labels):
+    """S1-S7 writer lines: done scenario, review round and spec delta, cut list, primitive map."""
+    out = []
+    done = done_scenario(run)
+    if P["tier"] in ("standard", "critical"):
+        out.append(f"- Header, right under the Spec line: ### Done scenario: {done}")
+        out.append('- "### Cut list" (before Follow-on dispositions): what the smallest working feature does NOT include, from the Why block\'s scope boundaries and every FOLLOW-UP or DEFER item; one line each "- <deferred item> -> <tracker id | dropped | to-file>"; at least one line.')
+    rnd = int(st.get("round") or 1)
+    out.append(f"- Header, under the Done scenario line (or the Spec line): ### Review round: {rnd}")
+    delta = st.get("specDelta")
+    if rnd >= 2 and delta:
+        a_, d_ = delta["added"], delta["deleted"]
+        out.append(f"- Under it: ### Spec delta: +{a_}/-{d_} lines, <N> NOW items added (N = NOW Carried obligations rows whose ids are new this round)."
+                   + (f" {a_} > 2x{d_}: when N is 0, end the line with ' — scope-growth' and add a Founder decisions owed row 'scope-growth: keep or cut the +{a_} lines' recommending the cut to the done scenario." if a_ > 2 * d_ else ""))
+    if "primitive-reuse-auditor" in labels:
+        out.append('- "### Primitive map" reproduces the primitive-reuse-auditor\'s map as | Capability | Existing primitive (file:line) | Verdict | Reason if NEW | (Verdict REUSE, EXTEND or NEW; NEW rows state why no existing primitive can express it).')
+    return out
+
+
 def report_prompt(run, plan, st, sp, a):
     synth = st["synth"]
     P = plan
@@ -1050,8 +1115,10 @@ def report_prompt(run, plan, st, sp, a):
         f"- Falsifier scope at this tier is {mode} ({scope}). A CRITICAL/MAJOR id outside that scope was not falsified: its report line carries the verdict word SURVIVES with the note \"(not falsified at tier {P['tier']}: <corroborated by lane X | outside scope | ceiling stop>)\".",
         f"- The falsifier line is exactly: ### Falsifier wave: {fals_line}",
         "- REFUTED findings go to the Resolved section with the refuting evidence; an unrefuted CRITICAL keeps its severity (no downgrade without a REFUTED verdict).",
-        '- "### Carried obligations" is a table | ID | Obligation | Proof | Owner | Close-by | with one row per SURVIVING CRITICAL/MAJOR id from ANY lane (EC/Sec/Obs/LE ids and every F-N unit, fixed in prose or not; a row may list several ids) and one UX-N row per interaction/UX acceptance line the spec states. Proof names a test, probe, drive or bake, never TBD. Drive, bake and owed rows carry an owner and a YYYY-MM-DD close-by date. Tier critical adds a PRE-MERGE DRIVE row and a POST-DEPLOY BAKE row; tier standard with runtime or portal behavior adds a PRE-MERGE DRIVE row.',
+        '- "### Carried obligations" is a table | ID | Obligation | Scope | Proof | Repro | Owner | Close-by | with one row per SURVIVING CRITICAL/MAJOR id from ANY lane (EC/Sec/Obs/LE ids and every F-N unit, fixed in prose or not; a row may list several ids) and one UX-N row per interaction/UX acceptance line the spec states. Proof names a test, probe, drive or bake, never TBD. Drive, bake and owed rows carry an owner and a YYYY-MM-DD close-by date. Tier critical adds a PRE-MERGE DRIVE row and a POST-DEPLOY BAKE row; tier standard with runtime or portal behavior adds a PRE-MERGE DRIVE row.',
+        '- Scope per row: NOW only with a Repro (a file:line anchor plus a probe command or failing test showing the done scenario fails without the fix); a finding with no Repro is FOLLOW-UP (Proof "follow-up: to-file") or, if it might block the done scenario, an Unknowns PROBE. A surviving CRITICAL is never FOLLOW-UP: it is NOW and still needs its Repro. At most 5 NOW finding rows: past 5, keep the 5 the done scenario fails without, re-tag the rest FOLLOW-UP and add a "### Founder decisions owed" row asking which to cut (never write a Cap override yourself). A NOW row\'s Proof and Repro never defer ("at bake", "during bake", "post-deploy will confirm", "verify in prod", "confirm live"): an unproven claim is an Unknowns probe run before build; only the POST-DEPLOY BAKE row keeps its bake.',
         '- "### Follow-on dispositions" reproduces the completeness-reviewer\'s Follow-on Census as | # | Candidate | Class | Evidence | Disposition | Tracker | Trigger | (one disposition per row: IN, PARALLEL-TICKET, PROBE, DEFER -> <target> with a trigger, OUT: <why>; Tracker is "to-file" on PARALLEL-TICKET/DEFER rows (the main loop files them in Step 5c; never invent an id); no candidates -> "no candidates: <classes checked>"). Every PROBE and every unproven external, deployed-limit, per-seam dry-run or fixture claim from any lane is a "### Unknowns" row | U-ID | Claim | Why unproven | Probe | Time-box | Blocks ship |; at most 3 rows (merge claims that share a seam), else a line "probe cap override: <reason>" under the table. Every open default, ruling or signature a ship needs is a "### Founder decisions owed" row with a recommended answer.',
+        *completion_rules(run, P, st, labels),
         "- Lanes marked 'carried forward' were not re-run on this delta re-review: their envelopes come from the prior run (minus REFUTED and already-applied findings); say so in their lane lines.",
         '- The Lane manifest section reproduces this table verbatim (a lane with status FAILED or DEAD keeps that status; verdict lines say "timed-out/<status> -- backfilled by <substitute>" where a substitute ran):',
         "| Lane | Status | Agent / model |", "|---|---|---|", *rows,
@@ -1062,7 +1129,7 @@ def report_prompt(run, plan, st, sp, a):
                      "whose ID cell lists all its ids and whose Obligation cell is copied verbatim. Their ids appear NOWHERE else in the report: "
                      "no finding table, consensus list, lane section, summary, decision or follow-on row.")
         for u in capped:
-            lines += [rd.unfalsified_line(u), f"  Carried row: | {', '.join([u['id'], *u['members']])} | {rd.unfalsified_obligation(u)} | <proof> | <owner> | <YYYY-MM-DD> |"]
+            lines += [rd.unfalsified_line(u), f"  Carried row: | {', '.join([u['id'], *u['members']])} | {rd.unfalsified_obligation(u)} | NOW | <proof> | <repro> | <owner> | <YYYY-MM-DD> |"]
     if summ["hardStop"]:
         lines.append(f"- HARD STOP: open the report with a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}; no fixes until the founder decides.")
     every = [e["label"] for e in P["run"] if e.get("reportEveryFinding")]
@@ -1201,7 +1268,7 @@ def main(argv=None):
     why = add("why-gate", cmd_why_gate, "spec", "root", "ticket", "track", "sid", "docs-only", check=True)
     why.add_argument("--admission-override", default=None)
     why.add_argument("--skip-pool", default="", choices=("customer-broken", "money"))
-    add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior")
+    add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior", "founder-cut")
     add("finish-prepare", cmd_finish_prepare, "spec", "wiring-type")
     add("post-review", cmd_post_review, "spec", final=True)
     add("extract-plan", cmd_extract_plan)
