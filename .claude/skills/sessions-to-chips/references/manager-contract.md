@@ -454,7 +454,7 @@ Remaining: <unfinished accepted work, or none with supporting evidence>
 Status: <WORKING | GRILLING | DONE>
 Wake: <ScheduleWakeup <id> | bg:<task-id> | agent:<id> | workflow:<id> | session:<local_id>> fires <ISO-8601 UTC or "on exit"> (<size>s) on <event>; on fire: <the one action it takes>
 Hold: <ticket> <file-collision:<ticket> <glob,glob> | completion-mode | founder-gated:<grill>> <why>
-Mode: <completion, only under §Completion mode override>
+Mode: <completion, only under §Completion mode override or §Scope steward>
 Next: <how to proceed: one executable action and its owner, or none when the accepted outcome is verified>
 Blocked by: <exact blocker and its owner, or none>
 Research: <lane id -> the unknown it answers, reports back <when/how>; or none>
@@ -1054,12 +1054,54 @@ open question or pending decision written down as prose.
 
 A close-out, wrap-up note or state file that carries an "open questions" list is incomplete.
 
+## Scope steward
+
+One program once moved its target four times, ran several specs side by side and closed tickets on
+merges while the feature still failed for a user. The scope is therefore fixed by one runnable
+**acceptance scenario** per feature, listed red or green in the repo's acceptance registry.
+
+- **WIP is one feature per program.** A feature in flight is an open binding with a worker carrier (lane,
+  session, agent, workflow or background id). The map issue and the scenario's own ticket do not count.
+  Fold follow-ups of the one feature into its ticket instead of binding each one.
+- **No new spec while the program's acceptance scenario is red.** Make it green with the primitives that
+  exist. If that is impossible, the case for a spec goes to the founder in the grill round.
+- **A ticket closes only on a cited green acceptance run.** The closing comment names the run (log path
+  or URL, and date). A merge, a green CI run or a lane's report closes nothing.
+- **A direction change edits the acceptance scenario first.** Change the scenario and its registry entry,
+  then the map, then the work. Work that the new scenario does not need is retired in the same turn.
+- **A spec past review round 2 needs the founder's cut.** `spec-review` refuses round 3 without
+  `--founder-cut "<the founder's words>"`; grill for the cut, never reword the spec to get a fresh round 1.
+
+**The check.** Wake step 3d runs `scripts/scope_steward.py --program <slug>`. It covers the first two rules;
+the other three are the manager's to keep. It reads the program manifest, the admissions ledger (`spec`
+requests) and the registry, and never writes.
+
+| Exit | Meaning | Do |
+|---|---|---|
+| 0 | nothing violated | dispatch as usual, inside the one feature |
+| 1 | a `VIOLATION` line per broken rule | start no spec and no second feature; finish, hand over or retire down to one |
+| 2 | `CANNOT CHECK`: no registry declared, it is unreadable, or the program has work but no entry | treat as 1, and make the named fix first |
+
+- **Declaring the registry.** The repo's AGENTS.md carries one line, `Acceptance registry: <repo-relative
+  path>`, in a repo the manifest lists under `repos`. `ACCEPTANCE_REGISTRY` (a file path) overrides it. The
+  declared file is read at the origin default branch, so an unmerged status change does not count.
+- **Entries.** `{"entries": [{"id", "program", "status": "red|green", ...}]}`. Optional `map` also ties an entry
+  to the program, `ticket` is the scenario's own ticket, and `last_green.date` dates the red: a spec started
+  before that day is not counted. With no such date, every open spec counts.
+- **Clearing a spec.** Retire its binding (`work_state.py retire`), or withdraw a request that has no start yet.
+  An admitted request with neither stays listed until the scenario is green.
+- **Holding the rest of the map.** Use the existing freeze: `Mode: completion` in `## AT-WAKE`, plus
+  `Hold: <ticket> completion-mode <why>` per held ticket (an unbound one). Here it limits dispatch only;
+  reviews and tests of the one feature go on.
+
 ## Parallel by default
+
+§Scope steward bounds this section: parallel lanes serve the one feature in flight.
 
 The fastest path to completion is every independent piece moving at once. Serial dispatch is the
 exception and needs a reason (a true data or ordering dependency).
 
-- **The whole map's frontier, every wake (founder 2026-11-26).** Enumerate every unblocked node on the
+- **The whole map's frontier, every wake (founder 2026-11-26), less what §Scope steward holds.** Enumerate every unblocked node on the
   map (`work_state.py snapshot`: `frontier` plus READY_NOT_DISPATCHED), not just the seam you last
   touched, and dispatch every one in that turn's ONE message: a chip session (`start_session`) for
   ongoing or human-judged work, else a headless lane on the pool usage picks (`spawn-lane.sh` without
