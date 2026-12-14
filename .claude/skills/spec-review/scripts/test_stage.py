@@ -620,7 +620,7 @@ class DeltaReviewTests(unittest.TestCase):
         run, root = new_run(tmp, name="prior")
         full_prepare(run, root)
         assign = json.loads((run / "assignments.json").read_text())
-        for label in stage.load_state(run)["claude"] + ["completeness-reviewer"]:
+        for label in stage.load_state(run)["claude"] + stage.load_state(run)["codex"]:
             envelope(run, label, [], assign[label])
         envelope(run, "edge-case-miner", [("EC-1", "MAJOR"), ("EC-2", "MAJOR"), ("EC-3", "MINOR")], assign["edge-case-miner"])
         manifest = run_dir.load_manifest(str(run))
@@ -641,7 +641,7 @@ class DeltaReviewTests(unittest.TestCase):
         added, gone = stage.changed_sections(SPEC_V1, SPEC_V1.replace("## 3. Rollout", "## 4. Other"))
         self.assertEqual(([c["heading"] for c in added], gone), (["4. Other"], ["3. Rollout"]))
 
-    def test_rereview_reuses_dossier_reruns_floors_and_touched_lanes_and_carries_the_rest(self):
+    def test_rereview_reuses_dossier_and_only_reruns_owners_of_applied_fixes(self):
         with tempfile.TemporaryDirectory() as tmp:
             prior, root = self.prior_run(tmp)
             run, _ = new_run(tmp, name="again", spec=SPEC_V2)
@@ -649,21 +649,22 @@ class DeltaReviewTests(unittest.TestCase):
             self.assertEqual((rc, out["next"]), (0, "finish-prepare"), out)
             self.assertEqual((run / "dossier.md").read_text(), (prior / "dossier.md").read_text())
             d = out["delta"]
-            self.assertIn("codebase-verifier", d["rerun"])
-            self.assertIn("codex-frontier", d["rerun"])
+            self.assertEqual(d["rerun"], ["edge-case-miner"])
+            self.assertIn("codebase-verifier", d["carried"])
             self.assertIn("edge-case-miner", d["rerun"], "it raised an applied finding")
             self.assertIn("completeness-reviewer", d["carried"])
-            self.assertEqual(sorted(d["rerun"] + d["carried"]), sorted(e["label"] for e in stage.load_plan(run)["run"]))
+            self.assertEqual(sorted(d["rerun"] + d["carried"]), sorted(f.stem for f in (prior / "envelopes").glob("*.json")))
             # a carried lane's envelope arrives without REFUTED / applied findings
             env = json.loads((run / "envelopes" / "completeness-reviewer.json").read_text())
             self.assertEqual(env["carried_from"], str(prior))
-            out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")[1]
+            rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
+            self.assertEqual(rc, 0, out)
             self.assertNotIn("completeness-reviewer", out["codexLanes"])
             self.assertIn("edge-case-miner", out["codexLanes"])
             self.assertEqual(sorted(out["carried"]), sorted(d["carried"]))
             prompt = (run / "codex" / "edge-case-miner.prompt.md").read_text()
-            self.assertIn("Delta re-review", prompt)
-            self.assertIn("2. Design", prompt)
+            self.assertIn("Round 2 fix verification", prompt)
+            self.assertIn("Verify only the fixes listed", prompt)
             self.assertIn("EC-1", prompt)
             self.assertTrue((run / "inputs" / "spec.delta.diff").read_text().count("NEW design"))
             codex_plan = (run / "codex" / "plan.tsv").read_text()
@@ -683,59 +684,38 @@ class DeltaReviewTests(unittest.TestCase):
             self.assertEqual(kept, ["EC-3"])
             self.assertTrue(plan["run"])
 
-    def test_small_edit_is_fix_verify_only_and_large_edit_is_delta(self):
+    def test_large_edit_does_not_expand_fix_verification(self):
         with tempfile.TemporaryDirectory() as tmp:
             prior, root = self.prior_run(tmp)
-            plan = stage.load_plan(prior)
-            fired = next(e for e in plan["run"] if e.get("gate")) if any(e.get("gate") for e in plan["run"]) else None
-            run, _ = new_run(tmp, name="small", spec=SPEC_V2)
-            out = prepare(run, root, "--prior", str(prior))[1]
+            big = SPEC_V1.replace("the design", "the design\n" + "\n".join(f"line {i}" for i in range(160)))
+            run, _ = new_run(tmp, name="big", spec=big)
+            rc, out = prepare(run, root, "--prior", str(prior))
+            self.assertEqual(rc, 0, out)
             self.assertEqual(out["delta"]["mode"], "fix-verify")
-            self.assertEqual(sorted(out["delta"]["rerun"]), ["codebase-verifier", "codex-frontier", "constraint-reconciler", "edge-case-miner", "primitive-reuse-auditor"])
-            self.assertIn("fix-verify", (run / "inputs" / "delta.md").read_text())
-            big = SPEC_V1.replace("the design", "the design\n" + "\n".join(f"line {i}" for i in range(stage.FIX_VERIFY_MAX_LINES + 5)))
-            run2, _ = new_run(tmp, name="big", spec=big)
-            out = prepare(run2, root, "--prior", str(prior))[1]
-            self.assertEqual(out["delta"]["mode"], "delta")
-            self.assertIn("edge-case-miner", out["delta"]["rerun"])
-            self.assertEqual(fired, None)
+            self.assertEqual(out["delta"]["rerun"], ["edge-case-miner"])
 
-    def test_newly_fired_gate_forces_delta_and_reruns_that_lane(self):
+    def test_round_two_refuses_new_gates(self):
         with tempfile.TemporaryDirectory() as tmp:
             prior, root = self.prior_run(tmp)
             run, _ = new_run(tmp, name="gate", spec=SPEC_V2, fired={"security": "adds authz"})
-            out = prepare(run, root, "--prior", str(prior))[1]
-            self.assertEqual(out["delta"]["mode"], "delta")
-            self.assertIn("security-miner", out["delta"]["rerun"])
+            rc, out = prepare(run, root, "--prior", str(prior))
+            self.assertEqual(rc, 1, out)
+            self.assertIn("resolve the new gates: security", out["errors"][0])
 
-    def test_ceiling_required_lanes_are_dispatched_on_the_changed_spec_never_carried(self):
-        ceiling = {"legal_lane": True}
-        changed = SPEC_V1.replace("the design", "the design: keep every record indefinitely")
+    def test_no_applied_fixes_dispatches_no_review_lanes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            prior, root = new_run(tmp, name="prior", tier="critical")
-            run_dir.apply_ceiling(prior, ceiling, root / "spec.md", "adm-20261208-aaaaaa")
-            full_prepare(prior, root)
-            assign = json.loads((prior / "assignments.json").read_text())
-            for e in stage.load_plan(prior)["run"]:
-                envelope(prior, e["label"], [], assign.get(e["label"], []), register_found=True,
-                         sources_read=["docs/privacy.md"], legal_commitment_breach=False)
-            run, _ = new_run(tmp, name="again", tier="critical", spec=changed)
-            run_dir.apply_ceiling(run, ceiling, root / "spec.md", "adm-20261208-aaaaaa")
+            prior, root = self.prior_run(tmp)
+            scall("mark-applied", "--run", str(prior), "--ids", "F-1", "--status", "false")
+            run, _ = new_run(tmp, name="again", spec=SPEC_V2)
             rc, out = prepare(run, root, "--prior", str(prior))
             self.assertEqual(rc, 0, out)
-            for label in ("codebase-verifier", "codex-frontier"):
-                self.assertEqual(out["delta"]["why"][label], "re-run: tier floor lane")
-            for label in ("legal-auditor", "codex-adversarial"):
-                self.assertIn(label, out["delta"]["rerun"])
-                self.assertFalse((run / "envelopes" / f"{label}.json").exists(), "the prior verdict is not copied")
+            self.assertEqual(out["delta"]["rerun"], [])
             rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
             self.assertEqual(rc, 0, out)
-            self.assertIn("legal-auditor", [l["label"] for l in out["reviewLanes"]])
-            self.assertIn("codex-adversarial", out["codexLanes"])
-            for label in ("legal-auditor", "codex-adversarial"):
-                self.assertIn("Audit the whole current spec", run_dir.delta_block(run, label))
+            self.assertEqual(out["reviewLanes"], [])
+            self.assertEqual(out["codexLanes"], [])
 
-    def test_rereview_counts_rounds_and_a_third_needs_a_founder_cut(self):
+    def test_rereview_counts_rounds_and_refuses_a_third(self):
         with tempfile.TemporaryDirectory() as tmp:
             prior, root = self.prior_run(tmp)
             r2, _ = new_run(tmp, name="r2", spec=SPEC_V2)
@@ -750,11 +730,25 @@ class DeltaReviewTests(unittest.TestCase):
             r3, _ = new_run(tmp, name="r3", spec=SPEC_V1)
             rc, out = prepare(r3, root, "--prior", str(r2))
             self.assertEqual((rc, out["hardStop"], out["hardStopReasons"], out["round"]), (1, True, ["round-cap"], 3))
-            self.assertIn("--founder-cut", out["required"])
-            self.assertEqual(prepare(r3, root, "--prior", str(r2), "--founder-cut", "  ")[1]["errors"], ["--founder-cut needs the founder's words"])
-            rc, out = prepare(r3, root, "--prior", str(r2), "--founder-cut", "cut to the install path only")
-            self.assertEqual(rc, 0, out)
-            self.assertEqual((stage.load_state(r3)["round"], stage.load_state(r3)["founderCut"]), (3, "cut to the install path only"))
+            self.assertIn("fix verification", out["required"])
+
+    def test_archive_prevents_resetting_the_round_counter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.prior_run(tmp)
+            archive = Path(tmp) / "archive"
+            with mock.patch.dict("os.environ", {"SPEC_REVIEW_ARCHIVE": str(archive)}):
+                first = stage.archive_run(prior, None)
+                r2, _ = new_run(tmp, name="r2", spec=SPEC_V2)
+                rc, out = prepare(r2, root)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(str(first), out["errors"][0])
+                rc, out = prepare(r2, root, "--prior", str(first))
+                self.assertEqual(rc, 0, out)
+                stage.archive_run(r2, None)
+                r3, _ = new_run(tmp, name="r3", spec=SPEC_V2)
+                for flags in ((), ("--prior", str(first))):
+                    rc, out = prepare(r3, root, *flags)
+                    self.assertEqual((rc, out["hardStopReasons"]), (1, ["round-cap"]), out)
 
     def test_an_archive_without_a_round_counter_is_round_one_or_two(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -770,7 +764,7 @@ class DeltaReviewTests(unittest.TestCase):
             run, root = new_run(tmp)
             rc, out = prepare(run, root, "--prior", str(Path(tmp) / "nothing"))
             self.assertEqual(rc, 1)
-            self.assertIn("cannot seed a delta re-review", out["errors"][0])
+            self.assertIn("cannot seed a fix verification", out["errors"][0])
 
 
 class SynthesizeTests(unittest.TestCase):

@@ -651,7 +651,9 @@ def cmd_lanes(a):
         regular = [e for e in entries if not e.get("substituteFor")]
         assign_path = run / "assignments.json"
         assignments = read_json(assign_path, {}) if assign_path.is_file() else {}
-        if regular:
+        if (read_json(run / "state.json") or {}).get("prior"):
+            assignments.update({e["label"]: [] for e in entries})
+        elif regular:
             fresh = assign_questions(questions, regular)
             assignments.update({k: [q["id"] for q in v] for k, v in fresh.items()})
         for e in subs:
@@ -805,7 +807,7 @@ def all_critical_major(run, labels, scoped=False):
     out = []
     for label in labels:
         env, _ = read_envelope(run, label)
-        if env:
+        if env and not (scoped and env.get("carried_from")):
             out += [{"lane": label, **f} for f in env["findings"] if f["severity"] in severities]
     return out
 
@@ -937,8 +939,8 @@ def cmd_merge_check(a):
     if errors:
         return emit({"ok": False, "errors": errors, "totalIds": len(findings)}, False)
     mode = falsifier_mode(run)
-    for u in units:
-        u["falsify"] = unit_falsify(u, mode)
+    fresh = {f["id"] for f in all_critical_major(run, expand_labels(run, csv(a.lanes)), scoped=True)}
+    units = [{**u, "falsify": not fresh.isdisjoint(u["members"]) and unit_falsify(u, mode)} for u in units]
     write(run / "merged.json", json.dumps({"units": units}, indent=1))
     return emit({"ok": True, "totalIds": len(findings), "clusters": len(units)})
 
@@ -973,6 +975,7 @@ def unfalsified_errors(text, capped):
     rows = [(l.strip(), [cell(c) for c in l.strip().strip("|").split("|")]) for l in carried.splitlines() if l.strip().startswith("|")]
     outside = [l.strip() for l in (text.replace(carried, "\n", 1) if carried else text).splitlines()]
     status = {unfalsified_line(u) for u in capped}
+    noted = vrr.section_block(text, "Noted, not owed") or ""
     errors = []
     for u in capped:
         ids = (u["id"], *u["members"])
@@ -981,6 +984,8 @@ def unfalsified_errors(text, capped):
         for line in outside:
             if line.removeprefix("- ") not in status and any(has(i, line) for i in ids):
                 errors.append(f"{u['id']} is UNFALSIFIED: only its status line and its Carried obligations row may name {', '.join(ids)}, not {line!r}")
+        if unfalsified_line(u) in [l.strip().removeprefix("- ") for l in noted.splitlines()]:
+            continue
         errors += [f"{i} is UNFALSIFIED and has no Carried obligations row" for i in ids if not any(has(i, r[0]) for _, r in rows)]
         want = cell(unfalsified_obligation(u))
         for line, row in rows:
@@ -1183,7 +1188,7 @@ def cmd_check_report(a):
         if not any("SKIPPED (gate:" in l for l in text.splitlines() if label in l):
             errors.append(f"lane manifest: {label} must appear as 'SKIPPED (gate: <reason>)'")
     frontier = [l for l in ("codex-frontier", "critic-frontier") if (run / "envelopes" / f"{l}.json").is_file()]
-    if not frontier:
+    if rnd == 1 and not frontier:
         errors.append("Astra frontier lane: neither codex-frontier nor critic-frontier produced an envelope")
     universe = all_critical_major(run, labels, scoped=True)
     verdicts, refuted, _ = falsifier_counts(run, falsified_ids(run, labels))
@@ -1425,7 +1430,7 @@ def _require_legal(m, plan, rec, from_id):
 def apply_ceiling(run, ceiling, spec=None, from_id=None):
     """Apply an admission ceiling to the run's plan and write plan.json: `review_tier` and `lanes_max` lower it,
     `legal_lane` keeps the legal auditor in it, ceiling.required names the lanes
-    a delta re-review never carries forward, `falsifiers_max` caps the falsifier batches (budget.falsifiersMax).
+    are protected in the initial review, `falsifiers_max` caps the falsifier batches (budget.falsifiersMax).
     The other ceiling keys are only printed. No ceiling restores the original. -> the plan prepare must use."""
     run = Path(run)
     pre = read_json(run / PRE_CEILING)

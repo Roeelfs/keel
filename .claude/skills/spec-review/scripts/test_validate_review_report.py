@@ -45,10 +45,10 @@ Obs-1 SURVIVES the falsifier wave — no correlation id exists yet.
 
 FOLLOW_ON = """\
 ### Follow-on dispositions
-| # | Candidate | Class | Evidence | Disposition | Tracker | Trigger |
-|---|---|---|---|---|---|---|
-| 1 | the worker host runs the new path too | 1 | services/worker/main.py:40 | PARALLEL-TICKET | TKT-9 | - |
-| 2 | version bump for the client package | 4 | spec line 88 | OUT: published by the release job | - | - |
+| # | Candidate | Class | Evidence | Disposition |
+|---|---|---|---|---|
+| 1 | the worker host runs the new path too | 1 | services/worker/main.py:40 | IN |
+| 2 | version bump for the client package | 4 | spec line 88 | NOTED: published by the release job |
 
 """
 
@@ -139,12 +139,11 @@ class ValidateReviewReportTests(unittest.TestCase):
         bulleted = PASSING_REPORT.split("| ID |")[0] + "- Obs-1, F-1 — tracked as a follow-up\n"
         self.assertTrue(any("Proof column" in f for f in vrr.validate(bulleted)[1]))
 
-    def test_follow_up_row_needs_a_backlog_ticket_id(self):
-        base = "test: `request_id_threads_through_worker`"
-        ok_report = PASSING_REPORT.replace(base, "follow-up: ABC-123")
-        self.assertFalse(any("follow-up" in f for f in vrr.validate(ok_report)[1]))
-        bare = PASSING_REPORT.replace(base, "follow-up: later")
-        self.assertTrue(any("no backlog ticket id" in f for f in vrr.validate(bare)[1]))
+    def test_noted_finding_is_not_a_carried_obligation(self):
+        noted = PASSING_REPORT.replace("## Carried obligations", "### Noted, not owed\n"
+                                       "- Obs-1 SURVIVES: outside the acceptance path.\n\n## Carried obligations")
+        self.assertTrue(any("cannot be carried" in f for f in vrr.validate(noted)[1]))
+        self.assertTrue(vrr.validate(noted.replace(CARRIED_OBS_ROW, ""))[0])
 
     def test_critical_tier_needs_a_drive_and_a_bake_row_with_owner_and_date(self):
         report = tiered("### Profile: full (tier critical)")
@@ -171,31 +170,21 @@ class ValidateReviewReportTests(unittest.TestCase):
         self.assertFalse(any("Follow-on" in f for f in vrr.validate(light)[1]))
         light_rt = light.replace("runtime path: none", "runtime path: services/api")
         self.assertTrue(any("Follow-on dispositions" in f for f in vrr.validate(light_rt)[1]))
-        empty = "### Follow-on dispositions\n| # | Candidate | Class | Evidence | Disposition | Tracker | Trigger |\n|---|---|---|---|---|---|---|\n\n"
+        empty = "### Follow-on dispositions\n| # | Candidate | Class | Evidence | Disposition |\n|---|---|---|---|---|---|---|\n\n"
         self.assertTrue(any("no rows" in f for f in vrr.validate(tiered(STD, follow_on=empty))[1]))
         receipt = empty + "no candidates: classes 1-6 checked, all N/A\n\n"
         self.assertTrue(vrr.validate(tiered(STD, follow_on=receipt))[0])
 
-    def test_follow_on_rows_need_disposition_evidence_tracker_and_trigger(self):
+    def test_follow_on_rows_need_evidence_and_cannot_request_tickets(self):
+        candidate = "| 2 | version bump for the client package | 4 | spec line 88 | NOTED: published by the release job |"
         def fails(row):
-            return vrr.validate(with_follow_on(PASSING_REPORT, FOLLOW_ON.replace(
-                "| 2 | version bump for the client package | 4 | spec line 88 | OUT: published by the release job | - | - |", row)))[1]
-        self.assertTrue(any("one disposition" in f for f in fails("| 2 | x | 4 | spec line 9 | MAYBE | - | - |")))
-        self.assertTrue(any("cites no evidence" in f for f in fails("| 2 | x | 4 | - | OUT | - | - |")))
-        self.assertTrue(any("no tracker id" in f for f in fails("| 2 | x | 4 | spec line 9 | PARALLEL-TICKET | - | - |")))
-        self.assertTrue(any("no trigger" in f for f in fails("| 2 | x | 4 | spec line 9 | DEFER -> later map | TKT-3 | - |")))
-        self.assertEqual(fails("| 2 | x | 4 | spec line 9 | DEFER -> later map | TKT-3 | first paying tenant |"), [])
-        to_file = with_follow_on(PASSING_REPORT, FOLLOW_ON.replace("| TKT-9 |", "| to-file |"))
-        self.assertTrue(vrr.validate(to_file)[0], vrr.validate(to_file)[1])
-        self.assertTrue(any("no tracker id" in f for f in vrr.validate(to_file, final=True)[1]))
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "r.review.md"
-            path.write_text(to_file)
-            final = subprocess.run([sys.executable, str(SCRIPT), "--final", str(path)], capture_output=True, text=True)
-            self.assertEqual(final.returncode, 1, final.stdout)
+            return vrr.validate(with_follow_on(PASSING_REPORT, FOLLOW_ON.replace(candidate, row)))[1]
+        self.assertTrue(any("one disposition" in f for f in fails("| 2 | x | 4 | spec line 9 | PARALLEL-TICKET |")))
+        self.assertTrue(any("cites no evidence" in f for f in fails("| 2 | x | 4 | - | NOTED |")))
+        self.assertEqual(fails("| 2 | x | 4 | spec line 9 | NOTED |"), [])
 
     def test_probe_rows_need_an_unknowns_table_with_probes(self):
-        probe = FOLLOW_ON.replace("| OUT: published by the release job | - | - |", "| PROBE | - | - |")
+        probe = FOLLOW_ON.replace("| NOTED: published by the release job |", "| PROBE |")
         self.assertTrue(any("no '### Unknowns'" in f for f in vrr.validate(with_follow_on(PASSING_REPORT, probe))[1]))
         unknowns = ("### Unknowns\n| U-ID | Claim | Why unproven | Probe | Time-box | Blocks ship |\n|---|---|---|---|---|---|\n"
                     "| U-1 | the queue accepts 256 KB | never measured | `aws sqs get-queue-attributes` on staging, expect 262144 | 1h | ship 2 |\n\n")
@@ -259,7 +248,7 @@ class CompletionRuleTests(unittest.TestCase):
 
     def test_scope_and_repro_columns_required_at_standard(self):
         legacy = tiered(STD).replace(SCOPED_CARRIED, LEGACY_CARRIED)
-        self.assertTrue(any("Scope (NOW|FOLLOW-UP) and Repro" in f for f in self.errs(legacy)))
+        self.assertTrue(any("Scope (NOW) and Repro" in f for f in self.errs(legacy)))
 
     def test_now_row_needs_a_repro_with_an_anchor_and_a_probe(self):
         bare = tiered(STD).replace("services/worker/main.py:40, test `request_id_threads_through_worker` fails", "-")
@@ -267,19 +256,14 @@ class CompletionRuleTests(unittest.TestCase):
         no_anchor = tiered(STD).replace("services/worker/main.py:40, ", "")
         self.assertTrue(any("NOW with no Repro" in f for f in self.errs(no_anchor)))
 
-    def test_scope_must_be_now_or_follow_up(self):
-        self.assertTrue(any("needs Scope NOW or FOLLOW-UP" in f for f in self.errs(tiered(STD).replace("| NOW | test: `rejects", "| LATER | test: `rejects"))))
+    def test_scope_must_be_now(self):
+        report = tiered(STD).replace("| NOW | test: `rejects", "| FOLLOW-UP | test: `rejects")
+        self.assertTrue(any("needs Scope NOW" in f for f in self.errs(report)))
 
-    def test_critical_is_never_follow_up(self):
-        row = "| F-1 | the spec-prose fix holds in the build | FOLLOW-UP | follow-up: TKT-4 | - | - | - |\n"
-        report = tiered(STD).replace(SCOPED_CARRIED.splitlines(True)[-1], row)
-        self.assertTrue(any("never downgraded" in f for f in self.errs(report)))
-
-    def test_follow_up_major_with_ticket_passes(self):
-        report = tiered(STD).replace("| F-1 | the spec-prose fix holds in the build | NOW | test: `rejects_max_plus_one` | api/widget.py:10, probe `curl -s localhost/widget?n=101` returns 500 | - | - |\n",
-                                     "| UX-1 | hardening copy | FOLLOW-UP | follow-up: TKT-4 | - | - | - |\n| F-1 | fix holds | NOW | test: `t` | api/widget.py:10, test `t` | - | - |\n")
+    def test_in_force_rule_with_an_anchor_is_valid_repro(self):
+        report = tiered(STD).replace("api/widget.py:10, probe `curl -s localhost/widget?n=101` returns 500",
+                                     "in-force rule: ADR-10 forbids the fallback at api/widget.py:10")
         self.assertEqual(self.errs(report), [])
-        self.assertTrue(any("is FOLLOW-UP: its Proof" in f for f in self.errs(report.replace("follow-up: TKT-4", "test: `x`"))))
 
     def test_now_rows_capped_at_five_unless_founder_override(self):
         extra = "".join(f"| EC-{i} | ob {i} | NOW | test: `t{i}` | api/x.py:{i}, test `t{i}` | - | - |\n" for i in range(2, 7))
@@ -302,7 +286,7 @@ class CompletionRuleTests(unittest.TestCase):
         self.assertTrue(any("has no lines" in f for f in self.errs(tiered(STD).replace(CUT_LIST, "### Cut list\n\n"))))
         self.assertTrue(any("needs '-> <tracker id | dropped>'" in f for f in self.errs(tiered(STD).replace("-> TKT-12", "-> later"))))
         to_file = tiered(STD).replace("-> TKT-12", "-> to-file")
-        self.assertEqual(self.errs(to_file), [])
+        self.assertTrue(any("cut list line" in f for f in self.errs(to_file)))
         self.assertTrue(any("cut list line" in f for f in vrr.validate(to_file, final=True)[1]))
 
     def test_re_review_needs_a_spec_delta_line(self):

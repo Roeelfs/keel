@@ -197,6 +197,42 @@ class Specs(Base):
         self.assertEqual(rc, 1, out)
         self.assertIn("1 open specs", out)
 
+    def test_only_harness_red_exempts_product_specs(self):
+        self.rows(request("adm-20261212-aaaaaa", "T-9"))
+        for details, expected in (({}, 1), ({"red_reason": "product"}, 1),
+                                  ({"red_reason": "unknown"}, 1), ({"red_reason": "harness"}, 0)):
+            with self.subTest(details=details):
+                self.registry([entry(**details)])
+                self.assertEqual(self.run_ss()[0], expected)
+        self.registry([entry(id="ci", red_reason="harness", unblocks=["T-9"]), entry(red_reason="product")])
+        self.assertEqual(self.run_ss()[0], 1)
+        self.registry([entry(id="ci", red_reason="harness"), entry(red_reason="product", unblocks=["T-9"])])
+        self.assertEqual(self.run_ss()[0], 0)
+
+    def test_scope_freeze_requires_a_founder_ruling_for_the_raised_tier(self):
+        self.registry([entry("green")])
+        req = request("adm-20261212-aaaaaa", "T-9")
+        start = {"id": req["id"], "verb": "admit", "ts": "2026-12-12T01:00:00Z", "session": "s2",
+                 "decided_by": "overseer", "reason": "fixture", "ceiling": {"review_tier": "light"}}
+        amend = {**start, "verb": "amend", "ts": "2026-12-12T02:00:00Z", "changes": "widen path",
+                 "ceiling": {"review_tier": "standard"}}
+        ruled = {**amend, "verb": "ruling", "verdict": "amend", "decided_by": "founder",
+                 "quote": "Approve the standard tier", "ts": "2026-12-12T03:00:00Z"}
+        self.rows(req, start)
+        self.assertEqual(self.run_ss()[0], 0)
+        self.rows(req, start, amend)
+        rc, out = self.run_ss()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("light -> standard", out)
+        self.assertIn("ruling --id adm-20261212-aaaaaa --verdict amend --review-tier standard", out)
+        for reason, expected in (("absorb", 0), ("split", 0), ("unrelated", 1)):
+            with self.subTest(reason=reason):
+                self.rows(req, start, amend, {**ruled, "reason": reason})
+                self.assertEqual(self.run_ss()[0], expected)
+        self.rows(req, start, amend, {**ruled, "reason": "absorb"},
+                  {**amend, "ts": "2026-12-12T04:00:00Z", "ceiling": {"review_tier": "critical"}})
+        self.assertIn("standard -> critical", self.run_ss()[1])
+
     def test_green_other_program_and_other_kind_pass(self):
         self.rows(request("adm-20261212-aaaaaa", "T-9", program="other"),
                   request("adm-20261212-bbbbbb", "T-8", kind="build"))

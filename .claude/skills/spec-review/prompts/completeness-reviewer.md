@@ -113,13 +113,8 @@ prompt: |
      which commit.
   5. Recovery after a half-applied attempt.
   6. Each drive or bake leg is reachable on the named fixture or test identity.
-  Give every candidate one disposition: `IN` (amend the spec now),
-  `PARALLEL-TICKET` (file and dispatch now; it never rides this build),
-  `PROBE` (an unproven claim; goes to the report's Unknowns table),
-  `DEFER -> <named map or ticket>, trigger: <event>`, or `OUT` (one line why).
-  A candidate the spec needs to reach its own stated goal is `IN` or
-  `PARALLEL-TICKET`, never `DEFER`. Severity: an unaddressed `IN` candidate
-  is MAJOR; the rest are not severity-ranked.
+  Cite the acceptance failure or in-force rule conflict for an `IN` candidate.
+  Use `PROBE` for uncertainty about either and `NOTED` for other observations.
 
   ## Output Format
 
@@ -152,8 +147,8 @@ prompt: |
   - search: `<command>` → <N> hits; [severity] <consumer/copy> at <path> — <unchanged and not ruled out>
   ...
 
-  ### Follow-on Census: [N candidates — I IN / P PARALLEL-TICKET / R PROBE / D DEFER / O OUT]
-  - class <1-6 | other>: <candidate> — evidence: <spec line | file:line | PR | ledger row> — disposition: <IN | PARALLEL-TICKET | PROBE | DEFER -> <target>, trigger: <event> | OUT: <why>>
+  ### Follow-on Census: [N candidates — I IN / P PROBE / N NOTED]
+  - class <1-6 | other>: <candidate> — evidence: <spec line | file:line | PR | ledger row> — disposition: <IN | PROBE | NOTED: <why>>
   - class <n>: N/A because <reason>
   ...
 

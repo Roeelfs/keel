@@ -167,6 +167,20 @@ class Gate(unittest.TestCase):
         self.assertEqual(json.loads((run / "plan.pre-ceiling.json").read_text())["tier"], "standard")
         self.assertEqual(self.receipts(run)[-1]["ceiling_result"], plan["ceiling"])
 
+    def test_spec_admission_refuses_a_floor_above_the_recorded_tier(self):
+        self.ready()
+        run, _ = self.run_dir(fired={"security": "adds authz"})
+        aid = self.spec_req("T-FREEZE")
+        self.decide("admit", aid, ceiling=ad._ceiling(review_tier="light"))
+        rc, out = self.why(run, "--ticket", "T-FREEZE")
+        self.assertEqual((rc, out["hardStopReasons"]), (1, ["admission"]), out)
+        self.assertIn("scope freeze: review tier light -> standard", self.text(out))
+        self.assertIn(f"ruling --id {aid} --verdict amend --review-tier standard", self.text(out))
+        ad.ruling(self.now, OVS, "amend", "Absorb authz", "absorb", aid, changes="include authz",
+                  ceiling=ad._ceiling(review_tier="standard"), programs=str(self.programs), rows={})
+        rc, out = self.why(run, "--ticket", "T-FREEZE")
+        self.assertEqual((rc, out["admission"]), (0, "proceed"), out)
+
     def test_5_parked_and_killed_stop_with_reason_revisit_and_appeal_command(self):
         self.ready()
         run, _ = self.run_dir()

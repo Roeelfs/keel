@@ -183,7 +183,7 @@ A spec written in a long session accumulates blind spots. This skill breaks that
 
 **How to handle results:**
 - `update-current-spec` with CRITICAL/MAJOR severity can be applied in Step 5c if evidence is clear and the change is within the target spec's scope
-- `update-other-spec`, `combine-specs`, `move-section`, `split-new-spec`, and `create-missing-spec` require an explicit user decision or a follow-up issue; do not silently edit other active worktrees
+- `update-other-spec`, `combine-specs`, `move-section`, `split-new-spec`, and `create-missing-spec` require an explicit user decision; do not silently edit other active worktrees
 - `mark-intentional` entries go into the report and, if confirmed by the user, into project memory as an acknowledged divergence
 - False positives go under Resolved with the scout/investigator evidence
 
@@ -379,7 +379,7 @@ Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
 
 | Answer | The review |
 |--------|------------|
-| admitted, amended, or a standing founder ruling (admit/amend, incl. a census row) | Proceeds. `run_dir.apply_ceiling` applies the ceiling. `review_tier` and `lanes_max` lower the plan, never below the floor (fired gate: `standard`; unwaived path floor: `critical`), and the cut keeps `codex-adversarial` at `critical`. `legal_lane: true` adds `legal-auditor` and protects it from the cut. A `--prior` re-review never carries these required lanes (`legal-auditor`, and `codex-adversarial` at `critical`): they audit the whole changed spec. `falsifiers_max` caps the falsifier batches. `hotfix` is never clamped in tier or lane count; `legal_lane` and `falsifiers_max` still apply. An amend's `changes` print with "apply these to the spec before the review lanes run" |
+| admitted, amended, or a standing founder ruling (admit/amend, incl. a census row) | Proceeds. `run_dir.apply_ceiling` applies the ceiling. `review_tier` and `lanes_max` lower the plan, never below the floor (fired gate: `standard`; unwaived path floor: `critical`), and the cut keeps `codex-adversarial` at `critical`. `legal_lane: true` adds `legal-auditor` and protects it from the cut. `falsifiers_max` caps the falsifier batches. `hotfix` is never clamped in tier or lane count; `legal_lane` and `falsifiers_max` still apply. An amend's `changes` print with "apply these to the spec before the review lanes run" |
 | no answer | `gate` files the review's request under the ledger lock and the review stops as pending: send the printed payload (or note `ledger-only`), rerun when the verdict lands |
 | pending, timed-out | Stops; a caller not yet on the id is joined to it. A timed-out id is the founder's |
 | parked, killed (an Overseer verdict) | Stops with the reason and `revisit_when`, plus the appeal command for a requester |
@@ -413,21 +413,12 @@ cost follows turns x context. The levers, all in this skill: no LLM agent runs a
 `stage.py` gate the main loop runs); the dossier and decisions miners and the Codex envelope extraction run on
 Codex (`verify` / `luna` / `luna`), with the Claude lane as the fallback only when the Codex lane is DEAD,
 BLOCKED-ON-QUOTA or fails validation (graded by artifact); a re-review reuses the prior dossier and re-runs only
-the lanes its depth mode selects; the falsifier skips corroborated MAJOR; ceilings are enforced.
+the lanes verifying the applied fixes; the falsifier skips corroborated MAJOR; ceilings are enforced.
 
-**Re-review depth (R1, one mechanism)** (`stage.py prepare --prior <old run dir>`): copies the prior dossier,
-questions and decisions and diffs the spec by markdown section (`inputs/spec.delta.diff`, `inputs/delta.md`). The
-mode is measured, not chosen: **fix-verify** when the edit is 150 changed lines or fewer (`FIX_VERIFY_MAX_LINES`) and
-no gate fired that the prior plan did not have; **delta** otherwise. Both RE-RUN a `floor` lane, a lane with no
-usable prior result, and a lane that raised a finding `mark-applied` recorded as applied (verify the fix). Delta
-also re-runs fired-gate lanes and lanes whose prior findings name a changed section heading or `section N`;
-fix-verify re-runs a gate lane only if its gate is newly fired. Every other lane is CARRIED: prior envelope and
-findings copied minus REFUTED and applied findings, listed as "carried forward". Re-run briefs get the delta block.
-Merge and falsifier waves run over carried + new findings. The re-review's Why (`inputs/context.md`) must tag every item added since the prior round `NOW` or `FOLLOW-UP` (SKILL.md Step 5c triage); only `NOW` items may amend the spec. No new dossier in either mode; a prior run without
-`inputs/spec.snapshot.md` cannot seed a re-review: run a full review. No spec is ever skipped by this ladder.
-`report-check` archives every run dir it passes (`stage.py` `archive_run`: `$SPEC_REVIEW_ARCHIVE/<spec stem>/<run name>`,
-default base `~/.claude/spec-review/runs`) and prints it as `archivePath`; `mark-applied` updates the archived
-`merged.json` too, so the archive is a complete `--prior` seed after the session's scratchpad is gone.
+**Fix verification.** See SKILL.md Step 2. The script supplies the prior dossier, the applied finding ids
+and the spec diff (`inputs/spec.delta.diff`). Other available lane results are carried after removing
+refuted findings. `report-check` archives the run under `$SPEC_REVIEW_ARCHIVE/<spec stem>/<run name>`
+(default `~/.claude/spec-review/runs`) and prints its `archivePath`. `mark-applied` also updates the archive.
 
 **Tier rules (R2-R4)**, enforced by `run_dir.py plan` from `frame.json` (`repo`, `harnessOnly`, `floorDomain`):
 `critical` is refused unless the repo is in `lanes.json` `cynapRepos`, the spec is not tooling/harness-only, and a
@@ -500,24 +491,14 @@ Why: in a backtest of mission chains (spec, fix, next spec, next fix), most unpl
 knowable before build, and about half had no data or contract dependency on the mission before them, yet they ran
 one after another. Four report tables move that discovery to review time and turn it into parallel work.
 
-- **Follow-on dispositions (F1).** completeness-reviewer section H, a premortem: "this spec merged 30 days ago and
-  more missions were needed; name them." High recall, filtered by evidence (a candidate with no spec line, file:line,
-  PR or ledger row is dropped). Seeded classes: every deployed host running the new path; refusal paths a bake can
-  match; the same defect class fixed elsewhere; release and version mechanics; recovery after a half-applied attempt;
-  each drive or bake leg reachable on its fixture. Dispositions: `IN`, `PARALLEL-TICKET`, `PROBE`, `DEFER -> <target>`
-  with a trigger, `OUT`. The join/defer rule decides `DEFER`: a need the spec's own goal (or its map's exit criteria)
-  cannot pass without is never deferred. Required where completeness runs; `no candidates: <classes checked>` is the
-  empty receipt.
-- **Unknowns (F3).** Every claim nothing has proven: an uncaptured external sample, a deployed limit, a read-only
-  dry run per seam on real target bytes (per seam, because the first failure masks the next), fixture readiness for
-  each drive or bake leg, and for a performance goal a full-path per-hop trace before any fix. Each row is a
-  read-only, time-boxed probe ticket with a document deliverable. **At most 3 probes per spec** by default:
-  merge probes that share a seam, and go over only with a `probe cap override: <reason>` line under the table
-  (the validator refuses a 4th row without it). Probes route to the cheapest lane class: Codex `luna` document
-  lanes first, `sonnet` or `haiku` when Codex is unavailable, never `opus`; an uncapped probe wave on the top
-  model is the one way this section can cost more than the late missions it saves. All probes dispatch in one message; at
-  `standard`/`critical` a build ticket on a probed seam is blocked by its probe, at `light` the probe is advisory.
-  Results amend the spec once (`--prior`, fix-verify).
+- **Follow-on dispositions (F1).** The completeness-reviewer checks each deployed host, refusal path,
+  related defect, release/version step, recovery path and acceptance fixture. Record the evidence and use
+  the dispositions in the report template. Use `no candidates: <classes checked>` as the empty receipt.
+- **Unknowns (F3).** Probe unproven claims that could affect Step 5c. Use read-only, time-boxed checks with
+  a named deliverable. Group probes by seam, at most 3 unless the report names a `probe cap override: <reason>`.
+  Use Codex `luna` first, then Sonnet or Haiku when Codex is unavailable. Run probes in parallel before the
+  build of any ship they block. Apply probe results to the spec before fix verification.
+
 - **Founder decisions owed (F7).** Every open default, ruling, signature and ADR status change the ships need, each
   with a recommended answer, grilled in one round before the spec merges, so a spec merges once.
 - **Ship plan (F4).** The spec's `## Ships` table (`ship | scope items | files and contracts | blockedBy | dependency`)
@@ -534,27 +515,18 @@ one after another. Four report tables move that discovery to review time and tur
 - **Sibling contract agreement (F5).** spec-drift-scout question 7: specs under one map that share a contract get
   a `contract agreement` table; a disagreement is MAJOR, `amend-both` or `sequence-after`.
 
-`validate_review_report.py` refuses a candidate with no evidence or disposition, a `PARALLEL-TICKET`/`DEFER` with no
-tracker id (the synthesizer writes `to-file`; `--final` before the commit refuses it), a `DEFER` with no trigger, a
-`PROBE` with no Unknowns row, an unknown with no probe, time-box or blocked ship, and a decision with no recommended
-answer.
-
 **Measurement: discovered missions per map.** Not a gate. When a map closes, count the child tickets added after
 charting and label each with the chain taxonomy: knowable at spec, knowable with a spike, genuinely new, scope cut
 or deferred, end goal undefined, serial but parallelizable, split too early, gate-driven. Each `State as of` map
 comment reports the running count (`discovered: N since charting`). It is the data any future appetite or reference-class rule would need; no stop rule uses it until
 that data exists.
 
-## Scope triage: NOW vs FOLLOW-UP
+## Scope triage
 
-Founder 2026-12-13: a review aims at the ultimate working feature, with initial architecture and design first; hardening is backlog, not build scope. Measured: one spec carried 11 review MAJORs as build obligations although working installs needed two fixes. A later 71-day investigation of one stuck feature found the review itself biased toward scope: of 32 blockers about 29 surfaced only at the live bake, 1 at spec review and 0 in CI, though about 24 were knowable from existing code; about 76% of review recommendations added scope, 8% cut it and 3.2% asked for end-to-end proof; unknowns were deferred to the bake; every round grew the spec; new features invented parallel architectures. The rules below define "done" and make the review produce completion. Industry anchors: spec-kit `/speckit.analyze` (a 50-finding cap and simplicity/anti-abstraction gates), Kiro (requirements, design, tasks), Shape Up (appetite and a circuit breaker), the tracer bullet / walking skeleton, ATDD (the acceptance test first).
+See SKILL.md Step 5c for the validity rule and the report template for evidence, proof and the cut list.
+At standard and critical, the Why block names one runnable acceptance scenario, its target environment
+or fixture, and terminal state. It also names the existing primitives used by the smallest working feature.
 
-- **Why block.** It states the **smallest working feature** (one sentence) and, at `standard`/`critical`, the **done scenario**: ONE executable acceptance scenario, given as a command or test path, plus the target environment/fixture and the expected terminal state (`Done scenario: <command or test> on <env/fixture> -> <terminal state>`). `stage.py why-gate` and `prepare` refuse a standard/critical run whose `context.md` lacks the line. The report header carries it verbatim as `### Done scenario: ...`. The frame also names the existing primitives the spec builds on: one path, no additional architecture.
-- **NOW = reproduced.** A surviving CRITICAL/MAJOR is `NOW` only with a **Repro**: a file:line anchor plus a probe command or failing test showing the done scenario fails without the fix. Without one it is `FOLLOW-UP` (one backlog ticket, no spec amendment, Proof `follow-up: <ticket id>`; the build PR lists these rows and builds none), or an Unknowns `PROBE` if it might block the done scenario. An unfalsified security/data-loss CRITICAL is never downgraded to FOLLOW-UP, and it still needs its Repro.
-- **Cap.** At most **5 NOW finding rows** (drive, bake and UX rows do not count). More needs a `### Cap override: <quoted founder ruling>` line; otherwise the validator fails and the main loop grills the founder for a cut decision, recommended answer first.
-- **Cut list.** `### Cut list` (standard/critical, at least one line): what the smallest working feature explicitly does NOT include, one `- <item> -> <tracker id | dropped>` line each (`to-file` until Step 5c files it; `--final` refuses it).
-- **Probe, don't defer.** A NOW row's Proof or Repro never reads `at bake`, `during bake`, `post-deploy will confirm`, `verify in prod` or `confirm live` (case-insensitive); the tier-critical POST-DEPLOY BAKE row keeps its role. An unknown that could block the done scenario is a probe run BEFORE build, and build tickets on its seam stay blocked until it lands.
-- **Round circuit breaker.** `prepare --prior` counts rounds from the archived run chain (`state.json` `round`; an older archive without the counter counts as round 1, or 2 when it had a prior). A 3rd round or later is a hard stop unless `--founder-cut "<founder's words>"` is passed, only in the founder's own turn (the `--admission-override` pattern). Re-review reports carry `### Review round: <n>` and `### Spec delta: +A/-D lines, N NOW items added`; `stage.py` computes A/D from the spec diff and hands them to the writer. A > 2xD with no NOW item added must say `scope-growth` and be listed under Founder decisions owed.
 - **Primitive map.** Where `primitive-reuse-auditor` ran (every tier but hotfix), `### Primitive map` lists each capability the spec needs, its existing primitive with file:line, `REUSE`/`EXTEND`/`NEW`, and for NEW the reason nothing existing expresses it. A NEW with no reason, or a second owner for a contract that already has one, is a MAJOR "parallel architecture" finding.
 - **Lifetime reconciliation.** `constraint-reconciler` (standard/critical) pairs every value the spec adds or tightens (TTL, lease, expiry, token lifetime, scope binding, strict validation, uniqueness, retry/backoff) with every lifecycle it must survive (credential rotation, reconnect, re-install, expiry/refresh, retry, concurrent actor, migration of existing rows) and reports each conflict with both anchors. Example class: a lease longer than the credential it is bound to strands every long-lived claim.
 

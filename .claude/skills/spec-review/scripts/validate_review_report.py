@@ -6,10 +6,6 @@ dispositions, unknowns and founder-decisions tables.
 Usage:
     python3 validate_review_report.py [--final] <review-report.md>
 
---final (Step 9, before the review is committed): a follow-on Tracker cell
-still reading `to-file` is refused; report-check accepts it because the main
-loop files those tickets in Step 5c.
-
 Exit 0 on pass, 1 on any failure. Prints one line per failure plus a
 per-lane verdict-count summary.
 """
@@ -113,16 +109,15 @@ def carried_rows(body):
     return (rows[0], rows[1:]) if rows else ([], [])
 
 
-def carried_errors(text, surviving_ids, severity=None):
+def carried_errors(text, surviving_ids, noted_ids):
     """P1/P3: every surviving CRITICAL/MAJOR id sits in a carried row with a named proof; a drive, bake or
     owed proof names an owner and a close-by date; a critical-tier report carries both boundary rows.
     S1: at standard/critical each row is Scope NOW or FOLLOW-UP; a NOW finding row needs a Repro; at most
     NOW_CAP NOW rows without a founder cap override; a CRITICAL is never FOLLOW-UP; a NOW proof never defers."""
-    severity = severity or {}
     critical = re.search(r"\(tier critical\)", text, re.IGNORECASE) is not None
     rt = re.search(r"\(tier standard\)[^\n]*?runtime path:\s*([^\n;—]+)", text, re.IGNORECASE)
     standard_runtime = rt is not None and rt.group(1).strip().strip("`<>").lower() not in ("", "none", "n/a")
-    if not surviving_ids and not critical and not standard_runtime:
+    if not surviving_ids and not critical and not standard_runtime and carried_block(text) is None:
         return []
     body = carried_block(text)
     if body is None:
@@ -136,13 +131,13 @@ def carried_errors(text, surviving_ids, severity=None):
     errors = []
     scoped = col["scope"] is not None
     if full_tier(text) and rows and (not scoped or col["repro"] is None):
-        errors.append("tier standard/critical: '## Carried obligations' needs Scope (NOW|FOLLOW-UP) and Repro columns "
+        errors.append("tier standard/critical: '## Carried obligations' needs Scope (NOW) and Repro columns "
                       "(| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |)")
     listed = set()
     now_rows = []
     for r in rows:
         if scoped:
-            errors += scope_errors(r, cell, severity)
+            errors += scope_errors(r, cell)
             if cell(r, "scope").upper().startswith("NOW") and CARRIED_ID_RE.search(" | ".join(r)):
                 now_rows.append(r[0])
         row_text = " | ".join(r)
@@ -150,18 +145,20 @@ def carried_errors(text, surviving_ids, severity=None):
         proof = cell(r, "proof")
         if proof.lower() in EMPTY_CELLS:
             errors.append(f"carried row '{r[0]}' has no named proof (test, probe, drive or bake): {proof!r}")
-        if proof.lower().startswith("follow-up") and not re.search(r"\b[A-Z]{2,}-\d+\b|to-file", proof):
-            errors.append(f"carried row '{r[0]}' is a follow-up with no backlog ticket id: {proof!r}")
+        if proof.lower().startswith("follow-up"):
+            errors.append(f"carried row '{r[0]}' uses follow-up proof; cite proof of the spec fix or move the item to Noted, not owed")
         boundary = DRIVE in row_text.upper() or BAKE in row_text.upper() or "owed" in proof.lower()
         if boundary and (cell(r, "owner").lower() in EMPTY_CELLS or not DATE_RE.search(cell(r, "close-by"))):
             errors.append(f"carried row '{r[0]}' is a drive, bake or owed proof without an owner and a close-by date (YYYY-MM-DD)")
     if len(now_rows) > NOW_CAP and not cap_override(text):
         errors.append(f"'## Carried obligations' has {len(now_rows)} NOW rows, over the cap of {NOW_CAP}: grill the founder for a "
-                      "cut decision (recommended answer first), re-tag the rest FOLLOW-UP, or quote the founder ruling on a "
+                      "cut decision (recommended answer first), or quote the founder ruling on a "
                       "'### Cap override: <founder ruling>' line")
+    if overlap := sorted(listed & noted_ids):
+        errors.append("Noted, not owed items cannot be carried obligations: " + ", ".join(overlap))
     missing = [i for i in surviving_ids if i not in listed]
     if missing:
-        errors.append("'## Carried obligations' is missing: " + ", ".join(missing) + " (each surviving CRITICAL/MAJOR id needs a table row).")
+        errors.append("'## Carried obligations' is missing: " + ", ".join(missing) + " (each owed CRITICAL/MAJOR id needs a table row).")
     if critical:
         for need in (DRIVE, BAKE):
             if not any(need in " | ".join(r).upper() for r in rows):
@@ -194,27 +191,21 @@ def cap_override(text):
     return m is not None and "founder" in m.group(1).lower()
 
 
-def scope_errors(r, cell, severity):
+def scope_errors(r, cell):
     """S1/S5: one carried row's Scope, Repro and deferral rules."""
     row_text = " | ".join(r)
     if DRIVE in row_text.upper() or BAKE in row_text.upper():
         return []
     scope = cell(r, "scope").strip().upper()
     ids = CARRIED_ID_RE.findall(row_text)
-    if scope not in ("NOW", "FOLLOW-UP"):
-        return [f"carried row '{r[0]}' needs Scope NOW or FOLLOW-UP, got {cell(r, 'scope')!r}"]
-    if scope == "FOLLOW-UP":
-        crit = [i for i in ids if severity.get(i) == "CRITICAL"]
-        errors = [f"carried row '{r[0]}' tags CRITICAL {', '.join(crit)} FOLLOW-UP: a surviving CRITICAL is NOW, never downgraded"] if crit else []
-        if not cell(r, "proof").lower().startswith("follow-up"):
-            errors.append(f"carried row '{r[0]}' is FOLLOW-UP: its Proof is 'follow-up: <ticket id>'")
-        return errors
+    if scope != "NOW":
+        return [f"carried row '{r[0]}' needs Scope NOW, got {cell(r, 'scope')!r}"]
     errors = []
     repro = cell(r, "repro")
-    if ids and not (ANCHOR_RE.search(repro) and REPRO_ACTION_RE.search(repro)):
-        errors.append(f"carried row '{r[0]}' is NOW with no Repro (a file:line anchor plus a probe command or failing test "
-                      "showing the done scenario fails without the fix): re-tag it FOLLOW-UP, or make it an Unknowns PROBE "
-                      f"if it might block the done scenario; got {repro!r}")
+    rule = re.match(r"^in-force rule:\s*\S", repro, re.IGNORECASE)
+    if ids and not (ANCHOR_RE.search(repro) and (rule or REPRO_ACTION_RE.search(repro))):
+        errors.append(f"carried row '{r[0]}' is NOW with no Repro: cite a file:line plus a failing acceptance "
+                      f"probe/test or an in-force rule and its conflict; got {repro!r}")
     for name in ("proof", "repro"):
         hit = DEFERRAL_RE.search(cell(r, name))
         if hit:
@@ -249,7 +240,7 @@ def cut_list_errors(text, final=False):
     for line in lines:
         m = CUT_LINE_RE.match(line)
         target = m.group("target").strip().strip("`*") if m else ""
-        ok = bool(TRACKER_ID_RE.search(target)) or target.lower().startswith("dropped") or (not final and target.lower() == TO_FILE)
+        ok = bool(TRACKER_ID_RE.search(target)) or target.lower().startswith("dropped")
         if not ok:
             errors.append(f"cut list line {line!r} needs '-> <tracker id | dropped>'")
     return errors
@@ -307,9 +298,8 @@ def primitive_map_errors(text):
     return errors
 
 
-DISPOSITIONS = ("IN", "PARALLEL-TICKET", "PROBE", "DEFER", "OUT")
+DISPOSITIONS = ("IN", "PROBE", "NOTED")
 NO_CANDIDATES_RE = re.compile(r"\bno candidates\b", re.IGNORECASE)
-TO_FILE = "to-file"
 
 
 def table(body, *names):
@@ -333,16 +323,15 @@ def follow_on_required(text):
 
 
 def follow_on_errors(text, final=False):
-    """F1: every follow-on candidate has evidence and one disposition; PARALLEL-TICKET and DEFER name a tracker
-    id; DEFER names its trigger; any PROBE row needs an Unknowns table. Returns (errors, has_probe)."""
+    """Check that each candidate has evidence and a disposition; PROBE requires a named Unknowns row."""
     body = section_block(text, "Follow-on dispositions")
     if body is None:
         return (["tier runs the follow-on census but no '### Follow-on dispositions' section exists."]
                 if follow_on_required(text) else []), False
-    rows, col = table(body, "candidate", "evidence", "disposition", "tracker", "trigger")
+    rows, col = table(body, "candidate", "evidence", "disposition")
     if col["disposition"] is None:
         return ["'### Follow-on dispositions' needs a table with a Disposition column "
-                "(| # | Candidate | Class | Evidence | Disposition | Tracker | Trigger |)."], False
+                "(| # | Candidate | Class | Evidence | Disposition |)."], False
     if not rows and not NO_CANDIDATES_RE.search(body):
         return ["'### Follow-on dispositions' has no rows; write 'no candidates: <classes checked>' as the receipt."], False
     errors, has_probe = [], False
@@ -356,11 +345,6 @@ def follow_on_errors(text, final=False):
         has_probe |= disp == "PROBE"
         if cell_of(r, col, "evidence").lower() in EMPTY_CELLS:
             errors.append(f"follow-on row '{name}' cites no evidence (spec line, file:line, PR or ledger row); drop it or cite one")
-        tracker = cell_of(r, col, "tracker").lower()
-        if disp in ("PARALLEL-TICKET", "DEFER") and (tracker in EMPTY_CELLS or (final and tracker == TO_FILE)):
-            errors.append(f"follow-on row '{name}' is {disp} with no tracker id (file the ticket, then write its id)")
-        if disp == "DEFER" and cell_of(r, col, "trigger").lower() in EMPTY_CELLS:
-            errors.append(f"follow-on row '{name}' is DEFER with no trigger event")
     return errors, has_probe
 
 
@@ -443,14 +427,15 @@ def validate(text, final=False):
             "anywhere in the report: " + ", ".join(missing_verdict)
         )
 
-    # P1: every surviving CRITICAL/MAJOR finding, from any lane, is carried to the build with a named proof.
+    noted = section_block(text, "Noted, not owed") or ""
+    noted_ids = set(CARRIED_ID_RE.findall(noted))
     surviving_ids = sorted(
         rid
         for rid in ids
-        if id_has_verdict_elsewhere(rid, text)
+        if rid not in noted_ids and id_has_verdict_elsewhere(rid, text)
         and not _id_verdict_is(rid, text, ("REFUTED",))
     )
-    failures += carried_errors(text, surviving_ids, ids)
+    failures += carried_errors(text, surviving_ids, noted_ids)
     failures += done_errors(text) + cut_list_errors(text, final) + delta_errors(text) + primitive_map_errors(text)
 
     # F1/F3/F7: follow-on dispositions, unknowns with probes, founder decisions with a recommended answer.
