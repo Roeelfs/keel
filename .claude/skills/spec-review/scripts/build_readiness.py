@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Build readiness: the executable implementation review that runs before any build dispatch.
+
+Usage:
+    python3 build_readiness.py <spec.md> [--root <repo root>]
+
+Reads the `## Build readiness` section of the spec, else of its `<spec-without-.md>.review.md`:
+
+    ## Build readiness
+    Acceptance: `pytest tests/e2e/test_install.py` on the test org
+    Last run: 2026-12-14 fail — first refusal: src/install.py:88 claim ref missing
+    Order: the end-to-end path (walking skeleton) is built first, then hardening
+
+    ### Gate walk
+    | Site | Guard | Status |
+    | src/install.py:88 | claim ref present | fail |
+
+    ### Lifetimes
+    | Lifetime A | Value A | Lifetime B | Value B | Status |
+    | invite token | 7d | claim ref | 24h | ok |
+
+    ### Environment
+    | Need | Status |
+    | INSTALL_FLAG on the test org | present |
+
+Checks: a repo path named in Acceptance exists; the scenario ran at least once (pass, or fail at a
+named first refusal); no Gate walk site is `unknown`; no Lifetimes pair is a `conflict`; no
+Environment need is `missing` (Lifetimes and Environment accept a `none: <why>` line instead of a
+table); Order puts the end-to-end path first.
+Exit 0 prints `[]`. Exit 1 prints a JSON list of blockers, each `{check, problem, next}`; `next` is
+the command or step that clears it.
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+LAST_RUN_RE = re.compile(r"^Last run:\s*(\d{4}-\d{2}-\d{2})\s+(pass|fail)\b(.*)$", re.MULTILINE | re.IGNORECASE)
+REFUSAL_RE = re.compile(r"first refusal:\s*(\S.*)", re.IGNORECASE)
+ORDER_RE = re.compile(r"end-to-end|end to end|walking skeleton|\be2e\b", re.IGNORECASE)
+NONE_RE = re.compile(r"^none:\s*\S", re.MULTILINE | re.IGNORECASE)
+TABLES = (
+    ("Gate walk", "Site", ("pass", "fail", "unknown"), "unknown", False),
+    ("Lifetimes", "Lifetime A", ("ok", "conflict"), "conflict", True),
+    ("Environment", "Need", ("present", "missing"), "missing", True),
+)
+
+
+def readiness_section(text):
+    m = re.search(r"^##\s+Build readiness\s*$", text, re.MULTILINE | re.IGNORECASE)
+    if not m:
+        return None
+    nxt = re.search(r"^##\s+\S", text[m.end():], re.MULTILINE)
+    return text[m.end(): m.end() + nxt.start()] if nxt else text[m.end():]
+
+
+def subsection(body, title):
+    m = re.search(r"^###\s+" + re.escape(title) + r"\s*$", body, re.MULTILINE | re.IGNORECASE)
+    if not m:
+        return None
+    nxt = re.search(r"^#{1,3}\s+\S", body[m.end():], re.MULTILINE)
+    return body[m.end(): m.end() + nxt.start()] if nxt else body[m.end():]
+
+
+def field(body, name):
+    m = re.search(r"^" + re.escape(name) + r":\s*(.*)$", body, re.MULTILINE | re.IGNORECASE)
+    return m.group(1).strip() if m else None
+
+
+def rows(body):
+    lines = [l.strip() for l in body.splitlines() if l.strip().startswith("|")]
+    cells = [[c.strip().strip("*`").strip() for c in l.strip("|").split("|")] for l in lines]
+    return [c for c in cells if not all(re.fullmatch(r":?-{3,}:?", x) for x in c if x)]
+
+
+def acceptance_paths(value):
+    paths = []
+    for token in value.split():
+        token = token.strip("`'\"(),;").split("::")[0]
+        if "://" in token or "/" not in token:
+            continue
+        paths.append(token.rstrip("/.:"))
+    return paths
+
+
+def blocker(check, problem, nxt):
+    return {"check": check, "problem": problem, "next": nxt}
+
+
+def check_acceptance(body, root):
+    value = field(body, "Acceptance")
+    if not value:
+        return [blocker("acceptance", "no `Acceptance:` line",
+                        "add `Acceptance: <command or test path>` naming the done-scenario test")]
+    paths = acceptance_paths(value)
+    if not paths:
+        return [blocker("acceptance", f"`Acceptance: {value}` names no repo path",
+                        "name the acceptance test file (repo-relative) in the Acceptance line")]
+    return [blocker("acceptance", f"acceptance path `{p}` does not exist under {root}",
+                    f"write the failing acceptance test at {p} first, then rerun build_readiness.py")
+            for p in paths if not (root / p).exists()]
+
+
+def check_last_run(body):
+    m = LAST_RUN_RE.search(body)
+    if not m:
+        return [blocker("last-run", "no `Last run: <YYYY-MM-DD> pass|fail` line: the scenario never ran",
+                        "run the Acceptance command once and record `Last run: <date> pass` or "
+                        "`Last run: <date> fail — first refusal: <file:line or error>`")]
+    if m.group(2).lower() == "fail" and not REFUSAL_RE.search(m.group(3)):
+        return [blocker("last-run", "the last run failed with no named first refusal",
+                        "rerun the Acceptance command and record where it first refuses: "
+                        "`first refusal: <file:line or error text>`")]
+    return []
+
+
+def check_table(body, title, key, allowed, bad, none_ok):
+    sub = subsection(body, title)
+    if sub is None:
+        return [blocker(title.lower(), f"no `### {title}` subsection",
+                        f"add `### {title}` with its table" + (" or a `none: <why>` line" if none_ok else ""))]
+    table = rows(sub)
+    if not table:
+        if none_ok and NONE_RE.search(sub):
+            return []
+        return [blocker(title.lower(), f"`### {title}` has no rows",
+                        f"fill the `### {title}` table" + (" or write `none: <why>`" if none_ok else ""))]
+    head = [h.lower() for h in table[0]]
+    status = next((i for i, h in enumerate(head) if h == "status"), None)
+    if status is None:
+        return [blocker(title.lower(), f"`### {title}` table has no Status column",
+                        f"add a Status column ({'|'.join(allowed)})")]
+    out = []
+    for row in table[1:]:
+        name = row[0] if row else "?"
+        value = row[status].lower() if status < len(row) else ""
+        if value not in allowed:
+            out.append(blocker(title.lower(), f"{key} `{name}` has status `{value or 'empty'}`",
+                               f"set its status to one of {'|'.join(allowed)}"))
+        elif value == bad:
+            nxt = {"unknown": f"walk the guard at `{name}` (read it or run the scenario to it) and record pass|fail",
+                   "conflict": f"reconcile `{name}` against its pair in the spec, then mark it ok",
+                   "missing": f"provision `{name}` (flag, fixture or credential) and mark it present"}[bad]
+            out.append(blocker(title.lower(), f"{key} `{name}` is `{bad}`", nxt))
+    if len(table) == 1:
+        out.append(blocker(title.lower(), f"`### {title}` has a header and no rows", f"fill the `### {title}` table"))
+    return out
+
+
+def check_order(body):
+    value = field(body, "Order")
+    if not value or not ORDER_RE.search(value):
+        return [blocker("order", "no `Order:` line putting the end-to-end path first",
+                        "add `Order: the end-to-end path (walking skeleton) is built first`")]
+    return []
+
+
+def check(text, root):
+    body = readiness_section(text)
+    if body is None:
+        return [blocker("section", "no `## Build readiness` section in the spec or its .review.md",
+                        "add `## Build readiness` (format: reference.md#build-readiness-the-executable-implementation-review)")]
+    out = check_acceptance(body, root) + check_last_run(body)
+    for args in TABLES:
+        out += check_table(body, *args)
+    return out + check_order(body)
+
+
+def default_root(spec):
+    try:
+        top = subprocess.run(["git", "-C", str(spec.parent), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        return Path(top)
+    except (OSError, subprocess.CalledProcessError):
+        return spec.parent
+
+
+def source_text(spec):
+    text = spec.read_text()
+    if readiness_section(text) is None:
+        review = spec.with_name(spec.name[:-3] + ".review.md" if spec.name.endswith(".md") else spec.name + ".review.md")
+        if review.is_file():
+            return review.read_text()
+    return text
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("spec")
+    ap.add_argument("--root")
+    a = ap.parse_args(argv)
+    spec = Path(a.spec).resolve()
+    if not spec.is_file():
+        print(json.dumps([blocker("spec", f"{spec} is not a file", "pass the spec path")], indent=2))
+        return 1
+    root = Path(a.root).resolve() if a.root else default_root(spec)
+    blockers = check(source_text(spec), root)
+    print(json.dumps(blockers, indent=2, ensure_ascii=False))
+    return 1 if blockers else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
