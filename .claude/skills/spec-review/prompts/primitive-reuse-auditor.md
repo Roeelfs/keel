@@ -26,6 +26,10 @@ prompt: |
     product-rules document it links;
   - the skills, plugins, CLIs and planes that drive the system today (for
     example `.claude/skills/`, `tooling/`, plugin manifests).
+  - a generated primitive map, when the instructions file or a doc it links
+    declares one with a line `Primitive map: <path>`. Read it FIRST: it is the
+    inventory to map against. A capability it lists that the spec rebuilds is
+    NEW only with a reason the map's entry cannot meet; cite the entry.
   If none exist, say so and work from the code alone.
 
   ## Step 2. Capability inventory
