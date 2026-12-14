@@ -207,13 +207,10 @@ def resolve_program(row, manifests, chain_stems=()):
 
 
 def load_manifests(programs_dir=None, *, strict=False):
-    root = programs_dir or os.path.join(HOME, "orchestrator/programs")
-    if strict:
-        paths = [os.path.join(root, name) for name in os.listdir(root) if not name.startswith(".") and name.endswith(".json")]
-    else:
-        paths = glob.glob(os.path.join(root, "*.json"))
+    """Rows of every program manifest. A JSON file that is not one is skipped. `strict` raises on a file that
+    cannot be read or parsed: nobody can say whose fold it is."""
     out = []
-    for f in paths:
+    for f in glob.glob(os.path.join(programs_dir or os.path.join(HOME, "orchestrator/programs"), "*.json")):
         if "." in os.path.basename(f)[:-5]:
             continue  # variant snapshots (<slug>.interrupted-wip.json and the like)
         try:
@@ -224,12 +221,7 @@ def load_manifests(programs_dir=None, *, strict=False):
                 raise
             continue
         if not isinstance(d, dict) or not d.get("program"):
-            if strict:
-                raise ValueError(f"{f}: missing program")
             continue
-        if strict and (not isinstance(d["program"], str)
-                       or (d.get("absorbed_by") is not None and not isinstance(d["absorbed_by"], str))):
-            raise ValueError(f"{f}: invalid program or absorbed_by")
         ids = {i.removeprefix("local_") for k in ("manager_session", "orchestrator_session")
                for i in holder_ids(d.get(k))}
         out.append({"slug": d["program"], "ids": ids, "absorbed_by": d.get("absorbed_by"),

@@ -117,6 +117,44 @@ class Wip(Base):
         with self.assertRaises(ss.CannotCheck):
             ss.parking_candidates("demo", self.programs)
 
+    def test_a_json_file_that_is_no_manifest_is_skipped(self):
+        self.manifest([binding("T-1")])
+        self.registry([entry(unblocks=["T-1"]), entry("green", id="next", ticket="T-2")])
+        before = self.run_ss()
+        self.assertEqual(before[0], 0, before[1])
+        self.write(self.programs, "demo-terminal-lanes.json", "[]")
+        self.write(self.programs, "notes.json", '{"title": "no program"}')
+        self.assertEqual(self.run_ss(), before)
+        self.assertEqual(ss.parking_candidates("demo", self.programs), {"T-2"})
+
+    def test_what_only_a_hold_must_prove_leaves_the_gate_alone(self):
+        self.manifest([binding("T-1")])
+        self.registry([entry(unblocks=["T-1"]), entry("green", id="next", ticket="T-2")])
+        before = self.run_ss()
+        self.assertEqual(before[0], 0, before[1])
+        gone = os.path.join(self.tmp, "gone")
+        old = {"program": "old", "absorbed_by": "demo"}
+        for name, text in (("unmigrated", json.dumps({**old, "lanes": {}})),
+                           ("bad binding", json.dumps({**old, "bindings": [{"ticket": "T-9"}]})),
+                           ("missing repo", json.dumps({**old, "repos": [{"path": gone}]})),
+                           ("unreadable", "{")):
+            with self.subTest(name):
+                self.write(self.programs, "old.json", text)
+                self.assertEqual(self.run_ss(), before)
+                with self.assertRaises(ss.CannotCheck):
+                    ss.parking_candidates("demo", self.programs)
+
+    def test_a_malformed_source_refuses_the_hold_instead_of_crashing(self):
+        self.manifest([binding("T-1")])
+        good = [entry(unblocks=["T-1"]), entry("green", id="next", ticket="T-2")]
+        for old, entries in (({"map": "T-9"}, good), ({"repos": ["x"]}, good), ({"bindings": "T-9"}, good),
+                             ({}, [*good, entry(id="bad", map=["T-MAP"])])):
+            with self.subTest(old=old, entries=len(entries)):
+                self.manifest(**{"bindings": [], "slug": "old", "absorbed_by": "demo", **old})
+                self.registry(entries)
+                with self.assertRaises(ss.CannotCheck):
+                    ss.parking_candidates("demo", self.programs)
+
 
 class Specs(Base):
     def test_a_spec_request_while_red_is_a_violation(self):
