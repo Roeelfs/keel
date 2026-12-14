@@ -63,8 +63,9 @@ class LanePlanTests(unittest.TestCase):
     def test_tier_default_sets_and_gate_lanes(self):
         p, errs = plan("standard", gates(security="adds authz"))
         self.assertEqual(errs, [])
-        self.assertEqual({e["label"] for e in p["run"]}, {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "security-miner"})
-        self.assertEqual((p["planned"], p["plannedCodex"], p["overBudget"]), (5, 5, []))
+        self.assertEqual({e["label"] for e in p["run"]}, {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "security-miner",
+                                                          "constraint-reconciler", "primitive-reuse-auditor"})
+        self.assertEqual((p["planned"], p["plannedCodex"], p["overBudget"]), (7, 7, []))
         self.assertEqual(p["laneReasons"]["security-miner"], "gate security fired: adds authz (apps/x/y.ts:1)")
 
     def test_fired_gate_reason_must_quote_evidence(self):
@@ -259,7 +260,7 @@ class LanePlanTests(unittest.TestCase):
         self.assertTrue(any("needs a reason" in e for e in plan("standard", add=["codex-research"])[1]))
 
     def test_add_over_budget_is_advisory_only(self):
-        p, errs = plan("light", add=["codex-research", "codex-adversarial"], reasons={"codex-research": "a", "codex-adversarial": "b"})
+        p, errs = plan("light", add=["codex-research", "codex-adversarial", "codex-standard"], reasons={"codex-research": "a", "codex-adversarial": "b", "codex-standard": "c"})
         self.assertEqual(errs, [])
         self.assertEqual(len(p["overBudget"]), 2)
 
@@ -273,7 +274,7 @@ class LanePlanTests(unittest.TestCase):
         self.assertEqual(m["tiers"]["standard"]["budget"]["maxLanes"], 9)
         self.assertNotIn("codex-research", [e["label"] for e in m["lanes"]])
         self.assertIn("PII", [e["idPrefix"] for e in m["lanes"]])
-        self.assertEqual(MANIFEST["tiers"]["standard"]["budget"]["maxLanes"], 11, "the default must not be mutated")
+        self.assertEqual(MANIFEST["tiers"]["standard"]["budget"]["maxLanes"], 13, "the default must not be mutated")
         for bad in ({"lanes": {"disable": ["codex-frontier"]}}, {"lanes": {"disable": ["security-miner"]}},
                     {"lanes": {"retune": {"edge-case-miner": {"gate": "security"}}}}, {"bogus": 1},
                     {"lanes": {"add": [{"label": "edge-case-miner"}]}}):
@@ -799,8 +800,8 @@ class ApplyCeilingTests(unittest.TestCase):
             run, spec = ceiling_run(tmp, "critical", text, floorDomain="money",
                                     pathFloorReasons={"billing-ledger": "reads services/billing/ledger.ts for a label only"})
             p = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec)
-            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"], p["budget"]["maxLanes"]), ("light", None, 4))
-            self.assertEqual(labels(p), ["codebase-verifier", "edge-case-miner", "codex-frontier"])
+            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"], p["budget"]["maxLanes"]), ("light", None, 6))
+            self.assertEqual(labels(p), ["codebase-verifier", "primitive-reuse-auditor", "edge-case-miner", "codex-frontier"])
             self.assertTrue(all(d["reason"] == "tier critical -> light" for d in p["ceiling"]["dropped"]))
 
     def test_apply_ceiling_respects_credentials_floor(self):
@@ -815,13 +816,13 @@ class ApplyCeilingTests(unittest.TestCase):
             run, spec = ceiling_run(tmp, "standard", g=gates(cutover="backfills `orders.total`"), add=["codex-research"],
                                     reasons={"codex-research": "vendor docs needed"})
             before = labels(run_dir.read_json(run / "plan.json"))
-            self.assertEqual(len(before), 6)
-            p = run_dir.apply_ceiling(run, {"lanes_max": 5}, spec)
+            self.assertEqual(len(before), 8)
+            p = run_dir.apply_ceiling(run, {"lanes_max": 7}, spec)
             self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research"])
             p = run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)
-            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research", "edge-case-miner"])
-            self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer", "cutover-architect"])
-            self.assertEqual((p["planned"], p["ceiling"]["lanes_before"], p["ceiling"]["lanes_after"]), (4, 6, 4))
+            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research", "edge-case-miner", "constraint-reconciler"])
+            self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer", "cutover-architect", "primitive-reuse-auditor"])
+            self.assertEqual((p["planned"], p["ceiling"]["lanes_before"], p["ceiling"]["lanes_after"]), (5, 8, 5))
             self.assertIn("protected lanes alone exceed lanes_max 2", p["ceiling"]["lanes_note"])
             self.assertIn({"label": "edge-case-miner", "reason": "gate: admission ceiling lanes_max 2"}, p["skipped"])
             self.assertEqual(sorted(labels(run_dir.apply_ceiling(run, {"lanes_max": 0}, spec))), sorted(labels(p)))
@@ -830,13 +831,13 @@ class ApplyCeilingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run, spec = ceiling_run(tmp, "light")
             original = (run / "plan.json").read_text()
-            self.assertEqual(run_dir.apply_ceiling(run, None, spec)["planned"], 3)
+            self.assertEqual(run_dir.apply_ceiling(run, None, spec)["planned"], 4)
             self.assertFalse((run / "plan.pre-ceiling.json").exists(), "no ceiling and no clamp: nothing saved")
             p = run_dir.apply_ceiling(run, {"review_tier": "critical", "lanes_max": 10, "cut": "c"}, spec)
-            self.assertEqual((p["tier"], p["planned"], p["ceiling"]["dropped"]), ("light", 3, []))
+            self.assertEqual((p["tier"], p["planned"], p["ceiling"]["dropped"]), ("light", 4, []))
             self.assertEqual((run / "plan.pre-ceiling.json").read_text(), original)
-            self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)["planned"], 2)
-            self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 3}, spec)["planned"], 3, "clamps never compound")
+            self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 3}, spec)["planned"], 3)
+            self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 4}, spec)["planned"], 4, "clamps never compound")
             self.assertEqual((run / "plan.pre-ceiling.json").read_text(), original)
             run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)
             restored = run_dir.apply_ceiling(run, None, spec)
@@ -851,7 +852,7 @@ class ApplyCeilingTests(unittest.TestCase):
             for cap in (3, 2):
                 p = run_dir.apply_ceiling(run, {"review_tier": "light", "lanes_max": cap}, spec)
                 self.assertEqual(p["tier"], "light")
-                self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer"], cap)
+                self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer", "primitive-reuse-auditor"], cap)
                 ignored = [d for d in p["ceiling"]["dropped"] if d["label"] == "observability-auditor"]
                 self.assertEqual(len(ignored), 1)
                 self.assertTrue(ignored[0]["reason"].startswith("lanePlan drop ignored at tier light: "), ignored)

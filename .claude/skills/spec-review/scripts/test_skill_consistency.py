@@ -52,9 +52,11 @@ MANIFEST = run_dir.load_manifest()
 # 2026-11-12: 16650 -> 16900. Cost levers: passing the archived run dir as --prior is a Step 2 decision, the archive
 # printed by report-check is a Step 4 output, and the probe cap and lane class are Step 5c dispatch duties; the
 # archive layout, the override line and the rationale live in reference.md.
-MAX_SKILL_BYTES = 16900
+# 2026-12-14: 16900 -> 16950. Two new reviewers (constraint-reconciler, primitive-reuse-auditor) are named in the
+# frontmatter lane count; their briefs live in prompts/ and the rationale in reference.md.
+MAX_SKILL_BYTES = 16950
 
-# Lanes that are gated supplements / substitutes, not part of the "13 reviewers".
+# Lanes that are gated supplements / substitutes, not part of the "15 reviewers".
 SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "critic-adversarial", "critic-frontier", "dependency-currency", "fable-frontier-judge", "critic-security"}
 
 
@@ -97,12 +99,12 @@ class ManifestTests(unittest.TestCase):
             first = (PROMPTS_DIR / name).read_text().splitlines()[0]
             self.assertRegex(first, r"^ROLE: [a-z][a-z0-9-]+$", f"{name} must start with a ROLE: label")
 
-    def test_reviewer_count_is_13(self):
+    def test_reviewer_count_is_15(self):
         reviewers = [e for e in MANIFEST["lanes"] if e["label"] not in SUPPLEMENTS]
         claude = [e for e in reviewers if e["kind"] == "claude"]
         codex = [e for e in reviewers if e["kind"] == "codex"]
-        self.assertEqual((len(claude), len(codex), len(reviewers)), (1, 12, 13))
-        self.assertIn("13 parallel reviewers", SKILL.split("---", 2)[1])
+        self.assertEqual((len(claude), len(codex), len(reviewers)), (1, 14, 15))
+        self.assertIn("15 parallel reviewers", SKILL.split("---", 2)[1])
 
     def test_every_claude_lane_states_why_it_cannot_run_on_codex(self):
         # Codex is the default runner; a Claude lane must name the MCP or harness state it needs.
@@ -260,8 +262,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual({t: v["profile"] for t, v in MANIFEST["tiers"].items()},
                          {"critical": "full", "standard": "standard", "light": "light", "hotfix": "hotfix"})
         by = lambda p: {e["label"] for e in MANIFEST["lanes"] if p in e["profiles"]}
-        self.assertEqual(by("standard"), {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier"})
-        self.assertEqual(by("light"), {"codebase-verifier", "edge-case-miner", "codex-frontier"})
+        self.assertEqual(by("standard"), {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "constraint-reconciler", "primitive-reuse-auditor"})
+        self.assertEqual(by("light"), {"codebase-verifier", "edge-case-miner", "codex-frontier", "primitive-reuse-auditor"})
         self.assertEqual({t: v["budget"]["falsifier"] for t, v in MANIFEST["tiers"].items()},
                          {"critical": "uncorroborated", "standard": "critical", "light": "off", "hotfix": "all"})
 

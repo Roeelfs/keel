@@ -691,7 +691,7 @@ class DeltaReviewTests(unittest.TestCase):
             run, _ = new_run(tmp, name="small", spec=SPEC_V2)
             out = prepare(run, root, "--prior", str(prior))[1]
             self.assertEqual(out["delta"]["mode"], "fix-verify")
-            self.assertEqual(sorted(out["delta"]["rerun"]), ["codebase-verifier", "codex-frontier", "edge-case-miner"])
+            self.assertEqual(sorted(out["delta"]["rerun"]), ["codebase-verifier", "codex-frontier", "constraint-reconciler", "edge-case-miner", "primitive-reuse-auditor"])
             self.assertIn("fix-verify", (run / "inputs" / "delta.md").read_text())
             big = SPEC_V1.replace("the design", "the design\n" + "\n".join(f"line {i}" for i in range(stage.FIX_VERIFY_MAX_LINES + 5)))
             run2, _ = new_run(tmp, name="big", spec=big)
@@ -793,7 +793,7 @@ class SynthesizeTests(unittest.TestCase):
             rc, out = scall("synth-prep", "--run", str(run), "--spec", "spec.md")
             self.assertTrue(out["pending"], out)
             self.assertEqual([c["label"] for c in out["criticsArgs"]["critics"]], ["critic-frontier"])
-            self.assertEqual(sorted(e["label"] for e in out["criticsArgs"]["extractors"]), ["codebase-verifier", "completeness-reviewer", "edge-case-miner"],
+            self.assertEqual(sorted(e["label"] for e in out["criticsArgs"]["extractors"]), ["codebase-verifier", "completeness-reviewer", "constraint-reconciler", "edge-case-miner", "primitive-reuse-auditor"],
                              "codex lane without an envelope falls back to a Claude extractor")
             self.assertTrue(any("timed-out/DEAD" in n for n in out["notes"]))
             self.assertTrue((run / "prompts" / "critic-frontier.md").is_file())
@@ -866,6 +866,8 @@ class SynthesizeTests(unittest.TestCase):
             (run / "review-report.md").write_text(
                 "## Spec Review - Final Report\n\n### Falsifier wave: 1 dispatched over 1 CRITICAL/MAJOR — 0 REFUTED, 1 SURVIVES.\n\n"
                 f"### Lane manifest\n{labels}\n\n1. [F-1] [CRITICAL] CB-1 SURVIVES\n"
+                "\n### Primitive map\n| Capability | Existing primitive (file:line) | Verdict | Reason if NEW |\n|---|---|---|---|\n"
+                "| run ledger | src/ledger.py:12 | REUSE | - |\n"
                 "\n### Carried obligations\n| ID | Obligation | Proof |\n|---|---|---|\n| F-1 | fix holds | test: `t` |\n\n" + "x" * 500)
             archive = Path(tmp) / "archive"
             with mock.patch.dict("os.environ", {"SPEC_REVIEW_ARCHIVE": str(archive)}):

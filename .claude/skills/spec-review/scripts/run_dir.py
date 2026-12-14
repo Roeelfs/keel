@@ -108,9 +108,9 @@ def validate_manifest(m, prompts_dir=PROMPTS_DIR):
             if not isinstance(b.get(k), int) or b[k] < 0:
                 errors.append(f"tier {name}: budget.{k} must be a non-negative integer")
     for e in (x for x in m.get("lanes", []) if x.get("floor")):
-        missing = [p for p in profiles if p not in e.get("profiles", [])]
+        missing = [p for p in profiles if p != "hotfix" and p not in e.get("profiles", [])]
         if missing:
-            errors.append(f"{e['label']}: floor lane must run in every profile (missing {missing})")
+            errors.append(f"{e['label']}: floor lane must run in every profile but hotfix (missing {missing})")
     for e in (x for x in m.get("lanes", []) if x.get("keepFrom") in TIER_ORDER):
         need = [m["tiers"][t]["profile"] for t in kept_tiers(e) if t in m.get("tiers", {})]
         missing = [p for p in need if p not in e.get("profiles", [])]
