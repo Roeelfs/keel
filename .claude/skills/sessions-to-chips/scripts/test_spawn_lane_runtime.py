@@ -447,6 +447,69 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("LANE RESULT: rc=3 runtime=claude", r.stdout)
                 self.assertIn("AUTH DEAD", r.stdout)
 
+    # ---- plan-included API credits ------------------------------------------------------
+    def credit_pool(self, days_left=20, codex_used=100):
+        run = self.home / ".claude/run"; run.mkdir(parents=True, exist_ok=True)
+        (run / "lane-credits.json").write_text(json.dumps({"x": {"renews_day": 14, "max_budget_usd": 7}}))
+        doc = self.root / "pools.json"
+        doc.write_text(json.dumps({
+            "codex": {"used_percent": codex_used, "expected_percent": 50, "verdict": "ok", "stale": False},
+            "credits": [{"account": "x", "days_left": days_left}]}))
+        self.run_env = dict(self.run_env, SPAWN_LANE_POOL_MEASUREMENTS=str(doc))
+        return run / "lane-credits-parked.json"
+
+    def test_a_credits_lane_gets_the_key_helper_and_the_cap_but_no_key(self):
+        self.credit_pool()
+        self.run_env.update(ANTHROPIC_API_KEY="other", ANTHROPIC_AUTH_TOKEN="other",
+                            STUB_WORK='env | grep -c "^ANTHROPIC_" > "$STUB_ENV.keys" || true')
+        r, argv = self.spawn(self.base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]),
+                         {"apiKeyHelper": "security find-generic-password -s lane-credits-x -w"})
+        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "7")
+        self.assertEqual((self.root / "env.txt.keys").read_text().strip(), "0")
+        self.assertIn("pool credits:x", r.stderr)
+
+    def test_plan_lanes_never_carry_the_key_helper(self):
+        self.credit_pool()
+        for extra in (("--runtime", "claude"), ("--max-turns", "3")):
+            with self.subTest(extra=extra):
+                r, argv = self.spawn(self.base, *extra)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("--settings", argv)
+
+    def test_a_spent_or_refused_key_parks_the_pool_and_asks_for_a_respawn(self):
+        for text in ("Credit balance is too low", "Credit balance too low · Add funds: https://example.invalid",
+                     "Invalid API key · Fix external API key",
+                     "Your apiKeyHelper script is failing · This usually means you need to re-authenticate", "Failed to authenticate. API Error: 401"):
+            with self.subTest(text=text):
+                parked = self.credit_pool()
+                parked.unlink(missing_ok=True)
+                self.run_env.update(STUB_RC="1", STUB_ENVELOPE=json.dumps(
+                    {"type": "result", "subtype": "success", "is_error": True, "result": text}))
+                r, _ = self.spawn(self.base)
+                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertIn("CREDITS PARKED", r.stdout)
+                self.assertNotIn("claude /login", r.stdout + r.stderr)
+                self.assertGreater(json.loads(parked.read_text())["x"], time.time())
+
+    def test_a_credits_lane_that_merely_fails_does_not_park_the_pool(self):
+        parked = self.credit_pool()
+        self.run_env.update(STUB_RC="1", STUB_ENVELOPE=json.dumps(
+            {"type": "result", "subtype": "success", "is_error": True, "result": "Failed to push the branch"}))
+        r, _ = self.spawn(self.base)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(parked.exists())
+
+    def test_an_unlaunchable_credits_pool_falls_back_to_the_plan_login(self):
+        self.credit_pool()
+        (self.home / ".claude/run/lane-credits.json").unlink()
+        r, argv = self.spawn(self.base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--settings", argv)
+        self.assertNotIn("--max-budget-usd", argv)
+        self.assertIn("fallback: credits:x is not launchable", r.stderr)
+
     def test_a_non_auth_error_envelope_is_re_emitted_and_fails(self):
         env = json.dumps({"type": "result", "subtype": "success", "is_error": True,
                           "result": "Failed to push the branch"})

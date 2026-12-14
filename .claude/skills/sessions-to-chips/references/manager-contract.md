@@ -683,8 +683,8 @@ turn (nothing to diff). **Cache-diff:** if the survey matches the state file, re
 A lane goes interactive **only when it needs the human**. Everything else runs prompt-free.
 **Order: Codex headless, then Claude headless, then native (founder ruling 2026-12-05). No step
 blocks on anyone.** Each lane goes to Codex while `codex-headroom.sh` reads under 100%; otherwise to
-the Claude headless account with the largest pace deficit, the elapsed share of the window minus its
-used percentage. An account at or over 100% is skipped; a Claude tie goes to input order. When the
+plan-included API credits while a pool is usable (below), otherwise to the Claude headless account with
+the largest pace deficit, the elapsed share of the window minus its used percentage. An account at or over 100% is skipped; a Claude tie goes to input order. When the
 headless lane cannot run (Claude logged out, a quota wall, a spawn failure), dispatch native at once
 with `Native-why: headless unavailable (<what failed>)`; never stop to ask for a login.
 `spawn-lane.sh` with no `--runtime` makes this pick (`scripts/lane_pool.py`, deterministic); an
@@ -727,6 +727,16 @@ into a report, row or ticket; the fix for a mismatch is the human running `claud
 The pool pick measures each Claude account separately, but `spawn-lane.sh` has no per-account
 selector: a lane always runs on the terminal login, so a pick naming another account only says so
 on stderr.
+
+**Plan-included API credits are a third pool (founder, 2026-12-14).** Each Max or Ultra plan grants
+monthly API credits to one linked Console organization, and unused credits expire at the renewal.
+`scripts/lane_credits.py` owns them: label, renewal day, per-lane spend cap, and a key held only in the
+macOS Keychain. `lane_pool.py` spends them when Codex is at its limit, and ahead of Codex in the last
+five days before a renewal. Only an auto-picked lane uses them: an explicit `--runtime claude` or a
+claude-only option runs on the plan login. A credits lane has no claude.ai connectors. Never send
+customer data through one, so name `--runtime` for such a lane. `rc=3` with `CREDITS PARKED` is not a
+human step: the spent pool is skipped until its renewal, so re-spawn the lane. The human's one step per
+organization is `scripts/lane_credits.py add <label> --renews-day <n>`, in their own terminal.
 
 1. **Does the work need the human, or is it ongoing?** Grilling, a decision the founder must make, a
    login, password, consent screen or identity-browser capture, or a unit the founder wants to watch and

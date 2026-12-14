@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Pick the headless pool: Codex while it has room, else the Claude account with the largest pace deficit.
+"""Pick the headless pool: Codex while it has room, then plan-included API credits, then the Claude account
+with the largest pace deficit. Credits about to expire go first.
 
 Expected usage is the percentage of the window already elapsed, clamped to 0–100; the deficit
 (expected_percent minus used_percent) ranks Claude accounts only.
@@ -14,7 +15,8 @@ Usage:
 
 The measurement document (one JSON object), injected so the choice is unit-testable:
   {"codex":  <the object `codex-headroom.sh --json` prints> | null,
-   "claude": [{"account": "<label>", "used_percent": <0..100+>, "expected_percent": <0..100>}, ...] | null}
+   "claude": [{"account": "<label>", "used_percent": <0..100+>, "expected_percent": <0..100>}, ...] | null,
+   "credits": [{"account": "<label>", "days_left": <days to renewal>}, ...] | null}
 A Claude account label is a short opaque name ([A-Za-z0-9_-]{1,32}), never an email.
 If Codex omits expected_percent or reports null, derive it from resets_at and window_minutes.
 
@@ -35,18 +37,24 @@ usage only grows inside a window, so its used_percent is a LOWER BOUND and its d
 bound. It is printed "used >=N%" with one stderr line naming its age. A stale Claude reading that
 still loses to Codex is a safe Codex pick, so routing never waits on a fresh snapshot.
 
+Credits are read by lane_credits.py, which lists only a pool that can be spent now: configured, not
+parked as spent, with its key in the Keychain.
+
 The live reader never reads stdin, and the gate runs with stdin closed in its own process group,
 killed whole at the timeout, so a bare run always returns. `--measurements -` refuses a terminal.
 
 Output (stdout, two lines): "<runtime> <pool>", then a one-line reason.
   runtime  claude | codex
-  pool     codex | claude | claude:<label>
+  pool     codex | claude | claude:<label> | credits:<label>
 
 Rules, in order (founder ruling 2026-12-05: Codex headless, then Claude headless, then native):
   1. A pool is MEASURED when used_percent >= 0 and expected_percent is in [0, 100].
      A Codex reading with verdict "unknown" or stale:true is unmeasured.
-  2. Codex measured and under 100% → codex, whatever the Claude accounts read.
-  3. Otherwise the open Claude account with the largest pace deficit wins (a tie goes to input
+  2. Credits renewing within CREDITS_FIRST_DAYS → those credits, nearest renewal first: what is left
+     expires at the renewal, while Codex and plan usage are already paid for and refill.
+  3. Codex measured and under 100% → codex, whatever the Claude accounts read.
+  4. Any other usable credits, nearest renewal first.
+  5. Otherwise the open Claude account with the largest pace deficit wins (a tie goes to input
      order); none open or none measured → claude, reason "fallback". If that lane cannot run
      (logged out, quota wall), the dispatcher goes native without asking anyone.
 """
@@ -60,8 +68,12 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_credits  # noqa: E402
+
 LABEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 LIMIT = 100.0
+CREDITS_FIRST_DAYS = 5
 CLAUDE_WINDOW_S = 7 * 24 * 60 * 60
 SNAPSHOT_MAX_AGE_S = 30 * 60
 SNAPSHOT_DIR_ENV = "LANE_POOL_CLAUDE_USAGE_DIR"
@@ -123,6 +135,18 @@ def _claude(accounts):
     return pools
 
 
+def _credits(entries):
+    """Usable credit pools as (pool, days_left), nearest renewal first."""
+    pools = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        name, days = entry.get("account"), _used(entry.get("days_left"))
+        if isinstance(name, str) and LABEL_RE.fullmatch(name) and days is not None:
+            pools.append(("credits:" + name, days))
+    return sorted(pools, key=lambda p: p[1])
+
+
 def _fmt(pools):
     return ", ".join("%s used %s%g%% expected %g%% deficit %g" % (pool, ">=" if stale else "", used, expected,
                                                                   expected - used)
@@ -134,6 +158,9 @@ def pick(measurements, now=None):
     m = measurements if isinstance(measurements, dict) else {}
     codex = codex_measurement(m.get("codex"), now)
     pools = _claude(m.get("claude"))
+    credits = _credits(m.get("credits"))
+    if credits and credits[0][1] <= CREDITS_FIRST_DAYS:
+        return "claude", credits[0][0], "api credits first: %s expire in %.1f days" % credits[0]
     if codex is not None:
         cx = [("codex", "codex", codex["used_percent"], codex["expected_percent"], False)]
         if codex["used_percent"] < LIMIT:
@@ -142,6 +169,8 @@ def pick(measurements, now=None):
         why = "codex at limit (%s)" % _fmt(cx)
     else:
         why = "codex unmeasured"
+    if credits:
+        return "claude", credits[0][0], "%s; api credits: %s renew in %.1f days" % (why, *credits[0])
     open_pools = [p for p in pools if p[2] < LIMIT]
     if not open_pools:
         state = "claude unmeasured" if not pools else "every claude account at or over its limit (%s)" % _fmt(pools)
@@ -243,7 +272,8 @@ def measure(codex, directory, now):
     else:
         codex = None
     accounts, notes = claude_snapshots(directory, now)
-    return {"codex": codex, "claude": accounts}, notes
+    credits, credit_notes = lane_credits.readings(now)
+    return {"codex": codex, "claude": accounts, "credits": credits}, notes + credit_notes
 
 
 def snapshot_directory():
