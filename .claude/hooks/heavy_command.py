@@ -284,7 +284,8 @@ def background_required(command, rules):
                 continue
             if 'with-heavy-lock' in rules and verbs_match(rules['with-heavy-lock'], words[1:]):
                 return 'with-heavy-lock'
-            words = words[2:] if words[1:2] == ['--'] else words[1:]
+            words = words[2:] if words[1:2] == ['--hold'] else words[1:]
+            words = words[1:] if words[:1] == ['--'] else words
         name = PurePosixPath(words[0]).name if words else None
         if name in rules and verbs_match(rules[name], words[1:]):
             return name

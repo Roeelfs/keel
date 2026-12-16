@@ -429,16 +429,18 @@ class InteractiveRewrite(unittest.TestCase):
     def test_a_single_heavy_command_is_wrapped_and_backgrounded(self):
         updated, note = self.rewrite(self.check("pnpm exec vitest run src/a.test.ts",
                                                 description="run the unit", timeout=120000))
-        self.assertRegex(updated["command"], r"^\S*with-heavy-lock pnpm exec vitest run src/a\.test\.ts$")
+        self.assertRegex(updated["command"], r"^\S*with-heavy-lock --hold -- pnpm exec vitest run src/a\.test\.ts$")
         self.assertIs(updated["run_in_background"], True)
-        self.assertEqual((updated["description"], updated["timeout"]), ("run the unit", 120000),
+        self.assertEqual(updated["description"], "run the unit",
                          "updatedInput replaces the whole tool_input, so every original key must survive")
+        self.assertEqual(updated["timeout"], 7200000,
+                         "a --hold job has no queue deadline, so it gets the 2-hour background ceiling")
         self.assertIn("rewritten", note)
 
     def test_only_the_heavy_segment_of_a_chain_is_wrapped(self):
         command = "cd repo && CI=true pnpm test > log 2>&1; echo rc=$? >> log; tail -5 log"
         updated, _ = self.rewrite(self.check(command))
-        self.assertRegex(updated["command"], r"^cd repo && CI=true \S*with-heavy-lock pnpm test > log 2>&1;"
+        self.assertRegex(updated["command"], r"^cd repo && CI=true \S*with-heavy-lock --hold -- pnpm test > log 2>&1;"
                                              r" echo rc=\$\? >> log; tail -5 log$")
 
     def test_a_slow_background_required_command_is_backgrounded_not_denied(self):
@@ -449,19 +451,19 @@ class InteractiveRewrite(unittest.TestCase):
 
     def test_every_heavy_segment_of_a_chain_is_wrapped(self):
         updated, _ = self.rewrite(self.check("pnpm test; echo mid && pnpm build"))
-        self.assertRegex(updated["command"], r"^\S*with-heavy-lock pnpm test; echo mid && \S*with-heavy-lock pnpm build$")
+        self.assertRegex(updated["command"], r"^\S*with-heavy-lock --hold -- pnpm test; echo mid && \S*with-heavy-lock --hold -- pnpm build$")
         self.assertIs(updated["run_in_background"], True)
 
     def test_an_already_wrapped_segment_is_not_wrapped_twice(self):
         updated, _ = self.rewrite(self.check("with-heavy-lock pnpm test && pnpm build"))
-        self.assertRegex(updated["command"], r"^with-heavy-lock pnpm test && \S*with-heavy-lock pnpm build$")
+        self.assertRegex(updated["command"], r"^with-heavy-lock pnpm test && \S*with-heavy-lock --hold -- pnpm build$")
 
     def test_a_heavy_chain_piped_into_an_output_filter_is_wrapped_and_backgrounded(self):
         # The live 11-22 friction shape (falsifier 5.1 probe).
         command = "cd /x && pnpm --filter a exec vitest run foo.test.ts 2>&1 | tail -8"
         updated, _ = self.rewrite(self.check(command))
         self.assertRegex(updated["command"],
-                         r"^cd /x && \S*with-heavy-lock pnpm --filter a exec vitest run foo\.test\.ts 2>&1 \| tail -8$")
+                         r"^cd /x && \S*with-heavy-lock --hold -- pnpm --filter a exec vitest run foo\.test\.ts 2>&1 \| tail -8$")
         self.assertIs(updated["run_in_background"], True)
         for filt in ("head -20", "grep -E 'FAIL|passed'", "wc -l"):
             with self.subTest(filt=filt):

@@ -509,11 +509,17 @@ def ticket_name(priority, now_ns, pid):
     return f'{lane}-{stamp}' if priority == 'urgent' else stamp
 
 
-def acquire(directory, policy, job_id, command):
+def acquire(directory, policy, job_id, command, hold=False):
+    """Queue for a slot. Returns (stream, slot), or None when the wait deadline defers the job.
+
+    `hold` (`with-heavy-lock --hold`) has no deadline: the job keeps its FIFO ticket in this process
+    until a slot admits it, re-checking memory pressure and load on every claim, so its caller waits
+    on one process exit instead of a deferral it has to requeue by hand (2026-12-16).
+    """
     queue = directory / 'queue'
     queue.mkdir(exist_ok=True, mode=0o700)
     started = time.monotonic()
-    deadline = started + policy.wait_seconds
+    deadline = None if hold else started + policy.wait_seconds
     owner = processes()[os.getpid()]
     priority = job_priority()
     ticket = queue / ticket_name(priority, time.time_ns(), owner.pid)
@@ -522,8 +528,8 @@ def acquire(directory, policy, job_id, command):
               'class': Path(command[0]).name if command else 'other-heavy', 'priority': priority}
     event(directory, 'queued', job_id=job_id, pid=os.getpid(), cwd=working_directory(),
           executable=Path(command[0]).name, args=event_args(command),
-          wait_seconds=policy.wait_seconds, caller=caller_runtime(), priority=priority,
-          load1=observed_load1())
+          wait_seconds=None if hold else policy.wait_seconds, hold=hold, caller=caller_runtime(),
+          priority=priority, load1=observed_load1())
     progress_at = None
     budget_mb = None  # this job's class p90 RSS, read once on first reaching the front
     last_consult = time.monotonic()  # the first JEV consult starts with the first QUEUED line
@@ -567,7 +573,7 @@ def acquire(directory, policy, job_id, command):
                 record = {**record, 'yield': yielding}
                 write_record(ticket, record)
             now = time.monotonic()
-            if now >= deadline:
+            if deadline is not None and now >= deadline:
                 event(directory, 'deferred', job_id=job_id, reason=reason,
                       waited_seconds=round(now - started, 1), wait_seconds=policy.wait_seconds,
                       position=position, holder=holder_fields(directory, policy),
@@ -583,11 +589,13 @@ def acquire(directory, policy, job_id, command):
                 label = ('QUEUED' if progress_at is None else 'still QUEUED') + \
                     (' (urgent)' if priority == 'urgent' else '')
                 waited = '' if progress_at is None else f' after {now - started:.0f}s'
+                until = ('held until a slot admits it (--hold)' if deadline is None
+                         else f'waiting up to {policy.wait_seconds:g}s')
                 print(f'with-heavy-lock: {label} at position {position}{waited}; '
-                      f'{holder_description(directory, policy)}; waiting up to {policy.wait_seconds:g}s.',
-                      file=sys.stderr)
+                      f'{holder_description(directory, policy)}; {until}.', file=sys.stderr)
                 progress_at = now + QUEUE_PROGRESS_SECONDS
-            time.sleep(min(policy.poll_seconds, max(0, deadline - time.monotonic())))
+            remaining = policy.poll_seconds if deadline is None else deadline - time.monotonic()
+            time.sleep(min(policy.poll_seconds, max(0, remaining)))
     finally:
         ticket.unlink(missing_ok=True)
         for sig, handler in handlers.items():
@@ -1081,10 +1089,14 @@ def main():
                 return 70
             print(json.dumps(result, sort_keys=True))
             return 0
+        hold = command[:1] == ['--hold']
+        if hold:
+            command = command[1:]
         if command[:1] == ['--']:
             command = command[1:]
         if not command:
-            print('usage: with-heavy-lock [--status|--check-lease|--cpu-check|--classify -- ARGV] | COMMAND [ARGS...]', file=sys.stderr)
+            print('usage: with-heavy-lock [--status|--check-lease|--cpu-check|--classify -- ARGV] '
+                  '| [--hold] [--] COMMAND [ARGS...]', file=sys.stderr)
             return 64
         if valid_lease(directory):
             os.execvpe(command[0], command, child_environment(policy, os.environ['KEEL_HEAVY_JOB_ID'], command))
@@ -1092,7 +1104,7 @@ def main():
         job_id = uuid.uuid4().hex
         announce_disk_reclaim(directory, command, policy)
         try:
-            claimed = acquire(directory, policy, job_id, command)
+            claimed = acquire(directory, policy, job_id, command, hold=hold)
         except Interrupted as error:
             event(directory, 'interrupted', job_id=job_id, reason='signal', signal=error.args[0])
             return 128 + int(error.args[0])

@@ -259,7 +259,13 @@ def deny(reason):
     return 2
 
 
-def allow_rewrite(tool_input, new_command, background, note):
+# The Bash tool's background ceiling. A `--hold` job waits in the queue with no deadline, so the
+# harness timeout is the only bound on wait + run (2026-12-16: the 10-minute default forced a
+# 540 s deferral, and each deferral needed a judgment turn to requeue).
+HOLD_TIMEOUT_MS = 7200000
+
+
+def allow_rewrite(tool_input, new_command, background, note, hold=False):
     """Rewrite tool_input in place and let the call through instead of denying it.
 
     `updatedInput` carries the FULL tool_input (every original key, not a partial patch) --
@@ -270,6 +276,8 @@ def allow_rewrite(tool_input, new_command, background, note):
     updated['command'] = new_command
     if background:
         updated['run_in_background'] = True
+    if hold:
+        updated['timeout'] = HOLD_TIMEOUT_MS
     print(json.dumps({'hookSpecificOutput': {
         'hookEventName': 'PreToolUse',
         'permissionDecision': 'allow',
@@ -333,14 +341,21 @@ def main(arguments):
         if wrapper:
             needs_background = runtime == 'claude' and 'with-heavy-lock' in background
             if runtime == 'claude' and not headless_lane():
-                new_command = wrap_heavy_segments(command, rules, cwd, wrapper)
+                # Backgrounded, the job holds its queue place to completion (`--hold`): its exit,
+                # carrying the command's own exit code, is the one notification. In the foreground
+                # it keeps the deadline, since nothing would re-invoke the session after a long wait.
+                prefix = wrapper + (' --hold --' if needs_background else '')
+                new_command = wrap_heavy_segments(command, rules, cwd, prefix)
                 if new_command is not None:
                     note = ('Heavy command (' + kind + ') rewritten to run through the shared '
                             'resource runner (' + wrapper + '); it will queue if another heavy '
                             'job is running. Every other statement in the command is untouched.')
                     if needs_background:
-                        note += ' Queued to run in background: true, since a queued job can wait minutes.'
-                    return allow_rewrite(tool_input, new_command, needs_background, note)
+                        note += (' Queued to run in background: true with --hold: it keeps its queue '
+                                 'place until a slot frees, then runs; you are re-invoked once, when it '
+                                 'exits with the command\'s own exit code. Do not requeue or poll it.')
+                    return allow_rewrite(tool_input, new_command, needs_background, note,
+                                         hold=needs_background)
             reason = ('Heavy command (' + kind + ') requires the shared resource runner. '
                       'Run it through ' + wrapper + '. One heavy job runs at a time; the rest queue. '
                       'A resource deferral is not a test failure or permission to push to CI.')
