@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Pick the headless pool: Codex while it has room, then plan-included API credits, then the Claude account
-with the largest pace deficit. Credits about to expire go first.
+"""Pick the headless pool: the Claude account with the largest pace deficit while one is under its limit,
+then plan-included API credits, then Codex. Credits about to expire go first.
 
 Expected usage is the percentage of the window already elapsed, clamped to 0–100; the deficit
 (expected_percent minus used_percent) ranks Claude accounts only.
@@ -47,16 +47,18 @@ Output (stdout, two lines): "<runtime> <pool>", then a one-line reason.
   runtime  claude | codex
   pool     codex | claude | claude:<label> | credits:<label>
 
-Rules, in order (founder ruling 2026-12-05: Codex headless, then Claude headless, then native):
+Rules, in order (founder ruling 2026-12-16 "all sessions to use claude-headless heavily":
+Claude headless, then Codex headless, then native; supersedes the 2026-12-05 Codex-first order):
   1. A pool is MEASURED when used_percent >= 0 and expected_percent is in [0, 100].
      A Codex reading with verdict "unknown" or stale:true is unmeasured.
   2. Credits renewing within CREDITS_FIRST_DAYS → those credits, nearest renewal first: what is left
-     expires at the renewal, while Codex and plan usage are already paid for and refill.
-  3. Codex measured and under 100% → codex, whatever the Claude accounts read.
-  4. Any other usable credits, nearest renewal first.
-  5. Otherwise the open Claude account with the largest pace deficit wins (a tie goes to input
-     order); none open or none measured → claude, reason "fallback". If that lane cannot run
-     (logged out, quota wall), the dispatcher goes native without asking anyone.
+     expires at the renewal.
+  3. Any measured Claude account under 100% → the one with the largest pace deficit (a tie goes to
+     input order), whatever Codex reads.
+  4. Every Claude account at its limit or unmeasured → any other usable credits, nearest renewal first.
+  5. Then Codex, when measured and under 100%.
+  6. Otherwise → claude, reason "fallback". If that lane cannot run (logged out, quota wall), the
+     dispatcher goes native without asking anyone.
 """
 import hashlib
 import json
@@ -161,27 +163,24 @@ def pick(measurements, now=None):
     credits = _credits(m.get("credits"))
     if credits and credits[0][1] <= CREDITS_FIRST_DAYS:
         return "claude", credits[0][0], "api credits first: %s expire in %.1f days" % credits[0]
+    open_pools = [p for p in pools if p[2] < LIMIT]
+    skipped = [p for p in pools if p[2] >= LIMIT]
+    if open_pools:
+        # max keeps the first account on ties.
+        best = max(open_pools, key=lambda p: p[3] - p[2])
+        reason = "claude headless first, largest pace deficit: %s" % _fmt(open_pools)
+        if skipped:
+            reason += "; skipped at limit: %s" % _fmt(skipped)
+        return best[0], best[1], reason
+    why = "claude unmeasured" if not pools else "every claude account at or over its limit (%s)" % _fmt(pools)
+    if credits:
+        return "claude", credits[0][0], "%s; api credits: %s renew in %.1f days" % (why, *credits[0])
     if codex is not None:
         cx = [("codex", "codex", codex["used_percent"], codex["expected_percent"], False)]
         if codex["used_percent"] < LIMIT:
-            seen = "; claude: %s" % _fmt(pools) if pools else ""
-            return "codex", "codex", "codex first: %s%s" % (_fmt(cx), seen)
-        why = "codex at limit (%s)" % _fmt(cx)
-    else:
-        why = "codex unmeasured"
-    if credits:
-        return "claude", credits[0][0], "%s; api credits: %s renew in %.1f days" % (why, *credits[0])
-    open_pools = [p for p in pools if p[2] < LIMIT]
-    if not open_pools:
-        state = "claude unmeasured" if not pools else "every claude account at or over its limit (%s)" % _fmt(pools)
-        return "claude", "claude", "fallback: %s, %s" % (why, state)
-    # max keeps the first account on ties.
-    best = max(open_pools, key=lambda p: p[3] - p[2])
-    reason = "%s; claude headless, largest pace deficit: %s" % (why, _fmt(open_pools))
-    skipped = [p for p in pools if p[2] >= LIMIT]
-    if skipped:
-        reason += "; skipped at limit: %s" % _fmt(skipped)
-    return best[0], best[1], reason
+            return "codex", "codex", "%s; codex: %s" % (why, _fmt(cx))
+        return "claude", "claude", "fallback: %s, codex at limit (%s)" % (why, _fmt(cx))
+    return "claude", "claude", "fallback: %s, codex unmeasured" % why
 
 
 def label(email):

@@ -13,10 +13,11 @@
 # for shell syntax. Proof rc 0 passes, 75 defers (launcher rc 75), other failures exit 4.
 # Heavy commands must name the project's heavy-lock wrapper in this argv.
 #
-#   No --runtime:     codex while it has room (codex-headroom.sh --json under 100%), else
-#                     plan-included API credits (lane_credits.py), else the measured Claude account with the largest pace deficit (expected usage minus
-#                     actual usage); one at or over its limit is skipped. scripts/lane_pool.py decides.
-#                     Credits within five days of expiring go before codex. A credits lane runs
+#   No --runtime:     the measured Claude account with the largest pace deficit (expected usage minus
+#                     actual usage), one at or over its limit skipped; else plan-included API credits
+#                     (lane_credits.py); else codex while it has room (codex-headroom.sh --json under
+#                     100%). scripts/lane_pool.py decides.
+#                     Credits within five days of expiring go first. A credits lane runs
 #                     claude with that organization's key for this one process, under the pool's
 #                     spend cap and without claude.ai connectors; a spent or refused key parks the
 #                     pool, and the lane ends rc=3 CREDITS PARKED: just re-spawn it.
@@ -247,7 +248,7 @@ claim_fix_lane() {
   case "$line" in *" claims its one fix lane") FIX_LANE_SPENT="$1"; echo "spawn-lane.sh: $line" >&2 ;; esac
 }
 
-# ---- runtime: codex first, then api credits, then the claude account with the largest pace deficit -----
+# ---- runtime: the claude account with the largest pace deficit, then api credits, then codex ------------
 # Native Agent/Workflow dispatch stays gated by the codex-first-gate hook (Native-why); this
 # launcher only picks the headless runtime, and refuses an option the chosen runtime would drop.
 CLAUDE_CLASS=0

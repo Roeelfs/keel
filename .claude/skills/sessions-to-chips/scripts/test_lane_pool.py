@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for lane pool measurements and codex-first routing."""
+"""Unit tests for lane pool measurements and claude-first routing."""
 
 import json
 import os
@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_pool  # noqa: E402
@@ -28,43 +29,43 @@ class PickTests(unittest.TestCase):
     def pick(self, c, cl):
         return lane_pool.pick({"codex": c, "claude": cl})
 
-    def test_open_codex_wins_whatever_claude_reads(self):
-        # 2026-12-05 founder ruling: Codex headless first, then Claude headless, then native.
-        for cl in (accounts(("a", 11, 28)), accounts(("a", 70, 68), ("b", 90, 100)), None, []):
+    def test_open_claude_wins_whatever_codex_reads(self):
+        # 2026-12-16 founder ruling: Claude headless first, then Codex headless, then native.
+        for c in (codex(0, 99), codex(99.9, 10), codex(100), None):
+            with self.subTest(codex=c):
+                runtime, pool, reason = self.pick(c, accounts(("a", 70, 68), ("b", 90, 100)))
+                self.assertEqual((runtime, pool), ("claude", "claude:b"))
+                self.assertTrue(reason.startswith("claude headless first, largest pace deficit: claude:a used 70%"))
+
+    def test_every_claude_account_at_limit_goes_to_codex(self):
+        runtime, pool, reason = self.pick(codex(99.9, 10), accounts(("a", 100, 28)))
+        self.assertEqual((runtime, pool), ("codex", "codex"))
+        self.assertTrue(reason.startswith("every claude account at or over its limit (claude:a used 100%"))
+        self.assertIn("; codex: codex used 99.9%", reason)
+
+    def test_claude_unmeasured_goes_to_codex(self):
+        for cl in (None, []):
             with self.subTest(claude=cl):
-                runtime, pool, reason = self.pick(codex(99.9, 10), cl)
+                runtime, pool, reason = self.pick(codex(1), cl)
                 self.assertEqual((runtime, pool), ("codex", "codex"))
-                self.assertTrue(reason.startswith("codex first: codex used 99.9%"))
-
-    def test_codex_at_limit_goes_to_the_claude_account_with_the_largest_deficit(self):
-        runtime, pool, reason = self.pick(codex(100, 100), accounts(("a", 70, 68), ("b", 90, 100)))
-        self.assertEqual((runtime, pool), ("claude", "claude:b"))
-        self.assertTrue(reason.startswith("codex at limit (codex used 100%"))
-        self.assertIn("claude headless, largest pace deficit", reason)
-
-    def test_codex_unmeasured_goes_to_claude(self):
-        reading = codex(1)
-        del reading["expected_percent"]
-        runtime, pool, reason = self.pick(reading, accounts(("a", 11, 28)))
-        self.assertEqual((runtime, pool), ("claude", "claude:a"))
-        self.assertTrue(reason.startswith("codex unmeasured; claude headless"))
+                self.assertTrue(reason.startswith("claude unmeasured; codex: codex used 1%"))
 
     def test_bad_expected_values_are_unmeasured(self):
         for expected in (-1, 101, True, "28", float("nan")):
             with self.subTest(expected=expected):
-                self.assertIn("codex unmeasured", self.pick(codex(1, expected), accounts(("a", 11, 28)))[2])
-                self.assertIn("claude unmeasured", self.pick(codex(100), accounts(("a", 11, expected)))[2])
+                self.assertIn("codex unmeasured", self.pick(codex(1, expected), None)[2])
+                self.assertIn("claude unmeasured", self.pick(codex(1), accounts(("a", 11, expected)))[2])
 
     def test_a_claude_account_at_its_limit_is_skipped(self):
-        runtime, pool, reason = self.pick(codex(100), accounts(("a", 100, 100), ("b", 40, 30)))
+        runtime, pool, reason = self.pick(codex(1), accounts(("a", 100, 100), ("b", 40, 30)))
         self.assertEqual((runtime, pool), ("claude", "claude:b"))
         self.assertIn("skipped at limit: claude:a used 100%", reason)
 
     def test_every_pool_at_limit_falls_back_to_claude(self):
         runtime, pool, reason = self.pick(codex(100), accounts(("a", 100, 28)))
         self.assertEqual((runtime, pool), ("claude", "claude"))
-        self.assertTrue(reason.startswith("fallback: codex at limit"))
-        self.assertIn("every claude account at or over its limit", reason)
+        self.assertTrue(reason.startswith("fallback: every claude account at or over its limit"))
+        self.assertIn("codex at limit (codex used 100%", reason)
 
     def test_a_claude_tie_goes_to_input_order(self):
         self.assertEqual(self.pick(None, accounts(("b", 60, 80), ("a", 50, 70)))[:2], ("claude", "claude:b"))
@@ -72,23 +73,26 @@ class PickTests(unittest.TestCase):
     def test_nothing_measured_falls_back_to_claude(self):
         runtime, pool, reason = self.pick(None, None)
         self.assertEqual((runtime, pool), ("claude", "claude"))
-        self.assertEqual(reason, "fallback: codex unmeasured, claude unmeasured")
+        self.assertEqual(reason, "fallback: claude unmeasured, codex unmeasured")
 
-    def test_credits_about_to_expire_go_before_codex_nearest_renewal_first(self):
+    def test_credits_about_to_expire_go_before_everything_nearest_renewal_first(self):
         doc = {"codex": codex(5), "claude": accounts(("a", 10, 90)),
                "credits": [{"account": "x", "days_left": 4.0}, {"account": "y", "days_left": 1.5}]}
         runtime, pool, reason = lane_pool.pick(doc)
         self.assertEqual((runtime, pool), ("claude", "credits:y"))
         self.assertEqual(reason, "api credits first: credits:y expire in 1.5 days")
 
-    def test_other_credits_wait_for_codex_and_go_before_the_plan_login(self):
+    def test_other_credits_wait_for_claude_and_go_before_codex(self):
         credits = [{"account": "x", "days_left": 20}]
-        claude = accounts(("a", 10, 90))
-        self.assertEqual(lane_pool.pick({"codex": codex(5), "claude": claude, "credits": credits})[1], "codex")
-        for reading in (codex(100), None):
-            with self.subTest(codex=reading):
-                got = lane_pool.pick({"codex": reading, "claude": claude, "credits": credits})
+        doc = {"codex": codex(5), "claude": accounts(("a", 10, 90)), "credits": credits}
+        self.assertEqual(lane_pool.pick(doc)[1], "claude:a")
+        for cl, why in ((accounts(("a", 100, 90)), "every claude account at or over its limit"),
+                        (None, "claude unmeasured")):
+            with self.subTest(claude=cl):
+                got = lane_pool.pick({"codex": codex(5), "claude": cl, "credits": credits})
                 self.assertEqual(got[:2], ("claude", "credits:x"))
+                self.assertTrue(got[2].startswith(why), got[2])
+                self.assertTrue(got[2].endswith("api credits: credits:x renew in 20.0 days"), got[2])
 
     def test_bad_credit_entries_are_ignored(self):
         bad = [{"account": "a@example.invalid", "days_left": 1}, {"account": "x"}, {"days_left": 1}, "x", None,
@@ -100,13 +104,15 @@ class PickTests(unittest.TestCase):
         for c in (codex(-1, verdict="unknown"), codex(90, stale=True), codex("90"), codex(True),
                   {"verdict": "ok"}, "90", []):
             with self.subTest(codex=c):
-                self.assertTrue(self.pick(c, accounts(("a", 10, 28)))[2].startswith("codex unmeasured; claude"))
+                got = self.pick(c, accounts(("a", 100, 28)))
+                self.assertEqual(got[:2], ("claude", "claude"))
+                self.assertTrue(got[2].endswith("codex unmeasured"), got[2])
 
     def test_a_bad_claude_account_entry_is_ignored(self):
         bad = [{"account": "someone@example.invalid", "used_percent": 99, "expected_percent": 100},
                {"account": "", "used_percent": 99}, {"account": "a", "used_percent": None},
                {"used_percent": 99}, "a", None]
-        self.assertTrue(self.pick(None, bad)[2].endswith("claude unmeasured"))
+        self.assertTrue(self.pick(None, bad)[2].startswith("fallback: claude unmeasured"))
         runtime, pool, reason = self.pick(None, bad + accounts(("ok", 50, 90)))
         self.assertEqual((runtime, pool), ("claude", "claude:ok"))
         self.assertNotIn("@", reason)
@@ -126,9 +132,9 @@ class CliTests(unittest.TestCase):
 
     def test_two_line_output(self):
         out = self.run_cli(json.dumps({"codex": codex(1), "claude": accounts(("a", 11, 28))}))
-        self.assertEqual(out[0], "codex codex")
+        self.assertRegex(out[0], r"^claude claude:a$")
         self.assertEqual(len(out), 2)
-        self.assertTrue(out[1].startswith("codex first: codex used 1%"))
+        self.assertTrue(out[1].startswith("claude headless first, largest pace deficit: claude:a used 11%"))
 
     def test_unparseable_stdin_falls_back(self):
         self.assertEqual(self.run_cli("not json")[0], "claude claude")
@@ -144,6 +150,10 @@ class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
+        # measure() reads API credits under HOME: never this machine's own.
+        home = mock.patch.dict(os.environ, HOME=str(self.dir / "nohome"))
+        home.start()
+        self.addCleanup(home.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -180,20 +190,21 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual([(a["used_percent"], a["stale"]) for a in accounts], [(78, True)])
                 self.assertIn("stale: 31 minutes old, used is a lower bound", notes[0])
 
-    def test_a_high_stale_claude_reading_loses_to_codex_headroom(self):
+    def test_a_high_stale_claude_reading_still_beats_codex_headroom(self):
         # 2026-12-03: Claude read 78% with ~52% of its week elapsed, Codex ~2%. Nothing refreshed the
         # snapshot between Overseer turns, so after 30 minutes Claude went unmeasured and won by fallback.
+        # Since 2026-12-16 an open Claude account wins anyway; the stale reading must stay measured.
         self.write("one@example.invalid", used=78, resets=NOW + 3.3 * 86400, written=NOW - 6 * 3600,
                    mtime=NOW - 6 * 3600)
         accounts, _ = self.read()
         runtime, pool, reason = lane_pool.pick({"codex": codex(2, 5), "claude": accounts})
-        self.assertEqual((runtime, pool), ("codex", "codex"))
+        self.assertEqual((runtime, pool), ("claude", "claude:" + accounts[0]["account"]))
         self.assertRegex(reason, r"claude:one-[0-9a-f]{8} used >=78% ")
 
-    def test_a_stale_claude_reading_still_routes_when_codex_is_at_limit(self):
+    def test_a_low_stale_claude_reading_still_routes(self):
         self.write("one@example.invalid", used=10, written=NOW - 3600, mtime=NOW - 3600)
         accounts, _ = self.read()
-        self.assertEqual(lane_pool.pick({"codex": codex(100, 28), "claude": accounts})[0], "claude")
+        self.assertEqual(lane_pool.pick({"codex": codex(2, 28), "claude": accounts})[0], "claude")
 
     def test_expired_window_is_unmeasured(self):
         for resets in (NOW, NOW - 1):
@@ -248,8 +259,7 @@ class SnapshotTests(unittest.TestCase):
                 doc, notes = lane_pool.measure(codex(100), directory, NOW)
                 self.assertEqual((doc["claude"], notes), ([], []))
                 reason = lane_pool.pick(doc)[2]
-                self.assertTrue(reason.startswith("fallback: codex at limit"), reason)
-                self.assertTrue(reason.endswith("claude unmeasured"), reason)
+                self.assertTrue(reason.startswith("fallback: claude unmeasured, codex at limit"), reason)
 
     def live(self, gate_json, gate_rc=0):
         """Run bare `lane_pool.py` (the live reader) under a HOME holding a stub codex gate."""
@@ -265,7 +275,7 @@ class SnapshotTests(unittest.TestCase):
                            capture_output=True, text=True, env=env)
         return r, (log_env.read_text() if log_env.exists() else None)
 
-    def test_bare_cli_reads_the_recorded_snapshot_and_the_gate_and_picks_codex(self):
+    def test_bare_cli_reads_the_recorded_snapshot_and_the_gate_and_picks_claude(self):
         # 2026-12-03: record_claude_usage.py wrote Claude at 74% weekly, Codex read 2%, and a bare
         # `python3 lane_pool.py` still printed "codex and claude unmeasured": bare mode read a
         # measurement document from stdin and never looked at the snapshot or the gate.
@@ -275,29 +285,30 @@ class SnapshotTests(unittest.TestCase):
         r, log_env = self.live(gate)
         self.assertEqual(r.returncode, 0, r.stderr)
         runtime_pool, reason = r.stdout.splitlines()
-        self.assertEqual(runtime_pool, "codex codex")
-        self.assertRegex(reason, r"^codex first: codex used 2% .*; claude: claude:one-[0-9a-f]{8} used 74% ")
+        self.assertRegex(runtime_pool, r"^claude claude:one-[0-9a-f]{8}$")
+        self.assertRegex(reason, r"^claude headless first, largest pace deficit: claude:one-[0-9a-f]{8} used 74% ")
         self.assertNotIn("unmeasured", r.stdout + r.stderr)
         self.assertEqual(log_env, "/dev/null", "a probe is not logged as a dispatch")
 
     def test_bare_cli_names_skipped_snapshots_and_an_unreadable_gate(self):
         now = time.time()
-        self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
+        self.write("one@example.invalid", used=100, resets=now + 302400, written=now, mtime=now)
         self.write("two@example.invalid", resets=now - 1, written=now, mtime=now)
         for gate, rc in (("garbage", 0), (json.dumps(codex(2.0)), 2)):
             with self.subTest(gate=gate, rc=rc):
                 r, _ = self.live(gate, rc)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertRegex(r.stdout.splitlines()[0], r"^claude claude:one-[0-9a-f]{8}$")
-                self.assertIn("codex unmeasured; claude headless", r.stdout)
+                self.assertEqual(r.stdout.splitlines()[0], "claude claude")
+                self.assertIn("codex unmeasured", r.stdout)
                 self.assertIn("snapshot unmeasured: expired", r.stderr)
                 self.assertNotIn("@", r.stdout + r.stderr)
 
     def test_bare_cli_reads_a_near_cap_gate_exit_1_as_measured_and_picks_codex(self):
         # The gate's documented exit 1 means "near cap, still dispatches". Reading it as unmeasured
-        # sent lanes to Claude at 95-99% used, against the "Codex under 100%" rule.
+        # sent lanes to Claude at 95-99% used, against the "Codex under 100%" rule. Claude is at its
+        # limit here, so Codex is reached.
         now = time.time()
-        self.write("one@example.invalid", used=70, resets=now + 302400, written=now, mtime=now)
+        self.write("one@example.invalid", used=100, resets=now + 302400, written=now, mtime=now)
         r, _ = self.live(json.dumps(codex(96.0, 99)), 1)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines()[0], "codex codex")
@@ -326,7 +337,7 @@ class SnapshotTests(unittest.TestCase):
         doc.write_text(json.dumps({"codex": codex(2, 30), "claude": accounts(("a", 74, 52))}))
         r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--measurements", str(doc)],
                            capture_output=True, text=True)
-        self.assertEqual(r.stdout.splitlines()[0], "codex codex", r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], "claude claude:a", r.stderr)
         r = subprocess.run([sys.executable, "-I", str(SCRIPT), "--measure"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2, "the deleted --measure stage is refused, not read as a pick")
 

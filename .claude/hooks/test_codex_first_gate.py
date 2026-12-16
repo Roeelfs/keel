@@ -49,7 +49,7 @@ class GateTests(unittest.TestCase):
         pool_pick = reason.index("spawn-lane.sh --mission <promptfile> --cwd <worktree> --model opus")
         codex_named = reason.index("spawn-lane.sh --runtime codex --mission <promptfile>")
         self.assertLess(pool_pick, codex_named)
-        self.assertIn("codex first", reason)
+        self.assertIn("Claude headless, then Codex headless, then native last", reason)
         self.assertIn("native last", reason)
         # 2026-12-05: a failed headless lane is a valid reason; native fallback never waits on anyone.
         self.assertIn("Native-why: headless unavailable", reason)

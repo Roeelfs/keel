@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse(Agent|Task|Workflow): qualifying lanes run headless.
 
-Lane runtime, in order (founder ruling 2026-12-05): Codex headless, then Claude headless, then native.
-spawn-lane.sh with no --runtime picks Codex while it has room, else the Claude account with the
-largest pace deficit. Native is last, and it is never blocked: when no headless lane can run
+Lane runtime, in order (founder ruling 2026-12-16): Claude headless, then Codex headless, then native.
+spawn-lane.sh with no --runtime picks the open Claude account with the largest pace deficit, else
+plan-included API credits, else Codex while it has room. Native is last, and it is never blocked: when no headless lane can run
 (Claude logged out, a quota wall, a spawn failure) the dispatcher adds
 `Native-why: headless unavailable (<what failed>)` and dispatches native without asking anyone. The hook file keeps its historical name, kill switch and
 analytics path so existing registrations and logs keep working.
@@ -49,8 +49,8 @@ HEADLESS_COMMANDS = (
     "  Codex lane, named:  ~/.claude/scripts/spawn-lane.sh --runtime codex --mission <promptfile> "
     "--cwd <worktree> --class implementation\n"
     "  Codex document or report:  ~/.claude/scripts/codex-dispatch.sh standard <promptfile> <outfile> [workdir]\n"
-    "(spawn-lane.sh with no --runtime picks codex first while it has room, else the Claude account "
-    "with the largest pace deficit. Codex routes through codex-headroom.sh.)"
+    "(spawn-lane.sh with no --runtime picks the Claude account with the largest pace deficit while one "
+    "is open, else API credits, else Codex. Codex routes through codex-headroom.sh.)"
 )
 
 
@@ -171,8 +171,8 @@ def log(d, verdict, detail):
 
 def deny_reason(detail):
     return (
-        "BLOCKED (headless-lane gate): native %s dispatch requires a reason. Lane order: Codex "
-        "headless, then Claude headless, then native last, including large read-only "
+        "BLOCKED (headless-lane gate): native %s dispatch requires a reason. Lane order: Claude "
+        "headless, then Codex headless, then native last, including large read-only "
         "research/review passes. "
         "Run:\n%s\n"
         "For a native exception, add ONE line `Native-why: <reason>` (10+ characters) to the prompt. "

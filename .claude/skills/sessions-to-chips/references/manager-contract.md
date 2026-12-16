@@ -681,10 +681,12 @@ turn (nothing to diff). **Cache-diff:** if the survey matches the state file, re
 ## Lane runtimes — pick by deliverable, then by human need
 
 A lane goes interactive **only when it needs the human**. Everything else runs prompt-free.
-**Order: Codex headless, then Claude headless, then native (founder ruling 2026-12-05). No step
-blocks on anyone.** Each lane goes to Codex while `codex-headroom.sh` reads under 100%; otherwise to
-plan-included API credits while a pool is usable (below), otherwise to the Claude headless account with
-the largest pace deficit, the elapsed share of the window minus its used percentage. An account at or over 100% is skipped; a Claude tie goes to input order. When the
+**Order: Claude headless, then Codex headless, then native (founder ruling 2026-12-16). No step
+blocks on anyone.** Each lane goes to the Claude headless account with the largest pace deficit (the
+elapsed share of the window minus its used percentage), whatever Codex reads; an account at or over
+100% is skipped, and a tie goes to input order. With every Claude account at its limit or unmeasured,
+it goes to plan-included API credits while a pool is usable (below), otherwise to Codex while
+`codex-headroom.sh` reads under 100%. Credits about to expire go first. When the
 headless lane cannot run (Claude logged out, a quota wall, a spawn failure), dispatch native at once
 with `Native-why: headless unavailable (<what failed>)`; never stop to ask for a login.
 `spawn-lane.sh` with no `--runtime` makes this pick (`scripts/lane_pool.py`, deterministic); an
@@ -731,8 +733,8 @@ on stderr.
 **Plan-included API credits are a third pool (founder, 2026-12-14).** Each Max or Ultra plan grants
 monthly API credits to one linked Console organization, and unused credits expire at the renewal.
 `scripts/lane_credits.py` owns them: label, renewal day, per-lane spend cap, and a key held only in the
-macOS Keychain. `lane_pool.py` spends them when Codex is at its limit, and ahead of Codex in the last
-five days before a renewal. Only an auto-picked lane uses them: an explicit `--runtime claude` or a
+macOS Keychain. `lane_pool.py` spends them when every Claude account is at its limit or unmeasured, and ahead
+of everything in the last five days before a renewal. Only an auto-picked lane uses them: an explicit `--runtime claude` or a
 claude-only option runs on the plan login. A credits lane has no claude.ai connectors. Never send
 customer data through one, so name `--runtime` for such a lane. `rc=3` with `CREDITS PARKED` is not a
 human step: the spent pool is skipped until its renewal, so re-spawn the lane. The human's one step per
@@ -1126,7 +1128,7 @@ exception and needs a reason (a true data or ordering dependency).
   map (`work_state.py snapshot`: `frontier` plus READY_NOT_DISPATCHED), not just the seam you last
   touched, and dispatch every one in that turn's ONE message: a chip session (`start_session`) for
   ongoing or human-judged work, else a headless lane on the pool usage picks (`spawn-lane.sh` without
-  `--runtime`, so `lane_pool.py` chooses Codex first, then a Claude account by pace deficit). A node is unblocked when
+  `--runtime`, so `lane_pool.py` chooses a Claude account by pace deficit first, then Codex). A node is unblocked when
   its inputs are settled and no other live lane writes its files. A frontier node you leave undispatched
   gets a `Hold:` line in `## AT-WAKE` naming the dependency it waits on (§AT-WAKE); a frontier node with
   neither a dispatch nor a `Hold:` is the defect this rule exists to catch.

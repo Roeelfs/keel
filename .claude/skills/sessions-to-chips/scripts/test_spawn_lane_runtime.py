@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for `spawn-lane.sh` runtimes (codex first, then the Claude account with the largest pace deficit; explicit --runtime wins).
+"""Behavioral tests for `spawn-lane.sh` runtimes (the Claude account with the largest pace deficit first, then Codex; explicit --runtime wins).
 
 Not phrase-matching: a stub `codex` earlier on PATH records the real argv, so these
 assert the command the script actually builds."""
@@ -116,8 +116,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertNotIn("workspace-write", argv)
         self.assertEqual(self.gate_calls(), ["--json"], "a claude lane only reads the Codex meter")
-        self.assertIn("runtime claude (pool claude; fallback: codex at limit", result.stderr)
-        self.assertIn("claude unmeasured", result.stderr)
+        self.assertIn("runtime claude (pool claude; fallback: claude unmeasured, codex at limit", result.stderr)
 
     def test_a_fresh_claude_snapshot_is_read_on_the_live_path(self):
         # The live reader: ~/.claude/run/claude-usage/<email>.json under the lane's HOME.
@@ -132,7 +131,7 @@ class RuntimeTests(unittest.TestCase):
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
-        self.assertRegex(r.stderr, r"runtime claude \(pool claude:one-[0-9a-f]{8}; codex at limit .*claude headless, largest pace deficit")
+        self.assertRegex(r.stderr, r"runtime claude \(pool claude:one-[0-9a-f]{8}; claude headless first, largest pace deficit")
 
     def test_the_codex_probe_is_not_logged_as_a_dispatch(self):
         self.run_env = {"CODEX_HEADROOM_LOG": str(self.root / "dispatch.jsonl")}
@@ -146,18 +145,18 @@ class RuntimeTests(unittest.TestCase):
                 r, argv = self.spawn(self.base)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("-p", argv)
-                self.assertIn("fallback: codex unmeasured, claude unmeasured", r.stderr)
+                self.assertIn("fallback: claude unmeasured, codex unmeasured", r.stderr)
 
-    def test_codex_with_room_gets_the_lane_first(self):
-        self.measure((1, 28), ("a", 11, 28), ("b", 10, 28))
+    def test_codex_gets_the_lane_when_every_claude_account_is_at_limit(self):
+        self.measure((1, 28), ("a", 100, 28), ("b", 100, 28))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
         self.assertEqual(self.gate_calls(), ["--route standard"], "injected meter: no live probe")
-        self.assertIn("runtime codex (pool codex; codex first", r.stderr)
+        self.assertIn("runtime codex (pool codex; every claude account", r.stderr)
 
     def test_claude_account_with_largest_deficit_gets_the_lane(self):
-        self.measure((100, 30), ("a", 70, 70), ("b", 90, 100))
+        self.measure((1, 30), ("a", 70, 70), ("b", 90, 100))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
@@ -167,7 +166,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_an_auto_picked_codex_lane_drops_a_claude_model_for_the_class_route(self):
         # Every documented command passes --model opus; a model pin would make the pick dead.
-        self.measure((5, 90), ("a", 80, 90))
+        self.measure((5, 90), ("a", 100, 90))
         self.gate_env = {"STUB_ROUTE": "gpt-6-sol medium"}
         r, argv = self.spawn(self.base, "--model", "opus", "--class", "research")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -183,11 +182,11 @@ class RuntimeTests(unittest.TestCase):
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
-        self.assertIn("codex at limit (codex used 100% expected 100% deficit 0)", r.stderr)
+        self.assertIn("claude headless first", r.stderr)
         self.assertIn("skipped at limit: claude:b used 100%", r.stderr)
 
     def test_explicit_runtime_beats_the_measurement(self):
-        self.measure((5, 90), ("a", 90, 90))
+        self.measure((5, 90), ("a", 100, 90))
         r, argv = self.spawn(self.base, "--runtime", "claude")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-p", argv)
@@ -201,8 +200,8 @@ class RuntimeTests(unittest.TestCase):
         log = self.home / ".claude/analytics/lane-runtime.jsonl"
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def test_a_claude_only_option_pins_claude_even_when_codex_has_the_larger_deficit(self):
-        self.measure((5, 90), ("a", 90, 90))
+    def test_a_claude_only_option_pins_claude_even_when_the_pool_would_pick_codex(self):
+        self.measure((5, 90), ("a", 100, 90))
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
         for extra in (("--max-turns", "3"), ("--mode", "acceptEdits"), ("--mcp-config", str(cfg)),
                       ("--worktree", "wt-pin")):
@@ -214,7 +213,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(self.gate_calls(), [])
 
     def test_an_explicit_mcp_config_pins_claude_says_so_and_logs_it(self):
-        self.measure((5, 90), ("a", 90, 90))
+        self.measure((5, 90), ("a", 100, 90))
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
         r, argv = self.spawn(self.base, "--mcp-config", str(cfg), "--ticket", "T-1")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -228,7 +227,7 @@ class RuntimeTests(unittest.TestCase):
     def test_an_inherited_lane_mcp_config_does_not_pin(self):
         # Lane cca71a7b (2026-12-03) qualified for Codex and still ran on claude: an inherited
         # LANE_MCP_CONFIG was read as if --mcp-config had been passed.
-        self.measure((5, 90), ("a", 90, 90))
+        self.measure((5, 90), ("a", 100, 90))
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
         self.run_env = dict(self.run_env, LANE_MCP_CONFIG=str(cfg))
         r, argv = self.spawn(self.base)
@@ -250,7 +249,7 @@ class RuntimeTests(unittest.TestCase):
         hook = self.base / ".claude/lane-env.sh"; hook.parent.mkdir()
         cfg = self.root / "mcp.json"; cfg.write_text("{}")
         hook.write_text(f'[ "${{RUNTIME:-claude}}" = claude ] || return 0\nexport LANE_MCP_CONFIG={cfg}\n')
-        self.measure((5, 90), ("a", 90, 90))
+        self.measure((5, 90), ("a", 100, 90))
         r, argv = self.spawn(self.base)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("workspace-write", argv)
@@ -837,14 +836,14 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(r.stderr.count(f"codex effort {effort} (explicit --effort)"), 1)
 
     def test_auto_picked_codex_honors_explicit_effort(self):
-        self.measure((40, 90), ("a", 80, 90))
+        self.measure((40, 90), ("a", 100, 90))
         r, argv = self.spawn(self.base, "--effort", "high")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("model_reasoning_effort=high", argv)
         self.assertEqual(r.stderr.count("codex effort high (explicit --effort)"), 1)
 
     def test_codex_refuses_unsupported_explicit_effort_before_launch(self):
-        self.measure((40, 90), ("a", 80, 90))
+        self.measure((40, 90), ("a", 100, 90))
         for runtime in (("--runtime", "codex"), ()):
             for effort in ("max", "bogus"):
                 with self.subTest(runtime=runtime, effort=effort):
