@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The engine's inputs (§4): remote tiers behind the cache, local probes, and derive()'s context.
 
-Remote: the tracker via the manifest's `map.snapshot_cmd` (TTL 300 s) and `gh pr list` per bound
-repo (TTL 120 s), both kept in `~/.claude/state/work-state/<slug>.json` (disposable, atomic rename,
-non-blocking flock: a reader never waits on it). On a rate limit the stale tier is kept and a
+Remote: the tracker via the manifest's `map.snapshot_cmd` (TTL 300 s), kept in
+`~/.claude/state/work-state/<slug>.json` (disposable, atomic rename, non-blocking flock: a reader never
+waits on it). PR state is not remote: it is the `pr` rows recorded in `<slug>.events.jsonl` from events
+(`work_state_store.pr_state`), never a `gh` read. On a rate limit the stale tier is kept and a
 `linear-reset` pending event is emitted; nothing retries. Local: the incremental session index
 (program_family), lane rows from their cached byte offset, one `ps`, one bounded git probe per
 bound worktree (snapshot only). The offline guard reads local Git refs only to prove scope parking.
@@ -24,8 +25,7 @@ import work_state_store as st
 
 ANALYTICS = os.environ.get("WORK_STATE_ANALYTICS") or os.path.join(st.HOME, "analytics/work-state.jsonl")
 GUARD_SCRIPT = os.environ.get("WORK_STATE_GUARD_SCRIPT") or os.path.join(st.HOME, "scripts/manager_arm_guard.py")
-TTL = {"tracker": 300, "gh": 120}
-GH_FIELDS = "number,state,isDraft,mergedAt,headRefName,headRefOid,statusCheckRollup,reviewDecision,mergeStateStatus"
+TTL = {"tracker": 300}
 DEFAULT_RESET_S = 600
 RATE_LIMITED_RC = 4  # the tracker adapter's documented rate-limit exit code
 
@@ -140,52 +140,6 @@ def load_tracker(slug, manifest, cache, now, *, refresh=False, offline=False, ru
     telemetry({"program": slug, "source": "tracker", "requests": len(reqs),
                "x_complexity": [q.get("x_complexity") for q in reqs], "children_count": body.get("children_count")})
     return body, 0.0, notes, events
-
-
-# ---------- GitHub ----------
-
-def load_gh(slug, bindings, cache, now, *, refresh=False, offline=False, runner=subprocess.run):
-    """-> ({"repo#n": row}, age_s|None, notes)."""
-    pubs = [b["publication"] for b in bindings if "pr" in (b.get("publication") or {})]
-    repos = sorted({p["repo"] for p in pubs})
-    tiers, notes, ages = cache.setdefault("gh", {}), [], []
-    for repo in repos:
-        tier = tiers.get(repo) or {}
-        age = now - tier["fetched_at"] if tier.get("fetched_at") else None
-        if offline or (age is not None and age < TTL["gh"] and not refresh):
-            if age is not None:
-                ages.append(age)
-            continue
-        try:
-            r = runner(["gh", "pr", "list", "--repo", repo, "--state", "all", "--limit", "100", "--json", GH_FIELDS],
-                       capture_output=True, text=True, timeout=30)
-            rows = json.loads(r.stdout) if r.returncode == 0 else None
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            rows = None
-        if rows is None:
-            notes.append(f"gh_error:{repo}")
-            if age is not None:
-                ages.append(age)
-            continue
-        have = {x.get("number") for x in rows}
-        calls = 1
-        for p in pubs:
-            if p["repo"] == repo and p["pr"] not in have:
-                try:
-                    v = runner(["gh", "pr", "view", str(p["pr"]), "--repo", repo, "--json", GH_FIELDS],
-                               capture_output=True, text=True, timeout=30)
-                    if v.returncode == 0:
-                        rows.append(json.loads(v.stdout))
-                    calls += 1
-                except (OSError, ValueError, subprocess.TimeoutExpired):
-                    notes.append(f"gh_view_error:{repo}#{p['pr']}")
-        tiers[repo] = {"data": rows, "fetched_at": now}
-        ages.append(0.0)
-        telemetry({"program": slug, "source": "gh", "repo": repo, "requests": calls})
-    # `_age_s` is how old this row's read is, so a reader can tell a fresh fact from one carried forward.
-    prs = {f"{repo}#{row.get('number')}": dict(row, _age_s=(now - tier["fetched_at"]) if tier.get("fetched_at") else None)
-           for repo, tier in tiers.items() for row in tier.get("data") or []}
-    return prs, (max(ages) if ages else None), notes
 
 
 # ---------- local probes ----------
@@ -303,17 +257,16 @@ def fold_members(slug, manifest, mode, now, *, refresh=False, programs=None, run
         offline = mode == "guard"
         tracker, t_age, tnotes, _ = load_tracker(m_slug, m, cache, now, refresh=refresh, offline=offline,
                                                  runner=runner, check=check)
-        prs, _, gnotes = load_gh(m_slug, rec["bindings"], cache, now, refresh=refresh, offline=offline, runner=runner)
         if not offline:
             write_cache(m_slug, cache)
         floor = st.migration_floor(m_slug, programs)
         rec["sub"] = {"now": now, "slug": m_slug, "map_id": (m.get("map") or {}).get("issue"),
                       "exit_criteria": None, "absorbed": True, "bindings": rec["bindings"], "tracker": tracker,
-                      "tracker_age_s": t_age, "has_tracker_cmd": bool(tracker_cmd(m)[0]), "prs": prs,
-                      "gh_age_s": None, "family_sessions": set(), "manager_ids": set(), "git": None, "state": {},
+                      "tracker_age_s": t_age, "has_tracker_cmd": bool(tracker_cmd(m)[0]),
+                      "prs": st.pr_state(m_slug, programs), "family_sessions": set(), "manager_ids": set(), "git": None, "state": {},
                       "live_bg": None, "fp_cache": cache.get("fp") or {}, "ready_since": {}, "programs": [],
                       "floor": floor if floor is not None else now - 86400, "pending_events": [],
-                      "notes": tnotes + gnotes}
+                      "notes": tnotes}
     return out
 
 
@@ -343,8 +296,6 @@ def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, program
     admission_holds, admission_notes = dispatch_holds(tickets, dt.datetime.fromtimestamp(now, dt.timezone.utc),
                                                       programs) if tickets else ({}, [])
     notes += admission_notes
-    prs, gh_age, gh_notes = load_gh(slug, bindings, cache, now, refresh=refresh, offline=offline, runner=runner)
-    notes += gh_notes
     rows = pf.session_index()
     mgrs, mgr_ids, lineage = program_scope(slug, rows, programs)
     folded = fold_members(slug, manifest, mode, now, refresh=refresh, programs=programs, runner=runner, check=check)
@@ -388,7 +339,7 @@ def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, program
            "exit_criteria": (manifest.get("map") or {}).get("exit_criteria"),
            "absorbed": bool(manifest.get("absorbed_by")), "bindings": bindings, "tracker": tracker,
            "programs": ownership, "manager_session": manifest.get("manager_session") or manifest.get("orchestrator_session"),
-           "tracker_age_s": t_age, "has_tracker_cmd": bool(tracker_cmd(manifest)[0]), "prs": prs, "gh_age_s": gh_age,
+           "tracker_age_s": t_age, "has_tracker_cmd": bool(tracker_cmd(manifest)[0]), "prs": st.pr_state(slug, programs),
            "sessions": rows, "cli": cli, "family_sessions": lineage, "manager_ids": mgr_ids, "lanes": lanes, "proof_failures": lane_proof.failure_counts(),
            "pids": pmap, "outfiles": outfiles, "git": git, "state": facts, "live_bg": live_bg,
            "scope_parking": read_scope_parking(slug, programs or st.PROGRAMS, facts),

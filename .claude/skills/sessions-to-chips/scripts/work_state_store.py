@@ -3,7 +3,8 @@
 
 Owner of: the binding schema (`validate_binding`), the `owns` schema (`validate_owns`), atomic manifest writes under flock
 (`<slug>.json.lock`), bind / carrier / retire, the fold record and its only writers (absorb,
-close_mission, reopen_mission under the graph lock `folds.lock`), the `<slug>.events.jsonl` append, the told-waiter
+close_mission, reopen_mission under the graph lock `folds.lock`), the `<slug>.events.jsonl` append and its `pr` rows
+(`record_pr_event`, `pr_state`: PR state comes from events, never from `gh`), the told-waiter
 record (`<slug>.notices.json`, `claim_notices`), the lane row
 (`~/.claude/state/lane-parents.jsonl`) writer and its incremental reader.
 
@@ -376,6 +377,46 @@ def append_event(slug, row, programs=None):
     with open(events_path(slug, programs), "a") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
     return row
+
+
+# ---------- PR state from events ----------
+# A PR's state is never read from `gh` on a wake. The manager records each event that tells it about a PR
+# (an Auto-fix `<ci-monitor-event>`, a `pr-merge` result, a child's completion note) as one `pr` row in
+# `<slug>.events.jsonl`; the latest row per PR is its state.
+# open: no CI verdict recorded yet; draft: never merge-ready until marked ready; ready: CI green and mergeable;
+# blocked: `why` names the block; armed: auto-merge armed; merged / closed: terminal.
+PR_STATES = ("open", "draft", "ready", "blocked", "armed", "merged", "closed")
+PR_OPEN_STATES = frozenset({"open", "draft", "ready", "blocked", "armed"})
+PR_SOURCES = ("ci-monitor", "pr-merge", "child-note")
+PR_KEY = re.compile(r"^[\w.-]+/[\w.-]+#[1-9]\d*$")
+
+
+def record_pr_event(slug, pr, state, source, *, why=None, merged_at=None, sha=None, programs=None):
+    """Append one `pr` row. `pr` is 'owner/name#N'; `why` is required when state is blocked."""
+    if not PR_KEY.match(str(pr)):
+        raise SchemaError(f"pr: needs 'owner/name#N', got {pr!r}")
+    if state not in PR_STATES:
+        raise SchemaError(f"state: one of {', '.join(PR_STATES)}")
+    if source not in PR_SOURCES:
+        raise SchemaError(f"source: one of {', '.join(PR_SOURCES)}")
+    if state == "blocked" and not (why or "").strip():
+        raise SchemaError("why: a blocked PR names what blocks it (failing check, conflict, changes requested)")
+    if merged_at is not None:
+        parse_iso(merged_at)
+    if merged_at and state != "merged":
+        raise SchemaError("merged_at: only on a merged PR")
+    row = {"event": "pr", "pr": pr, "state": state, "source": source}
+    row.update({k: v for k, v in (("why", why), ("merged_at", merged_at), ("sha", sha)) if v})
+    return append_event(slug, row, programs)
+
+
+def pr_state(slug, programs=None):
+    """-> {'owner/name#N': latest `pr` row} from the program's events log."""
+    out = {}
+    for r in _log_rows(slug, programs):
+        if r.get("event") == "pr" and r.get("pr") and r.get("state") in PR_STATES:
+            out[r["pr"]] = r
+    return out
 
 
 def notices_path(slug, programs=None):

@@ -43,7 +43,7 @@ def _owners(ticket, ctx, *, managers=True):
 
 
 def _landed(ticket, ctx):
-    """A blocker's bound publication that already landed or ended, read from this tick's gh rows: the PR
+    """A blocker's bound publication that already landed or ended, read from its latest recorded `pr` event: the PR
     merges hours before its ticket is closed, and the waiter is owed the news at the merge."""
     bindings = list(ctx["bindings"]) + [b for p in _programs(ctx) for b in p.get("bindings") or []]
     for b in bindings:
@@ -53,9 +53,9 @@ def _landed(ticket, ctx):
         if pub.get("via") == "push":
             return f"{pub.get('repo')}@{str(pub.get('sha'))[:12]} pushed"
         row = (ctx.get("prs") or {}).get(f"{pub.get('repo')}#{pub.get('pr')}") or {}
-        if row.get("mergedAt") or row.get("state") == "MERGED":
+        if row.get("state") == "merged":
             return f"{pub.get('repo')}#{pub.get('pr')} merged"
-        if row.get("state") == "CLOSED":
+        if row.get("state") == "closed":
             return f"{pub.get('repo')}#{pub.get('pr')} closed unmerged"
     return None
 

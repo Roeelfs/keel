@@ -88,11 +88,11 @@ def _children_from_cache(slug):
     return ({c["ticket"] for c in data.get("children") or []}, data) if data else (None, None)
 
 
-def _bake_owed(owed, tracker, bindings, gh_rows, unverified):
+def _bake_owed(owed, tracker, bindings, pr_rows, unverified):
     """Keep only owed tickets that really owe a bake: an open ship (not Done, canceled or duplicate; an
     inferred kind is no evidence, since an unlabelled ship reads as an inferred task),
-    with no bake child already filed, whose bound PR (when the gh tier has it) is merged.
-    -> (kept, [(ticket, why skipped)]); a kept ticket with no merge evidence (no gh row, no push
+    with no bake child already filed, whose bound PR (when a `pr` event recorded it) is merged.
+    -> (kept, [(ticket, why skipped)]); a kept ticket with no merge evidence (no `pr` row, no push
     publication) is added to `unverified`. With no tracker tier nothing can be checked: all are kept."""
     if not tracker:
         unverified.update(owed)
@@ -106,12 +106,12 @@ def _bake_owed(owed, tracker, bindings, gh_rows, unverified):
         bake = [k["ticket"] for k in kids.values() if k.get("kind") == "bake"
                 and any(b.get("ticket") == t for b in k.get("blocked_by") or [])]
         p = pub.get(t) or {}
-        row = (gh_rows or {}).get(f"{p.get('repo')}#{p.get('pr')}") if "pr" in p else None
+        row = (pr_rows or {}).get(st.publication_key(p)) if "pr" in p else None
         why = ("not a map ticket" if not c else
                f"kind {c.get('kind')}, not a ship" if c.get("kind") != "ship" and not c.get("kind_inferred") else
                f"ticket already {(c.get('state') or {}).get('name')}" if stype in ("completed", "canceled", "duplicate") else
                f"bake child {bake[0]} already filed" if bake else
-               f"PR {p.get('repo')}#{p.get('pr')} not merged" if row is not None and not row.get("mergedAt") else None)
+               f"PR {p.get('repo')}#{p.get('pr')} not merged" if row is not None and row.get("state") != "merged" else None)
         if why:
             skipped.append((t, why))
         elif row is not None or p.get("via") == "push":
@@ -123,7 +123,7 @@ def _bake_owed(owed, tracker, bindings, gh_rows, unverified):
 
 
 def plan(slug, manifest, *, state_text="", children=None, tracker=None, live_manager=False, now=None,
-         ticket_for=None, resolved=(), gh_rows=None):
+         ticket_for=None, resolved=(), pr_rows=None):
     """Pure plan for one manifest -> {bindings, events, todo, census}."""
     now = time.time() if now is None else now
     now_iso = st.now_iso(now)
@@ -183,7 +183,7 @@ def plan(slug, manifest, *, state_text="", children=None, tracker=None, live_man
                        "note": "stale or done program: Owed/UNBAKED prose kept as an event, no bake tickets filed"})
         owed = []
     unverified = set()
-    owed, bake_skipped = _bake_owed(owed, tracker, bindings, gh_rows, unverified)
+    owed, bake_skipped = _bake_owed(owed, tracker, bindings, pr_rows, unverified)
     for t in owed:
         if f"bake:{t}" not in resolved:
             check = ("merge UNVERIFIED: confirm it merged and its bake is still owed; if not, --resolved it"
@@ -230,11 +230,9 @@ def migrate_program(slug, *, dry_run=False, ticket_for=None, resolved=(), progra
     rows = pf.session_index() if rows is None else rows
     m = st.read_manifest(slug, programs)
     children, tracker = _children_from_cache(slug)
-    gh = {f"{repo}#{r.get('number')}": r for repo, tier in (src.read_cache(slug).get("gh") or {}).items()
-          for r in tier.get("data") or []}
     p = plan(slug, m, state_text=_state_text(slug, programs), children=children, tracker=tracker,
              live_manager=_live_manager(slug, rows, programs, now), now=now, ticket_for=ticket_for, resolved=resolved,
-             gh_rows=gh)
+             pr_rows=st.pr_state(slug, programs))
     res = {"program": slug, "census": p["census"], "todo": p["todo"], "bake_not_owed": p["bake_not_owed"]}
     if dry_run or ("lanes" not in m and "claims" not in m and not p["events"]):
         return dict(res, written=False)

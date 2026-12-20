@@ -111,7 +111,7 @@ def v2(slug=None, live=False):
         n1 = len(rows())
         subprocess.run([sys.executable, "-I", ENGINE, "snapshot", "--program", slug, "--json"], capture_output=True,
                        text=True, timeout=180)
-        warm = [r for r in rows()[n1:] if r.get("source") in ("tracker", "gh") and r.get("program") == slug]
+        warm = [r for r in rows()[n1:] if r.get("source") == "tracker" and r.get("program") == slug]
         if warm:
             fails.append(f"warm snapshot made {len(warm)} remote request rows")
         if n1 == n0:

@@ -8,10 +8,11 @@ deploys or bakes, and it writes no tracker state. Ticket ids are opaque strings;
 reached only through the manifest's `map.snapshot_cmd` (contract `work-state-tracker/<major>`).
 
 Commands (all take --program <slug>):
-  snapshot [--refresh] [--json]   remote tiers by TTL (tracker 300 s, gh 120 s), local probes
+  snapshot [--refresh] [--json]   tracker by TTL (300 s), PR state from recorded `pr` events, local probes
   guard                           offline; state facts on stdin; exit 4 = blocking
   shadow-ready                    narrow READY ids on stdin for shadow logging only
   bind | carrier | retire         the only writers of manifest `bindings` (work_state_store.py)
+  pr-event                        record one PR event (ci-monitor / pr-merge / child-note): the only PR state
   migrate [--all] [--dry-run]     lanes/claims -> bindings + events (work_state_migrate.py)
   migrate --folds --census|--apply|--finish|--verify   legacy fold shapes -> fold records
   absorb --from <slug>            fold a program in: the one writer of absorbed_by / fold (work_state_store.py)
@@ -43,7 +44,7 @@ SCHEMA = "work-state-snapshot/1"
 TRACKER_MAJORS = {1}
 CLOSED = frozenset({"completed", "canceled", "duplicate"})
 STARTED = "started"
-LEASE = {"lane": 5400, "session": 14400, "pr_pending": 1500, "launch": 600, "card": 86400}
+LEASE = {"lane": 5400, "session": 14400, "launch": 600, "card": 86400}
 TRACKER_STALE_S = 7200
 TRUNCATED_BLOCKER = "relations_truncated"
 WAKE_GRACE_S = 600
@@ -110,10 +111,6 @@ def _h(*parts):
     return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _branch_of(written):
-    return str(written).split("\u0000")[-1]
-
-
 def check_tracker_schema(data):
     s = str((data or {}).get("schema") or "")
     m = re.match(r"^work-state-tracker/(\d+)", s)
@@ -123,61 +120,21 @@ def check_tracker_schema(data):
 
 # ---------- liveness (§2.1) ----------
 
-def pr_facts(row):
-    if not row:
-        return None, False, None
-    roll = row.get("statusCheckRollup") or []
-    pending = any((c.get("status") and c.get("status") != "COMPLETED") or c.get("state") == "PENDING" for c in roll)
-    concl = sorted(str(c.get("conclusion") or c.get("state") or c.get("status")) for c in roll)
-    return row.get("state"), pending, _h(row.get("headRefOid"), concl, row.get("reviewDecision"))
-
-
-MERGE_STATE_WHY = {"DIRTY": "merge conflict", "BEHIND": "behind its base", "BLOCKED": "branch protection (reason not named)",
-                   "UNSTABLE": "a non-required check fails", "DRAFT": "draft"}
+DEFAULT_WHY = {"open": "no CI verdict recorded yet", "draft": "draft: mark it ready before any merge"}
 
 
 def pr_view(pub, prs):
-    """An open PR's merge readiness, derived again from THIS tick's gh read. A draft never reads as ready, and
-    a block reason never comes from an earlier tick: a row older than the gh TTL, or a field gh did not
-    return, reads `unknown`. -> dict | None (no PR publication)."""
+    """A bound PR's state as the latest recorded `pr` event says (work_state_store.pr_state), never a `gh` read.
+    No recorded event reads `claimed`: the binding claims a PR nobody has reported on. -> dict | None."""
     if "pr" not in (pub or {}):
         return None
-    row = prs.get(f"{pub.get('repo')}#{pub.get('pr')}")
+    row = prs.get(st.publication_key(pub))
     if not row:
-        return {"pr": pub.get("pr"), "state": None, "draft": None, "readiness": "unknown", "why": "no gh row this tick"}
-    age = row.get("_age_s")
-    out = {"pr": pub.get("pr"), "state": row.get("state"), "draft": row.get("isDraft"),
-           "age_s": int(age) if age is not None else None}
-    if row.get("state") != "OPEN":
-        return dict(out, readiness=str(row.get("state") or "unknown").lower(), why=None)
-    if age is None or age >= src.TTL["gh"]:
-        return dict(out, readiness="unknown", why=f"gh read is {'of unknown age' if age is None else f'{int(age)} s old'}; "
-                                                "not derived this tick")
-    if row.get("isDraft") is None:
-        return dict(out, readiness="unknown", why="gh returned no isDraft")
-    if row.get("isDraft"):
-        return dict(out, readiness="draft", why="draft: mark it ready before any merge")
-    roll = row.get("statusCheckRollup")
-    fails = sorted({str(c.get("name") or c.get("context") or "?") for c in roll or []
-                    if str(c.get("conclusion") or c.get("state") or "").upper() in ("FAILURE", "ERROR", "TIMED_OUT",
-                                                                                   "CANCELLED", "ACTION_REQUIRED")})
-    _, pending, _ = pr_facts(row)
-    why = []
-    if fails:
-        why.append("checks failing: " + ", ".join(fails[:5]))
-    elif pending:
-        why.append("checks pending")
-    rd = row.get("reviewDecision")
-    if rd in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
-        why.append(rd.lower().replace("_", " "))
-    ms = row.get("mergeStateStatus")
-    if ms in MERGE_STATE_WHY and not (ms in ("BLOCKED", "UNSTABLE") and why):
-        why.append(MERGE_STATE_WHY[ms])
-    if why:
-        return dict(out, readiness="blocked", why="; ".join(why))
-    if ms in ("CLEAN", "HAS_HOOKS"):
-        return dict(out, readiness="ready", why=None)
-    return dict(out, readiness="unknown", why=f"mergeStateStatus {ms or 'not returned'}")
+        return {"pr": pub.get("pr"), "readiness": "claimed", "why": "no recorded event: message its owner, "
+                "or bind it with Auto-fix so its events arrive", "source": None, "at": None}
+    why = row.get("why") or DEFAULT_WHY.get(row["state"])
+    return {"pr": pub.get("pr"), "readiness": row["state"], "why": why, "source": row.get("source"),
+            "at": row.get("ts"), "merged_at": row.get("merged_at")}
 
 
 def wake_fire(cid, wakes):
@@ -416,13 +373,13 @@ def derive(ctx):
                 fps.append(fp)
                 unknown_fp |= fp is None
         pub = b.get("publication") or {}
-        prow = ctx["prs"].get(f"{pub.get('repo')}#{pub.get('pr')}") if "pr" in pub else None
-        pstate, pending, pfp = pr_facts(prow)
-        merged = bool(prow and prow.get("mergedAt")) or pub.get("via") == "push"
-        if pstate == "OPEN":
+        prow = ctx["prs"].get(st.publication_key(pub)) if "pr" in pub else None
+        pstate = (prow or {}).get("state")
+        merged = pstate == "merged" or pub.get("via") == "push"
+        if pstate in st.PR_OPEN_STATES:
             live_any = True
-            fps.append(pfp)
-        elif pstate == "CLOSED" and not merged:
+            fps.append(_h(pstate, prow.get("why"), prow.get("ts")))
+        elif pstate == "closed":
             awaiting.append({"ticket": t, "pr": pub.get("pr"), "category": "pr_closed"})
         if merged and kid and not closed:
             key = st.publication_key(pub)
@@ -463,8 +420,7 @@ def derive(ctx):
             prev = fp_cache.get(t) or {}
             since = prev.get("since") if prev.get("fingerprint") == fp else (now if prev else st.parse_iso(b["bound_at"]))
             new_fp[t] = {"fingerprint": fp, "since": since}
-            lease = b.get("lease_s") or (LEASE["pr_pending"] if pstate == "OPEN" and pending else
-                                         LEASE["session"] if any(c["type"] == "session" for c in b["carriers"])
+            lease = b.get("lease_s") or (LEASE["session"] if any(c["type"] == "session" for c in b["carriers"])
                                          else LEASE["lane"])
             if now - since > lease:
                 stalled = f"b: fingerprint unchanged {int(now - since)} s > lease {lease} s with a live carrier"
@@ -589,16 +545,10 @@ def derive(ctx):
             flags["UNBOUND"].append({"item": lane, "why": f"lane row ({'live pid' if live else 'outfile, < 7 d'}) in no binding",
                                      "fix": f"work_state.py bind --program {slug} --ticket <its ticket>, then carrier "
                                             f"--type lane --id {lane}"})
-    bound_branches = {b.get("branch") for b in family_bindings if b.get("branch")}
     bound_prs = {st.publication_key(b["publication"]) for b in family_bindings if b.get("publication")}
-    carrier_sessions = [sessions.get(c["id"]) or sessions.get(cli.get(c["id"], "")) for b in bindings
-                        for c in b["carriers"] if c["type"] == "session"]
-    carrier_sessions += [sessions.get(s) for s in ctx["family_sessions"]]
-    branches = {_branch_of(w) for r in carrier_sessions if r for w in r.get("writtenBranches") or []}
     for key, row in sorted(ctx["prs"].items()):
-        if row.get("state") == "OPEN" and row.get("headRefName") in branches and key not in bound_prs \
-                and row.get("headRefName") not in bound_branches:
-            flags["UNBOUND"].append({"item": key, "why": f"open PR on a carrier's branch {row.get('headRefName')}",
+        if row.get("state") in st.PR_OPEN_STATES and key not in bound_prs:
+            flags["UNBOUND"].append({"item": key, "why": f"open PR with a recorded {row.get('source')} event in no binding",
                                      "fix": f"work_state.py bind --continue --program {slug} --ticket <its ship> "
                                             f"--repo {key.split('#')[0]} --pr {key.split('#')[1]}"})
 
@@ -635,8 +585,7 @@ def derive(ctx):
                 f"frontier now: {', '.join(frontier) or 'none'}; {exit_tag}" +
                 (f"; missions open {len(missions)}, undriven {len(undriven)}" if ctx.get("fold_members") else ""))
     snap = {"schema": SCHEMA, "program": slug, "map": map_id, "taken_at": st.now_iso(now),
-            "remote_age_s": {"tracker": None if ctx.get("tracker_age_s") is None else int(ctx["tracker_age_s"]),
-                             "gh": None if ctx.get("gh_age_s") is None else int(ctx["gh_age_s"])},
+            "remote_age_s": {"tracker": None if ctx.get("tracker_age_s") is None else int(ctx["tracker_age_s"])},
             "children_count": (tracker or {}).get("children_count", len(order)) if tracker else None,
             "items": items, "flags": flags, "blocking": [{"item": x["item"], "flag": x["flag"], "fix": x["fix"]}
                                                          for x in blocking],
@@ -748,7 +697,8 @@ def _retire_allow(slug, programs=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("snapshot", "guard", "shadow-ready", "bind", "carrier", "retire", "bake-body", "bake-exempt"):
+    for name in ("snapshot", "guard", "shadow-ready", "bind", "carrier", "retire", "bake-body", "bake-exempt",
+                 "pr-event"):
         p = sub.add_parser(name)
         p.add_argument("--program", required=name not in ("bake-exempt",))
     sp = sub.choices
@@ -771,6 +721,12 @@ def main(argv=None):
     for k in ("--ticket", "--carrier", "--merge-sha", "--verdict", "--reason"):
         r.add_argument(k, required=k == "--ticket", default="" if k == "--reason" else None)
     sp["bake-body"].add_argument("ship")
+    pe = sp["pr-event"]
+    pe.add_argument("--pr", required=True, help="owner/name#N")
+    pe.add_argument("--state", required=True, choices=st.PR_STATES)
+    pe.add_argument("--source", required=True, choices=st.PR_SOURCES)
+    for k in ("--why", "--merged-at", "--sha"):
+        pe.add_argument(k)
     e = sp["bake-exempt"]
     for k in ("--repo", "--repo-dir", "--sha"):
         e.add_argument(k)
@@ -868,6 +824,9 @@ def main(argv=None):
             out = st.retire(a.program, a.ticket, carrier_ids=ids or None, merge_sha=a.merge_sha, verdict=a.verdict,
                             reason=a.reason, allow=None if ids else _retire_allow(a.program))
             _emit({"retired": out})
+            return 0
+        if a.cmd == "pr-event":
+            _emit(st.record_pr_event(a.program, a.pr, a.state, a.source, why=a.why, merged_at=a.merged_at, sha=a.sha))
             return 0
         if a.cmd == "bake-body":
             print(bake_body(a.program, a.ship)[0])

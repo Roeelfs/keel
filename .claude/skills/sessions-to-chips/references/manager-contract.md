@@ -243,10 +243,12 @@ with Auto-fix on by the session that opened it (`bind_pr`, then `set_monitor` wi
 CI failures, merge conflicts, review comments and merge arrive at that session as a `<ci-monitor-event>`.
 A merge after the go-ahead is `tooling/sandbox/pr-merge`'s armed auto-merge; its landing arrives the same way.
 A child that owns a PR reports each terminal event (merged, closed, red it cannot fix) in its completion
-note. In the turn an event or note arrives, write it into the state file: the PR, its state, `mergedAt` or
-the failing check, and the event it came from. That record is the program's PR state. A wake, a grade, a
-pre-flight check and a catch-up read it; none runs `gh pr view`, `gh pr checks` or `gh run list` to
-re-derive it. A PR with no recorded event is `claimed`, not merged: `SendMessage` its owner, and if it has
+note. In the turn an event or note arrives, record it: `work_state.py pr-event --program <slug> --pr
+<owner/name>#<n> --state <open|draft|ready|blocked|armed|merged|closed> --source <ci-monitor|pr-merge|child-note>
+[--why <failing check, conflict, changes requested>] [--merged-at <iso>] [--sha <merge sha>]` (a `blocked` row
+must name its `--why`). It appends one `pr` row to `<slug>.events.jsonl`; the latest row per PR is the
+program's PR state, and `work_state.py snapshot` reads it from there. A wake, a grade, a pre-flight check and
+a catch-up read it; none runs `gh pr view`, `gh pr checks` or `gh run list` to re-derive it. A PR with no recorded event is `claimed`, not merged: `SendMessage` its owner, and if it has
 none, bind the PR with Auto-fix so its next event reaches you. No wake is ever armed for a PR's CI or merge.
 
 **These are NOT stops** — each gets ONE event-bound wake, then the turn ends:
@@ -275,10 +277,11 @@ is GRILLING.
 2. Run `python3 -I ~/.claude/skills/sessions-to-chips/scripts/work_state.py snapshot --program <slug>`
    instead of re-reading the map and lane prose. It derives every map ticket's state and six flags
    (UNBOUND, READY_NOT_DISPATCHED, STALLED, BAKE_OWED, STALE_OPEN, DUPLICATE_TITLE) from the tracker,
-   the bindings, sessions, lane rows and PRs. Each item with a PR carries `pr`: `draft` and a
-   `readiness` (`ready|draft|blocked|unknown|merged|closed`) with its `why`, derived inside the
-   snapshot only; the manager adds no `gh` call of its own. A draft is never ready, and a read older than the gh TTL is `unknown`: never carry a
-   block reason forward from an earlier tick. Only UNBOUND and READY_NOT_DISPATCHED block. A ready
+   the bindings, sessions, lane rows and the recorded `pr` events. Each item with a PR carries `pr`: a
+   `readiness` (`open|draft|ready|blocked|armed|merged|closed`, or `claimed` when no event is recorded)
+   with its `why`, the `source` event and its time `at`. It is the latest `pr-event` row, never a `gh`
+   read; the snapshot makes no `gh` call for PR state. A draft is never ready; a `claimed` PR is asked
+   of its owner (§PR and CI state comes from events). Only UNBOUND and READY_NOT_DISPATCHED block. A ready
    ticket with no kind is still READY_NOT_DISPATCHED; only a `kind_conflict` waits for a relabel.
 3. In ONE message: bind every UNBOUND (`bind`, or file the ticket first, then `bind`); run the
    bake steps (§The deploy seam) for every BAKE_OWED; dispatch every READY_NOT_DISPATCHED (§Parallel
@@ -1343,8 +1346,8 @@ Verify the source of truth; never infer from secondary signals.
 2. **Branch HEAD vs the state file's last-seen commit** is the authoritative liveness signal. JSONL
    silence, "Exiting." text, and `child_procs` alone never classify a lane RETIRED.
 3. Answer "what's left in spec X" from **the spec file**, not a tracker body; tracker bodies decay.
-4. The recorded merge event (Auto-fix's `<ci-monitor-event>` or `pr-merge`'s result, written to the
-   state file) is merge truth. Recent main commits are confirmation, not authority. Never re-derive it
+4. The recorded merge event (Auto-fix's `<ci-monitor-event>` or `pr-merge`'s result, recorded with
+   `work_state.py pr-event`) is merge truth. Recent main commits are confirmation, not authority. Never re-derive it
    with `gh` (§PR and CI state comes from events).
 5. Deferred markers ("now-runnable-post-deploy", "flippable") are **promises**: a lane cannot retire
    while one is an unredeemed skeleton. Staging E2E is not prod E2E; one marker covering both is

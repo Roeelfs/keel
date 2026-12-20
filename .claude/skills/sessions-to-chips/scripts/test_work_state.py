@@ -88,7 +88,6 @@ TRACKER = tracker_of([
     child("T-8", 7, "Duplicate", "duplicate", "task"),
     child("T-9", 8, "Task after research", "backlog", "task", [("T-5", "unstarted")]),
 ])
-GH_ROWS = json.load(open(os.path.join(FIX, "gh_pr_list.provisional.json")))["rows"]
 SESSION_ROWS = json.load(open(os.path.join(FIX, "session_index_rows.json")))["rows"]
 NOW = st.parse_iso("2026-11-03T12:00:00Z")
 
@@ -103,6 +102,14 @@ def binding(ticket, carriers=(), **kw):
     return b
 
 
+def pr_ev(key, state, **kw):
+    """One recorded `pr` row, the shape work_state_store.record_pr_event appends."""
+    return dict({"event": "pr", "pr": key, "state": state, "source": "ci-monitor", "ts": iso(-30)}, **kw)
+
+
+MERGED_101 = pr_ev("owner/repo#101", "merged", source="pr-merge", merged_at="2026-11-03T08:00:00Z")
+
+
 def carrier(t, cid, **kw):
     return dict({"type": t, "id": cid, "bound_at": iso(-60)}, **kw)
 
@@ -110,7 +117,7 @@ def carrier(t, cid, **kw):
 def ctx(**kw):
     base = {"now": NOW, "slug": "p", "map_id": "M-1", "absorbed": False, "bindings": [],
             "tracker": copy.deepcopy(TRACKER), "tracker_age_s": 10, "has_tracker_cmd": True, "prs": {},
-            "gh_age_s": None, "sessions": {}, "cli": {}, "family_sessions": set(), "manager_ids": {"cli-M"},
+            "sessions": {}, "cli": {}, "family_sessions": set(), "manager_ids": {"cli-M"},
             "lanes": {}, "pids": {}, "outfiles": {}, "git": {}, "state": {}, "live_bg": set(), "fp_cache": {},
             "ready_since": {}, "floor": 0, "pending_events": [], "notes": []}
     base.update(kw)
@@ -270,13 +277,13 @@ class Flags(unittest.TestCase):
         row = session_row(1)
         lane = {"lane": "L1", "parent": "cli-M", "pid": 4242, "pid_start": "Mon Nov  3 10:00:00 2026",
                 "outfile": "", "ts": iso(-300)}
-        prs = {"owner/repo#104": GH_ROWS[3]}
+        prs = {"owner/repo#104": pr_ev("owner/repo#104", "open")}
         s = snap(sessions={row["sessionId"]: row}, family_sessions={row["sessionId"]},
                  lanes={"L1": lane}, pids={4242: "Mon Nov 3 10:00:00 2026"}, prs=prs)
         u = flagged(s, "UNBOUND")
         self.assertIn(row["sessionId"], u)
         self.assertIn("L1", u)
-        self.assertIn("owner/repo#104", u)  # an open PR on a carrier's written branch
+        self.assertIn("owner/repo#104", u)  # an open PR with a recorded event in no binding
         # bound: the session and the lane drop out
         b = binding("T-6", [carrier("session", row["sessionId"]), carrier("lane", "L1", pid=4242)])
         s = snap(sessions={row["sessionId"]: row}, family_sessions={row["sessionId"]}, lanes={"L1": lane},
@@ -325,7 +332,7 @@ class Flags(unittest.TestCase):
         self.assertEqual(flagged(s, "STALLED"), [])
         self.assertEqual(s["awaiting_manager"][0]["category"], "review_ready")
         closed = binding("T-6", [carrier("lane", "L9", pid=1)], publication={"repo": "owner/repo", "pr": 103})
-        s = snap(bindings=[closed], prs={"owner/repo#103": GH_ROWS[2]})
+        s = snap(bindings=[closed], prs={"owner/repo#103": pr_ev("owner/repo#103", "closed")})
         self.assertEqual(s["awaiting_manager"][0]["category"], "pr_closed")
         self.assertEqual(flagged(s, "STALLED"), [])
 
@@ -337,7 +344,7 @@ class Flags(unittest.TestCase):
         t = copy.deepcopy(TRACKER)
         t["children"] = [c for c in t["children"] if c["ticket"] != "T-2"]
         ship = binding("T-1", publication={"repo": "owner/repo", "pr": 101})
-        prs = {"owner/repo#101": GH_ROWS[0]}
+        prs = {"owner/repo#101": MERGED_101}
         s = snap(tracker=t, bindings=[ship], prs=prs)
         self.assertEqual(flagged(s, "BAKE_OWED"), ["T-1"])
         self.assertEqual(s["flags"]["BAKE_OWED"][0]["publication"], "owner/repo#101")
@@ -349,7 +356,7 @@ class Flags(unittest.TestCase):
 
     def test_stale_open_when_the_bound_artifact_landed(self):  # TKT-3366 Ship 2
         merged = binding("T-4", publication={"repo": "owner/repo", "pr": 101})
-        s = snap(bindings=[merged], prs={"owner/repo#101": GH_ROWS[0]})
+        s = snap(bindings=[merged], prs={"owner/repo#101": MERGED_101})
         self.assertEqual(flagged(s, "STALE_OPEN"), ["T-4"])
         self.assertIn("owner/repo#101", s["flags"]["STALE_OPEN"][0]["fix"])
         self.assertIn("STALE_OPEN", items(s)["T-4"]["flags"])
@@ -357,9 +364,9 @@ class Flags(unittest.TestCase):
         push = binding("T-4", publication={"repo": "owner/keel", "sha": "a" * 40, "via": "push"})
         self.assertEqual(flagged(snap(bindings=[push]), "STALE_OPEN"), ["T-4"])
         opened = binding("T-4", publication={"repo": "owner/repo", "pr": 102})
-        self.assertEqual(flagged(snap(bindings=[opened], prs={"owner/repo#102": GH_ROWS[1]}), "STALE_OPEN"), [])
+        self.assertEqual(flagged(snap(bindings=[opened], prs={"owner/repo#102": pr_ev("owner/repo#102", "open")}), "STALE_OPEN"), [])
         done = binding("T-1", publication={"repo": "owner/repo", "pr": 101})  # Done ticket: not stale
-        self.assertEqual(flagged(snap(bindings=[done], prs={"owner/repo#101": GH_ROWS[0]}), "STALE_OPEN"), [])
+        self.assertEqual(flagged(snap(bindings=[done], prs={"owner/repo#101": MERGED_101}), "STALE_OPEN"), [])
 
     def test_duplicate_title_under_one_map(self):
         t = copy.deepcopy(TRACKER)
@@ -385,53 +392,58 @@ class Flags(unittest.TestCase):
                                                                   "bake_ticket": "T-2"})
 
 
-def pr_row(**kw):
-    return dict({"number": 9, "state": "OPEN", "isDraft": False, "headRefOid": "abc", "statusCheckRollup": [],
-                 "reviewDecision": "APPROVED", "mergeStateStatus": "CLEAN", "_age_s": 5.0}, **kw)
-
-
-class PrReadiness(unittest.TestCase):  # a draft never reads ready; a block reason is never carried forward
+class PrReadiness(unittest.TestCase):  # PR state is the latest recorded `pr` event, never a `gh` read
     PUB = {"repo": "o/r", "pr": 9}
 
-    def view(self, **kw):
-        return ws.pr_view(self.PUB, {"o/r#9": pr_row(**kw)})
+    def view(self, state, **kw):
+        return ws.pr_view(self.PUB, {"o/r#9": pr_ev("o/r#9", state, **kw)})
 
-    def test_clean_is_ready(self):
-        self.assertEqual((self.view()["readiness"], self.view()["draft"]), ("ready", False))
+    def test_recorded_ready_is_ready(self):
+        v = self.view("ready")
+        self.assertEqual((v["readiness"], v["why"], v["source"]), ("ready", None, "ci-monitor"))
 
     def test_draft_is_never_ready(self):
-        v = self.view(isDraft=True, mergeStateStatus="CLEAN")
-        self.assertEqual((v["readiness"], v["draft"]), ("draft", True))
-        self.assertEqual(self.view(isDraft=None)["readiness"], "unknown")  # not read is not "not a draft"
+        v = self.view("draft")
+        self.assertEqual(v["readiness"], "draft")
+        self.assertIn("mark it ready", v["why"])
+        self.assertEqual(self.view("open")["why"], "no CI verdict recorded yet")
 
-    def test_block_reasons_are_derived_from_this_read(self):
-        v = self.view(statusCheckRollup=[{"name": "e2e", "status": "COMPLETED", "conclusion": "FAILURE"}],
-                      mergeStateStatus="BLOCKED")
+    def test_block_reason_is_the_recorded_one(self):
+        v = self.view("blocked", why="checks failing: e2e")
         self.assertEqual((v["readiness"], v["why"]), ("blocked", "checks failing: e2e"))
-        self.assertEqual(self.view(mergeStateStatus="DIRTY")["why"], "merge conflict")
-        self.assertEqual(self.view(reviewDecision="CHANGES_REQUESTED")["why"], "changes requested")
-        self.assertEqual(self.view(mergeStateStatus="UNKNOWN")["readiness"], "unknown")
 
-    def test_a_stale_read_says_unknown_never_the_old_reason(self):
-        v = self.view(_age_s=src.TTL["gh"] + 1, mergeStateStatus="BLOCKED",
-                      statusCheckRollup=[{"name": "e2e", "conclusion": "FAILURE", "status": "COMPLETED"}])
-        self.assertEqual(v["readiness"], "unknown")
-        self.assertNotIn("e2e", v["why"])
-        self.assertEqual(self.view(_age_s=None)["readiness"], "unknown")
-        self.assertEqual(ws.pr_view(self.PUB, {})["readiness"], "unknown")
+    def test_no_event_reads_claimed_and_a_push_has_no_pr_view(self):
+        v = ws.pr_view(self.PUB, {})
+        self.assertEqual((v["readiness"], v["source"]), ("claimed", None))
         self.assertIsNone(ws.pr_view({"repo": "o/r", "sha": "abc"}, {}))
 
     def test_snapshot_items_carry_it(self):
         b = binding("T-6", [carrier("session", "s1")], publication=dict(self.PUB))
-        s = snap(bindings=[b], prs={"o/r#9": pr_row(isDraft=True)})
+        s = snap(bindings=[b], prs={"o/r#9": pr_ev("o/r#9", "draft")})
         self.assertEqual(items(s)["T-6"]["pr"]["readiness"], "draft")
 
-    def test_load_gh_stamps_each_row_with_its_read_age(self):
-        cache = {"gh": {"o/r": {"fetched_at": NOW - 900, "data": [pr_row()]}}}
-        prs, _, _ = src.load_gh("p", [binding("T-6", publication=dict(self.PUB))], cache, NOW, offline=True)
-        self.assertEqual(prs["o/r#9"]["_age_s"], 900)
-        self.assertEqual(ws.pr_view(self.PUB, prs)["readiness"], "unknown")
-        self.assertIn("isDraft", src.GH_FIELDS)
+    def test_store_keeps_the_latest_row_per_pr_and_validates(self):
+        with tempfile.TemporaryDirectory() as d:
+            st.record_pr_event("p", "o/r#9", "draft", "child-note", programs=d)
+            st.record_pr_event("p", "o/r#9", "blocked", "ci-monitor", why="merge conflict", programs=d)
+            st.record_pr_event("p", "o/r#8", "merged", "pr-merge", merged_at=iso(-60), sha="a" * 40, programs=d)
+            rows = st.pr_state("p", d)
+            self.assertEqual((rows["o/r#9"]["state"], rows["o/r#9"]["why"]), ("blocked", "merge conflict"))
+            self.assertEqual(rows["o/r#8"]["merged_at"], iso(-60))
+            for bad in (("o/r#9", "blocked", "ci-monitor", {}), ("o/r", "open", "ci-monitor", {}),
+                        ("o/r#9", "unknown", "ci-monitor", {}), ("o/r#9", "open", "gh", {}),
+                        ("o/r#9", "open", "ci-monitor", {"merged_at": iso(0)})):
+                with self.assertRaises(st.SchemaError):
+                    st.record_pr_event("p", bad[0], bad[1], bad[2], programs=d, **bad[3])
+
+    def test_pr_event_cli_records_one_row(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, WORK_STATE_PROGRAMS=d)
+            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "work_state.py"), "pr-event", "--program", "p",
+                                "--pr", "o/r#9", "--state", "ready", "--source", "ci-monitor"],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(st.pr_state("p", d)["o/r#9"]["state"], "ready")
 
 
 class Holds(unittest.TestCase):
@@ -595,8 +607,6 @@ class FakeRunner:
         if argv[0] == "fake-tracker":
             res.returncode, res.stderr = self.rc, self.err
             res.stdout = self.out if self.out is not None else json.dumps(self.tracker or TRACKER)
-        elif argv[0] == "gh":
-            res.stdout = json.dumps(GH_ROWS)
         return res
 
     def tracker_calls(self):
@@ -872,12 +882,14 @@ class WaiterNotices(unittest.TestCase):  # a landed blocker tells each waiting i
     def test_a_merged_blocker_pr_tells_before_its_ticket_closes(self):
         t = self.tracker("started")
         bound = [binding("T-1", [carrier("session", "upstream")], publication={"repo": "o/r", "pr": 7})]
-        merged = {"o/r#7": {"state": "MERGED", "mergedAt": iso(-30)}}
+        merged = {"o/r#7": pr_ev("o/r#7", "merged", source="pr-merge", merged_at=iso(-30))}
         rows = snap(tracker=t, bindings=bound, prs=merged)["waiters"]
         self.assertTrue(all(r["closed"] and "o/r#7 merged" in r["message"] for r in rows))
         self.assertEqual(sorted(r["waiter"] for r in rows), ["T-2", "T-3"])
-        opened = snap(tracker=t, bindings=bound, prs={"o/r#7": {"state": "OPEN"}})["waiters"]
+        opened = snap(tracker=t, bindings=bound, prs={"o/r#7": pr_ev("o/r#7", "ready")})["waiters"]
         self.assertFalse(any(r["closed"] for r in opened))
+        closed = snap(tracker=t, bindings=bound, prs={"o/r#7": pr_ev("o/r#7", "closed")})["waiters"]
+        self.assertTrue(all("o/r#7 closed unmerged" in r["message"] for r in closed))
 
         def claim(prs, tracker=t):
             c = ctx(tracker=tracker, bindings=bound, prs=prs)
@@ -935,7 +947,7 @@ class Migration(unittest.TestCase):  # R36
              "bindings": [binding("T-5", publication={"repo": "o/r", "pr": 102})]}
         text = "## Owed\n- bake T-1, T-3, T-4, T-5, T-6, T-8\n"
         p = wm.plan("p", m, state_text=text, children={c["ticket"] for c in t["children"]}, tracker=t,
-                    live_manager=True, now=NOW, gh_rows={"o/r#102": GH_ROWS[1]})
+                    live_manager=True, now=NOW, pr_rows={"o/r#102": pr_ev("o/r#102", "open")})
         self.assertEqual([x["key"] for x in p["todo"] if x["key"].startswith("bake:")], ["bake:T-3", "bake:T-8"])
         why = {x["ticket"]: x["why"] for x in p["bake_not_owed"]}
         self.assertEqual(sorted(why), ["T-1", "T-4", "T-5", "T-6"])
@@ -1459,13 +1471,11 @@ class FoldedEndToEnd(unittest.TestCase):
         class MapRunner(FakeRunner):  # the owner's map lacks T-1; only the absorbed map knows it closed
             def __call__(inner, argv, **kw):
                 inner.tracker = open_t1 if argv[0] == "fake-tracker" and argv[1] == f"M-{self.a}" else TRACKER
-                res = FakeRunner.__call__(inner, argv, **kw)
-                if argv[:3] == ["gh", "pr", "view"]:
-                    res.stdout = json.dumps(dict(GH_ROWS[0], number=7, state="MERGED", mergedAt=iso(-3600)))
-                return res
+                return FakeRunner.__call__(inner, argv, **kw)
         children = {c["ticket"] for c in TRACKER["children"]}
         st.bind(self.b, "T-1", children=children, map_id=f"M-{self.b}", publication={"repo": "o/r", "pr": 7},
                 programs=self.P)
+        st.record_pr_event(self.b, "o/r#7", "merged", "pr-merge", merged_at=iso(-3600), programs=self.P)
         s, _ = ws.run_snapshot(self.a, programs=self.P, runner=MapRunner())
         self.assertIn(self.b, s["folded"])
         self.assertNotIn("T-1", [x["item"] for x in s["blocking"]])
