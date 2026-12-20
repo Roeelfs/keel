@@ -225,7 +225,7 @@ class Specs(Base):
         self.assertEqual(rc, 1, out)
         self.assertIn("light -> standard", out)
         self.assertIn("ruling --id adm-20261212-aaaaaa --verdict amend --review-tier standard", out)
-        for reason, expected in (("absorb", 0), ("split", 0), ("unrelated", 1)):
+        for reason, expected in (("join", 0), ("absorb", 0), ("split", 1), ("unrelated", 1)):
             with self.subTest(reason=reason):
                 self.rows(req, start, amend, {**ruled, "reason": reason})
                 self.assertEqual(self.run_ss()[0], expected)

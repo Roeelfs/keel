@@ -686,7 +686,8 @@ def cmd_lanes(a):
                 role_line(tpl, label)
                 body = fill(extract_body(tpl), lane_values(run, spec, root))
             else:
-                body = (e["brief"].replace("{{SPEC_PATH}}", spec).replace("{{PROJECT_ROOT}}", root))
+                body = (e["brief"].replace("{{SPEC_PATH}}", spec).replace("{{PROJECT_ROOT}}", root)
+                        .replace("{{ADR_MODE}}", ADR_GATE_MODE if adr_gate_fired(run) else ADR_ADVISORY_MODE))
             text = f"ROLE: {label}\n{body}" + run_contract(run, e, qs) + delta_block(run, label)
             left = find_placeholders(text)
             if left:
@@ -1074,14 +1075,28 @@ def falsifier_counts(run, expected_ids):
 
 # Lanes whose verdict can stop the review: label -> (reason, envelope flag that fires it).
 GATE_LANES = {"adr-auditor": ("adr", "founder_approval_needed"), "legal-auditor": ("legal", "legal_commitment_breach")}
+ADR_GATE_MODE = "Mode: GATE (gate adrTouched fired: the spec changes a one-way-door ADR or numbered invariant)."
+ADR_ADVISORY_MODE = ("Mode: ADVISORY (light profile; gate adrTouched did not fire). Never a HARD STOP and never CRITICAL: record "
+                     "every ADR or invariant conflict as a MAJOR advisory for the report's Noted, not owed section, and set "
+                     "founder_approval_needed false. If you find the spec does change a one-way-door ADR or numbered invariant, "
+                     "say so as a MAJOR finding titled 'adrTouched should have fired' so the review is re-planned.")
+
+
+def adr_gate_fired(run):
+    """The adr-auditor hard-stop tripwire is tied to gate adrTouched (a one-way-door change). With no plan.json the
+    lane runs as a gate (fail closed); in the light profile with the gate unfired it is advisory only."""
+    plan = read_json(Path(run) / "plan.json") if (Path(run) / "plan.json").is_file() else None
+    if not isinstance(plan, dict) or not isinstance(plan.get("gates"), dict):
+        return True
+    return bool((plan["gates"].get("adrTouched") or {}).get("run"))
 
 
 def hard_stop_reasons(run, planned):
     """Why the review must stop. A planned gate lane with no usable envelope is a reason, never a silent pass."""
     reasons = []
     for label, (reason, flag) in GATE_LANES.items():
-        if label not in planned:
-            continue
+        if label not in planned or (label == "adr-auditor" and not adr_gate_fired(run)):
+            continue  # an advisory adr-auditor (light, adrTouched unfired) never stops the review
         env, _ = read_envelope(run, label)
         if env is None:
             reasons.append(f"{label}-envelope-missing")
@@ -1234,10 +1249,13 @@ def fable_add_errors(lanes, tier, add, why):
 
 
 FLOOR_GATES = ("security", "cutover")
-# D3 (founder 2026-12-20): `light` is the default tier. Only these gates or a frame.floorDomain (money,
-# credentials, tenancy...) floor a spec at `standard`; any other fired gate adds its lane at `light`.
-# adrTouched fires only when the spec changes an ADR on the repo's one-way-door list.
-LIGHT_FLOOR_GATES = FLOOR_GATES + ("adrTouched",)
+# D3 (founder 2026-12-20): `light` is the default tier. Only these gates or a frame.floorDomain floor a spec
+# above `light`; any other fired gate adds its lane at `light`. adrTouched fires only when the spec changes an
+# ADR on the repo's one-way-door list; legalSurface fires on a recorded legal commitment.
+LIGHT_FLOOR_GATES = FLOOR_GATES + ("adrTouched", "legalSurface")
+# A floorDomain naming one of these floors the spec at `critical` (as before D3); any other floorDomain at `standard`.
+CRITICAL_FLOOR_DOMAINS = re.compile(r"money|billing|credit|payment|ledger|tenan|org[-_ ]?scope|security|auth|credential|"
+                                    r"personal[-_ ]?data|pii|erasure|privacy|legal", re.I)
 
 # A fired gate must quote what it matched: a path, file:line, backticked token or a snake_case/camelCase identifier.
 GATE_EVIDENCE = re.compile(r"`[^`\s]+`|[\w.-]{2,}/[\w./-]{2,}|\b[\w-]+\.(?:tsx?|jsx?|mjs|py|sh|json|md|sql|ya?ml|tf)\b|\w:\d+\b|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b")
@@ -1317,7 +1335,7 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
     floor_gates = [g for g in LIGHT_FLOOR_GATES if g in m["gates"] and gates[g]["run"]]
     if tier == "light" and (floor_gates or scope.get("floorDomain")):
         why = f"gate(s) {floor_gates} fired" if floor_gates else f"floorDomain {scope['floorDomain']}"
-        errors.append(f"tier light is below the floor: {why} (a one-way-door ADR, security, cutover or floor domain forces standard or critical)")
+        errors.append(f"tier light is below the floor: {why} (a one-way-door ADR, security, cutover, legal surface or floor domain forces standard or critical)")
     add, drop, why = lane_plan.get("add", []), lane_plan.get("drop", []), lane_plan.get("reasons", {})
     lanes = {e["label"]: e for e in m["lanes"] if not e.get("substituteFor")}
     runtime_path = str(scope.get("runtimePath") or "").strip()
@@ -1391,10 +1409,21 @@ def _floor(m, gates, scope):
     hits = re.findall(r"the spec names ([\w-]+) path", " ".join(path_floor_errors(m, "standard", scope.get("specPaths") or [], scope)))
     if hits:
         return "critical", f"path class {', '.join(hits)}"
+    domain = str(scope.get("floorDomain") or "")
+    if domain and CRITICAL_FLOOR_DOMAINS.search(domain):
+        return "critical", f"floorDomain {domain}"
     fired = [g for g in LIGHT_FLOOR_GATES if (gates.get(g) or {}).get("run")]
     if fired:
         return "standard", f"gate {', '.join(fired)} fired"
-    return ("standard", f"floorDomain {scope['floorDomain']}") if scope.get("floorDomain") else ("light", None)
+    return ("standard", f"floorDomain {domain}") if domain else ("light", None)
+
+
+def default_tier(m, gates, scope):
+    """D3: no lanePlan.tier -> the floor. `critical` where R2/R3 refuse it (tooling/harness-only, not a cynap repo)
+    tops out at `standard`, the highest tier those repos may run."""
+    floor = _floor(m, gates, scope)[0]
+    cynap = scope.get("repo", m["cynapRepos"][0]) in m["cynapRepos"]
+    return "standard" if floor == "critical" and (scope.get("harnessOnly") or not cynap) else floor
 
 
 def _replan(m, tier, gates, lane_plan, scope, dropped):
@@ -1513,6 +1542,29 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
     return plan
 
 
+ONE_WAY_DOORS_LINE = re.compile(r"One-way doors:\**\s*`?([^`\s]+)`?")
+ONE_WAY_DOORS_DEFAULT = "docs/agents/one-way-doors.md"
+
+
+def one_way_doors_errors(root):
+    """Fail closed: a repo with docs/adr/ but no one-way-door list would plan zero hard stops, silently. The list's
+    path comes from the instructions file's `One-way doors: <path>` line, else docs/agents/one-way-doors.md."""
+    if not (root / "docs" / "adr").is_dir():
+        return []
+    rel = ONE_WAY_DOORS_DEFAULT
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        f = root / name
+        mm = ONE_WAY_DOORS_LINE.search(f.read_text(encoding="utf-8", errors="replace")) if f.is_file() else None
+        if mm:
+            rel = mm.group(1)
+            break
+    if (root / rel).is_file():
+        return []
+    return [f"{root} has docs/adr/ but no one-way-door list at {rel}: add the list (one row per one-way-door ADR, plus a "
+            "numbered PLATFORM-INVARIANTS row if numbered invariants are one-way doors), or point AGENTS.md's "
+            "`One-way doors: <path>` line at it; planning without it would plan zero ADR hard stops"]
+
+
 def cmd_plan(a):
     run, root = Path(a.run), Path(a.root)
     frame = read_json(Path(a.input))
@@ -1529,13 +1581,15 @@ def cmd_plan(a):
         return emit({"ok": False, "errors": errors, "files": files}, False)
     if not isinstance(frame.get("repo"), str) or not frame["repo"]:
         return emit({"ok": False, "errors": ["frame.repo (the repo name the spec belongs to) is required"], "files": files}, False)
+    if doors := one_way_doors_errors(root):
+        return emit({"ok": False, "errors": doors, "files": files}, False)
     spec = Path(a.spec) if a.spec else None
     if not spec or not spec.is_file():
         return emit({"ok": False, "errors": [f"--spec must name the spec file (got {a.spec!r}): the path floor reads its named paths"], "files": files}, False)
     scope = {"repo": frame["repo"], "harnessOnly": bool(frame.get("harnessOnly")), "floorDomain": str(frame.get("floorDomain") or ""),
              "runtimePath": str(frame.get("runtimePath") or ""), "pathFloorReasons": frame.get("pathFloorReasons") or {},
              "specPaths": spec_paths(spec.read_text(encoding="utf-8", errors="replace"))}
-    tier = frame["lanePlan"].get("tier") or _floor(manifest, frame["gates"], scope)[0]  # D3: default light, raised only by a floor
+    tier = frame["lanePlan"].get("tier") or default_tier(manifest, frame["gates"], scope)  # D3: default light, raised only by a floor
     plan, errors = plan_lanes(manifest, tier, frame["gates"], {**frame["lanePlan"], "tier": tier}, scope)
     if errors:
         return emit({"ok": False, "errors": errors, "files": files}, False)

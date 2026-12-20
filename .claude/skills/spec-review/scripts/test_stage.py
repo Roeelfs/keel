@@ -732,6 +732,45 @@ class DeltaReviewTests(unittest.TestCase):
             self.assertEqual((rc, out["hardStop"], out["hardStopReasons"], out["round"]), (1, True, ["round-cap"], 3))
             self.assertIn("fix verification", out["required"])
 
+    def test_joined_scope_gets_one_delta_round_outside_the_round_cap(self):
+        """D6 (founder 2026-12-20): joined scope gets ONE delta-only round, exempt from ROUND_CAP."""
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.prior_run(tmp)
+            r2, _ = new_run(tmp, name="r2", spec=SPEC_V2)
+            self.assertEqual(prepare(r2, root, "--prior", str(prior))[0], 0)
+            (r2 / "inputs" / "spec.snapshot.md").write_text(SPEC_V2)
+            joined_spec = SPEC_V2 + "\n## Joined scope\nAlso export the rows as CSV.\n"
+            jd, _ = new_run(tmp, name="jd", spec=joined_spec, fired={"security": "adds `export_token`"})
+            rc, out = prepare(jd, root, "--prior", str(r2), "--joined")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(out["delta"]["mode"], "joined-delta")
+            self.assertEqual(out["delta"]["carried"], [])
+            st = stage.load_state(jd)
+            self.assertEqual((st["round"], st["roundKind"]), (2, "joined-delta"), "the delta round does not count toward the cap")
+            self.assertIn("Joined-scope delta round (binding)", (jd / "inputs" / "delta.md").read_text())
+            self.assertIn("Review ONLY the joined delta", (jd / "inputs" / "delta.md").read_text())
+            self.assertTrue(any("joined delta (outside the round cap)" in n for n in out["notes"]))
+            self.assertIn("### Review round: 2 (joined delta)", "\n".join(stage.completion_rules(jd, stage.load_plan(jd), st, [])))
+            (jd / "inputs" / "spec.snapshot.md").write_text(joined_spec)
+            again, _ = new_run(tmp, name="again", spec=joined_spec + "\nMore scope.\n")
+            rc, out = prepare(again, root, "--prior", str(jd), "--joined")
+            self.assertEqual((rc, out["hardStopReasons"]), (1, ["joined-delta-used"]), out)
+            self.assertIn("## Cut", out["required"])
+            rc, out = prepare(again, root, "--prior", str(jd))
+            self.assertEqual((rc, out["hardStopReasons"]), (1, ["round-cap"]), "a normal round after it still hits the cap")
+
+    def test_joined_delta_needs_a_prior_review_and_a_changed_spec(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = new_run(tmp)
+            rc, out = prepare(run, root, "--joined")
+            self.assertEqual(rc, 1)
+            self.assertIn("--joined needs the spec's prior review", out["errors"][0])
+            prior, root = self.prior_run(tmp)
+            same, _ = new_run(tmp, name="same", spec=SPEC_V1)
+            rc, out = prepare(same, root, "--prior", str(prior), "--joined")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("unchanged since the prior review", out["errors"][0])
+
     def test_archive_prevents_resetting_the_round_counter(self):
         with tempfile.TemporaryDirectory() as tmp:
             prior, root = self.prior_run(tmp)
@@ -846,7 +885,7 @@ class SynthesizeTests(unittest.TestCase):
             self.assertEqual(run_dir.find_placeholders(brief), [])
             self.assertIn("Do not read this skill's scripts", brief)
             self.assertIn("dossier.md", brief, "no spend stop: ground truth stays an input")
-            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut from this spec"', "at most 5 must-fix rows", "| Scope | Proof | Repro |"):
+            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut from this spec"', "at most 5 distinct must-fix finding ids", "| Scope | Proof | Repro |"):
                 self.assertIn(line, brief)
             self.assertNotIn("### Spec delta:", brief, "round 1 has no delta")
             stop = {"total": 3, "claudeTotal": 3, "codexTotal": 0, "ratio": 1.9, "tokenCeiling": 2, "warn": True, "stop": True}

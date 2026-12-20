@@ -941,13 +941,10 @@ What differs from a vanilla wayfinder map: it is **living**. The manager adds to
   is dispatched for it: a finding, a defect, a dead end that needs a replacement path, a review
   finding (including the review's Follow-on dispositions rows), a gate, a founder ruling with
   consequences, a bake that came back red. Apply the wayfinder join/defer rule: it JOINS iff a stated
-  exit criterion cannot pass without it or it repairs a defect in work this map shipped. A JOIN becomes
-  a map ticket now. **Where it ships is decided by seam, not by ticket:** independent follow-ups in the
-  same chain and the same seam that are ready the same day fold into ONE PR (the open one, or one shared
-  PR for the batch), and each ticket names the PR that carries it. A JOIN gets its own lane and PR only
-  when it touches a different seam, must ship separately for a stated reason (a repo split rule, a
-  different risk class or deploy), or the open PR it would join is blocked; then it dispatches now as its
-  own parallel ticket and never waits on that build. A DEFER is filed at its named later map or ticket and written in Out of scope as
+  exit criterion cannot pass without it or it repairs a defect in work this map shipped. A JOIN goes
+  into the open spec, which gets ONE delta-only review round for the joined scope (`stage.py prepare
+  --prior <run> --joined`, outside the two-round cap), or is CUT to that spec's `## Cut` section as a
+  later Outcome. It never becomes a parallel ticket or a new spec. A DEFER is filed at its named later map or ticket and written in Out of scope as
   `-> <target>, trigger: <event>`; an OUT gets one line. No lane runs on work that is not a ticket
   under the map, and no carrier runs outside a binding (UNBOUND); there is no second list.
 - Specs, spec reviews (tier per the rule below), builds, verify-release and bakes are tickets or
@@ -1091,9 +1088,10 @@ merges while the feature still failed for a user. The scope is therefore fixed b
   or unrecognized reasons count as product red. The WIP and scope-parking rules still use all reds.
 - **Freeze review scope at admission.** Record the spec tier on the start with
   `admit.py admit --review-tier <tier>` (alongside the usual admission arguments). The ledger's first
-  recorded tier is the baseline. A rise needs the founder's existing amend ruling with `--reason absorb`
-  or `--reason split`, the approved `--review-tier`, `--changes` and the founder's words in `--quote`.
-  For a split, keep only the approved scope on the original spec. The steward prints the next command
+  recorded tier is the baseline. A rise needs the founder's existing amend ruling with `--reason join`
+  (scope JOINED into the open spec, which gets one delta-only review round), the approved `--review-tier`,
+  `--changes` and the founder's words in `--quote`. Scope that does not join is CUT to the spec's `## Cut`
+  section (a later Outcome), which needs no tier rise; never a parallel ticket or a new spec. The steward prints the next command
   when a rise lacks that ruling. Older admissions without a recorded tier have no baseline to compare.
 - **A ticket closes only on a cited green acceptance run.** The closing comment names the run (log path
   or URL, and date). A merge, a green CI run or a lane's report closes nothing.

@@ -193,7 +193,7 @@ class ManifestTests(unittest.TestCase):
         comp = next(x for x in MANIFEST["lanes"] if x["label"] == "completeness-reviewer")
         self.assertEqual(comp["keepFrom"], "standard")
         self.assertEqual({p["class"] for p in MANIFEST["pathFloors"]},
-                         {"auth-session", "billing-ledger", "migrations", "infra-stack", "credentials-kms", "shared-reader"})
+                         {"auth-session", "billing-ledger", "migrations", "infra-stack", "credentials-kms", "shared-reader", "tenancy", "erasure", "personal-data"})
         ref = (SKILL_DIR / "reference.md").read_text()
         for needle in ("## Closure: carried obligations and proof per tier", "PRE-MERGE DRIVE", "POST-DEPLOY BAKE",
                        "Invariant restored:", "Siblings swept:", "Found by:", "**Path-derived floor (R5", "**externalShape gate"):
@@ -217,10 +217,10 @@ class ManifestTests(unittest.TestCase):
                         "the lane reads the improve-codebase-architecture skill as its lens")
 
     def test_adr_and_dependency_lanes_are_gate_only(self):
-        """Each runs only when its trigger fires, at every tier; SKILL.md names both gates."""
-        for label, gate in (("adr-auditor", "adrTouched"), ("dependency-currency", "dependencyChange")):
+        """Each runs when its trigger fires, at every tier; adr-auditor also runs advisory in light. SKILL.md names both gates."""
+        for label, gate, profiles in (("adr-auditor", "adrTouched", ["light"]), ("dependency-currency", "dependencyChange", [])):
             e = next(x for x in MANIFEST["lanes"] if x["label"] == label)
-            self.assertEqual((e["gate"], e["profiles"]), (gate, []))
+            self.assertEqual((e["gate"], e["profiles"]), (gate, profiles))
             self.assertIn(f"`{gate}`", SKILL)
         self.assertIn("adr", run_dir.GATE_LANES["adr-auditor"])
 
@@ -267,7 +267,7 @@ class ManifestTests(unittest.TestCase):
                          {"critical": "full", "standard": "standard", "light": "light", "hotfix": "hotfix"})
         by = lambda p: {e["label"] for e in MANIFEST["lanes"] if p in e["profiles"]}
         self.assertEqual(by("standard"), {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "constraint-reconciler", "primitive-reuse-auditor"})
-        self.assertEqual(by("light"), {"codebase-verifier", "edge-case-miner", "codex-frontier", "primitive-reuse-auditor"})
+        self.assertEqual(by("light"), {"codebase-verifier", "edge-case-miner", "codex-frontier", "primitive-reuse-auditor", "adr-auditor"})
         self.assertEqual({t: v["budget"]["falsifier"] for t, v in MANIFEST["tiers"].items()},
                          {"critical": "uncorroborated", "standard": "critical", "light": "off", "hotfix": "all"})
 

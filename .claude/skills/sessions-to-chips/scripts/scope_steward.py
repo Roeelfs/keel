@@ -19,7 +19,8 @@ An entry belongs to the program when its `program` is the slug (any case) or its
 issue. `last_green.date`, when present, dates the red: a spec started before that day is not counted.
 A spec for a ticket a red entry names in `unblocks` (or its own `ticket`) is the work that turns it green, so it
 is allowed while product acceptance is red. Harness reds do not restrict new specs.
-The first tier recorded on an admission start is frozen until a founder amend ruling absorbs or splits scope.
+The first tier recorded on an admission start is frozen until a founder amend ruling JOINS scope into the open spec
+(which gets one delta-only review round). Other scope is CUT to the spec's `## Cut` section, never split off.
 
 Exit 0: nothing violated. Exit 1: one VIOLATION line per broken rule. Exit 2: CANNOT CHECK, which is never a pass
 (no registry declared, one unreadable or malformed, or a program with work in flight and no entry).
@@ -200,6 +201,10 @@ def open_specs(family, programs, now):
     return found, violations
 
 
+# "absorb" is the ledger's recorded word for a join before 2026-12-20; ledger rows are history, so it still reads.
+JOIN_REASONS = ("join", "absorb")
+
+
 def tier_violation(ticket, aid, rows):
     frozen, current = None, None
     for row in rows:
@@ -209,14 +214,14 @@ def tier_violation(ticket, aid, rows):
         if tier is None:
             continue
         current = tier
-        if frozen is None or (row["verb"] == "ruling" and row["reason"].strip().lower() in ("absorb", "split")):
+        if frozen is None or (row["verb"] == "ruling" and row["reason"].strip().lower() in JOIN_REASONS):
             frozen = tier
     if current is None or adm.TIERS.index(current) <= adm.TIERS.index(frozen):
         return None
     return (f"VIOLATION scope-freeze: {ticket} ({aid}) review tier {frozen} -> {current}. "
             f"Restore the admitted tier or obtain a founder ruling and run: {adm.CMD} ruling --id {aid} "
-            f'--verdict amend --review-tier {current} --reason <absorb-or-split> '
-            '--quote "<founder words>" --changes "<approved scope>"')
+            f'--verdict amend --review-tier {current} --reason join '
+            '--quote "<founder words>" --changes "<joined scope>" (or CUT the scope to the spec\'s ## Cut section)')
 
 
 def red_since(red):

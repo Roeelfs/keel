@@ -8,7 +8,7 @@ ceiling, report brief) and prints ONE JSON object with the exact args of the nex
 
   why-gate       admission check, then the pre-flight Why gate: write the lane prompt (or record a skip); --check judges its envelope
   prepare        admission check again, init the run dir (+ delta re-review setup when --prior; a 3rd round
-                 is refused)
+                 is refused; --joined makes it the ONE joined-scope delta round, outside the cap)
   finish-prepare lane prompts for the lanes that run this wave
   post-review    drift briefs, question coverage, spend gate -> review2 args
   synth-prep     Codex status, substitute critics, envelope check, merge check
@@ -257,13 +257,12 @@ def changed_sections(old_text, new_text):
     return changed, gone
 
 
-def build_delta(run, prior, plan):
-    """Verify applied fixes using the prior evidence and only the lanes that raised them."""
-    run, prior = Path(run), Path(prior)
+def spec_diff(run, prior, what):
+    """Seed the run from the prior evidence and write inputs/spec.delta.diff -> (changed, removed, added, deleted)."""
     need = ["dossier.md", "questions.json", "plan.json", "inputs/spec.snapshot.md"]
     gone = [n for n in need if not (prior / n).is_file()]
     if gone:
-        raise rd.StageError(f"prior run {prior} cannot seed a fix verification (missing {gone}); restore the round-1 archive")
+        raise rd.StageError(f"prior run {prior} cannot seed a {what} (missing {gone}); restore the round-1 archive")
     for n in ("dossier.md", "questions.json", "decisions.json"):
         if (prior / n).is_file():
             shutil.copyfile(prior / n, run / n)
@@ -273,7 +272,33 @@ def build_delta(run, prior, plan):
     diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), "prior", "current", n=2))
     rd.write(run / "inputs" / "spec.delta.diff", diff)
     body = [l for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-    added, deleted = sum(1 for l in body if l[0] == "+"), sum(1 for l in body if l[0] == "-")
+    return changed, removed, sum(1 for l in body if l[0] == "+"), sum(1 for l in body if l[0] == "-")
+
+
+def build_joined_delta(run, prior, plan):
+    """D6 (founder 2026-12-20): scope joined into an open spec gets ONE delta-only round. Every planned lane
+    reviews ONLY the joined delta (new gates may fire: the joined scope can bring them); nothing is carried."""
+    run, prior = Path(run), Path(prior)
+    changed, removed, added, deleted = spec_diff(run, prior, "joined-scope delta round")
+    if not added + deleted:
+        raise rd.StageError("joined-scope delta round: the spec is unchanged since the prior review; join the scope into the spec first")
+    heads = "\n".join(f"- {c['heading'] or '(preamble)'} (line {c['line']})" for c in changed) or "- (no section text changed)"
+    rd.write(run / "inputs" / "delta.md", (
+        "\n## Joined-scope delta round (binding)\n"
+        f"Scope was joined into this already-reviewed spec; the prior review is {prior}. Review ONLY the joined delta "
+        f"in the unified diff {run}/inputs/spec.delta.diff and how it interacts with the spec around it. Do not re-audit "
+        "unchanged sections: the prior round covered them.\n"
+        f"Changed or new sections:\n{heads}\n"
+        + (f"Removed sections: {', '.join(removed)}\n" if removed else "")))
+    labels = [e["label"] for e in plan["run"]]
+    return {"mode": "joined-delta", "editLines": added + deleted, "added": added, "deleted": deleted, "rerun": labels, "carried": [],
+            "why": {l: "joined delta: review only the joined scope" for l in labels}, "changed": changed, "removed": removed}
+
+
+def build_delta(run, prior, plan):
+    """Verify applied fixes using the prior evidence and only the lanes that raised them."""
+    run, prior = Path(run), Path(prior)
+    changed, removed, added, deleted = spec_diff(run, prior, "fix verification")
     edit_lines = added + deleted
     prior_gates = (rd.read_json(prior / "plan.json", {}) or {}).get("gates") or {}
     new_gates = [g for g, v in plan["gates"].items() if v["run"] and not (prior_gates.get(g) or {}).get("run")]
@@ -361,6 +386,20 @@ def done_scenario_errors(run):
 
 ROUND_CAP = 2
 ROUND_CAP_REACHED = "This spec has used its two review rounds. Finish from round-2 fix verification and resolve any remaining blockers in the spec."
+JOINED_DELTA_USED = ("This spec has used its one joined-scope delta round. CUT further scope to the spec's `## Cut` section "
+                     "(a later Outcome); never open a parallel ticket or a new spec for it.")
+
+
+def joined_delta_used(prior):
+    """True when the prior run, or any run it chains back to, was the spec's one joined-scope delta round."""
+    seen = set()
+    while prior and str(prior) not in seen:
+        seen.add(str(prior))
+        st = rd.read_json(Path(prior) / "state.json", {}) or {}
+        if st.get("roundKind") == "joined-delta":
+            return True
+        prior = st.get("prior")
+    return False
 
 
 def review_round(prior):
@@ -537,6 +576,7 @@ def rerun_cmd(run, a, checkpoint):
              "prepare": ("spec", "root", "ticket", "track", "sid", "runtime", "skill_dir", "prior")}[checkpoint]
     parts = [f"python3 {HERE / 'stage.py'} {checkpoint} --run {run}"]
     parts += [f"--{f.replace('_', '-')} {json.dumps(getattr(a, f))}" for f in flags if getattr(a, f, "")]
+    parts += ["--joined"] if checkpoint == "prepare" and getattr(a, "joined", False) else []
     return " ".join(parts)
 
 
@@ -696,12 +736,20 @@ def cmd_prepare(a):
     if done_scenario_errors(a.run):
         return rd.emit({"ok": False, "errors": done_scenario_errors(a.run)}, False)
     archived = latest_spec_review(a)
-    if archived and review_round(archived) > ROUND_CAP:
+    joined = bool(getattr(a, "joined", False))
+    if joined:  # D6: the joined-scope delta round is exempt from ROUND_CAP, but a spec gets only one
+        a.prior = a.prior or (str(archived) if archived else None)
+        if not a.prior:
+            return rd.emit({"ok": False, "errors": ["--joined needs the spec's prior review (--prior <run>): a delta round reviews scope joined into an already-reviewed spec"]}, False)
+        if joined_delta_used(a.prior) or (archived and joined_delta_used(archived)):
+            return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["joined-delta-used"],
+                            "required": JOINED_DELTA_USED}, False)
+    elif archived and review_round(archived) > ROUND_CAP:
         a.prior = str(archived)
     elif archived and not a.prior:
         return rd.emit({"ok": False, "errors": [f"spec already reviewed; rerun prepare with --prior {archived}"]}, False)
-    rnd = review_round(a.prior) if a.prior else 1
-    if rnd > ROUND_CAP:
+    rnd = (review_round(a.prior) - (1 if joined else 0)) if a.prior else 1  # a delta round does not count toward the cap
+    if rnd > ROUND_CAP and not joined:
         return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["round-cap"], "round": rnd,
                         "required": ROUND_CAP_REACHED}, False)
     gate = rd.read_json(why_path(a.run)) or {}
@@ -717,17 +765,17 @@ def cmd_prepare(a):
     if rc:
         return rd.emit(init, False)
     st = {"claude": [], "codex": [], "carried": [], "prior": a.prior or None, "reviewPath": None, "prepare": "ok", "round": rnd,
-          "specPath": str(spec_file(a).resolve())}
+          "specPath": str(spec_file(a).resolve()), **({"roundKind": "joined-delta"} if joined else {})}
     last = receipts(a.run)[-1]
     notes = [f"admission: {decision} {last['id']} {last['state']}", *lines, f"decisions mining: {init['decisionsNote']}",
              f"lane plan: tier {plan['tier']}, {plan['planned']} lanes ({plan['plannedCodex']} Codex) from {', '.join(plan['files'])}"
              + (f"; over budget (advisory): {'; '.join(plan['overBudget'])}" if plan["overBudget"] else "")]
     out = {"ok": True, "decisions": init["decisions"], "notes": notes}
     if a.prior:
-        d = build_delta(a.run, a.prior, plan)
+        d = (build_joined_delta if joined else build_delta)(a.run, a.prior, plan)
         st.update({"rerun": d["rerun"], "carried": d["carried"], "why": d["why"], "reMode": d["mode"],
                    "specDelta": {"added": d["added"], "deleted": d["deleted"]}})
-        notes.append(f"review round {rnd}; spec delta +{d['added']}/-{d['deleted']} lines")
+        notes.append(f"review round {rnd}{' + joined delta (outside the round cap)' if joined else ''}; spec delta +{d['added']}/-{d['deleted']} lines")
         notes.append(f"{d['mode']} re-review of {a.prior} ({d['editLines']} changed lines): re-run {len(d['rerun'])} lane(s), carried {len(d['carried'])}; changed sections: {len(d['changed'])}")
         out.update({"next": "finish-prepare", "delta": {k: d[k] for k in ("mode", "rerun", "carried", "why")}})
     else:
@@ -1022,11 +1070,12 @@ def completion_rules(run, P, st, labels):
     if P["tier"] in ("standard", "critical"):
         out.append(f"- Header, right under the Spec line: ### Done scenario: {done}")
     out.append('- "### Cut from this spec" (mandatory, before Follow-on dispositions): scope this spec should remove to reach the smallest working feature; one line each "- <item to cut> -> <existing tracker id | dropped>"; at least one line.')
-    out.append("- Carried obligations holds at most 5 must-fix rows, each blocking the acceptance path or breaking a one-way-door rule; everything else goes under Noted, not owed.")
+    out.append("- Carried obligations names at most 5 distinct must-fix finding ids, each blocking the acceptance path or breaking a one-way-door rule; a 6th+ needs a 'Founder override: <reason>' line; everything else (ADR advisories included) goes under Noted, not owed.")
     rnd = int(st.get("round") or 1)
-    out.append(f"- Header, under the Done scenario line (or the Spec line): ### Review round: {rnd}")
+    joined = st.get("roundKind") == "joined-delta"
+    out.append(f"- Header, under the Done scenario line (or the Spec line): ### Review round: {rnd}" + (" (joined delta)" if joined else ""))
     delta = st.get("specDelta")
-    if rnd >= 2 and delta:
+    if (rnd >= 2 or joined) and delta:
         a_, d_ = delta["added"], delta["deleted"]
         out.append(f"- Under it: ### Spec delta: +{a_}/-{d_} lines, <N> NOW items added (N = NOW Carried obligations rows whose ids are new this round)."
                    + (f" {a_} > 2x{d_}: when N is 0, end the line with ' — scope-growth' and add a Founder decisions owed row 'scope-growth: keep or cut the +{a_} lines' recommending the cut to the done scenario." if a_ > 2 * d_ else ""))
@@ -1261,7 +1310,7 @@ def main(argv=None):
     why = add("why-gate", cmd_why_gate, "spec", "root", "ticket", "track", "sid", "docs-only", check=True)
     why.add_argument("--admission-override", default=None)
     why.add_argument("--skip-pool", default="", choices=("customer-broken", "money"))
-    add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior")
+    add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior", joined=True)
     add("finish-prepare", cmd_finish_prepare, "spec", "wiring-type")
     add("post-review", cmd_post_review, "spec", final=True)
     add("extract-plan", cmd_extract_plan)

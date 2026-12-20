@@ -140,6 +140,33 @@ class LanePlanTests(unittest.TestCase):
         self.assertIn("performance-architect", {e["label"] for e in p["run"]})
         self.assertEqual(plan("light")[1], [])
 
+    def test_floor_domains_money_tenancy_security_personal_data_legal_floor_critical(self):
+        """Restored floor (pre-b4a6814): these domains floor critical; any other floorDomain floors standard."""
+        for d in ("money", "tenancy", "security", "personal-data", "legal"):
+            self.assertEqual(run_dir._floor(MANIFEST, GATES_OFF, {"floorDomain": d})[0], "critical", d)
+        self.assertEqual(run_dir._floor(MANIFEST, GATES_OFF, {"floorDomain": "architecture"})[0], "standard")
+        self.assertEqual(run_dir._floor(MANIFEST, gates(legalSurface="changes `privacy_page`"), {})[0], "standard")
+        self.assertTrue(any("below the floor" in e for e in plan("light", gates(legalSurface="changes `privacy_page`"))[1]))
+        self.assertEqual(run_dir.default_tier(MANIFEST, GATES_OFF, {"repo": "keel", "floorDomain": "money"}), "standard",
+                         "critical is refused outside a cynap repo (R3), so the default tops out at standard")
+
+    def test_money_erasure_tenancy_paths_never_plan_light(self):
+        for path, cls in (("apps/backend/src/lib/assistant/credit-cap.ts", "billing-ledger"),
+                          ("apps/backend/src/lib/automation/erasure-closure-model.ts", "erasure"),
+                          ("apps/backend/src/lib/tenancy/org-scope.ts", "tenancy"),
+                          ("apps/backend/src/lib/export/personal-data-export.ts", "personal-data")):
+            with tempfile.TemporaryDirectory() as tmp:
+                run, root = Path(tmp) / "run", Path(tmp) / "root"
+                root.mkdir()
+                frame, spec = Path(tmp) / "frame.json", Path(tmp) / "spec.md"
+                frame.write_text(json.dumps({"repo": "cynap-monorepo-next", "gates": GATES_OFF, "lanePlan": {}}))
+                spec.write_text(f"# Spec\nEdits `{path}`.\n")
+                rc, out = call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))
+                self.assertFalse(rc == 0 and out.get("tier") == "light", (path, out))
+                self.assertEqual(run_dir._floor(MANIFEST, GATES_OFF, {"specPaths": [path]}), ("critical", f"path class {cls}"), path)
+                self.assertTrue(any(cls in e for e in plan("light", specPaths=[path])[1]), path)
+        self.assertEqual(plan("light", specPaths=["apps/web/src/credentialed-ui/accredit.ts"])[1][:0], [])
+
     def test_drop_rules(self):
         self.assertTrue(plan("critical", drop=["codex-research"], reasons={"codex-research": "x"})[1])
         self.assertTrue(any("non-droppable" in e for e in plan("standard", drop=["codex-frontier"], reasons={"codex-frontier": "x"})[1]))
@@ -315,6 +342,39 @@ class LanePlanTests(unittest.TestCase):
             self.assertEqual(call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))[1]["tier"], "standard")
             frame.write_text(json.dumps({"gates": GATES_OFF, "lanePlan": {"tier": "bogus"}}))
             self.assertEqual(call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))[0], 1)
+
+    def test_plan_fails_closed_on_adrs_without_a_one_way_door_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = Path(tmp) / "run", Path(tmp) / "root"
+            (root / "docs" / "adr").mkdir(parents=True)
+            frame, spec = Path(tmp) / "frame.json", Path(tmp) / "spec.md"
+            frame.write_text(json.dumps({"repo": "keel", "gates": GATES_OFF, "lanePlan": {}}))
+            spec.write_text("# Spec\nTouches lib/util.ts only.\n")
+            argv = ("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))
+            rc, out = call(*argv)
+            self.assertEqual(rc, 1)
+            self.assertTrue(any("no one-way-door list at docs/agents/one-way-doors.md" in e for e in out["errors"]), out)
+            (root / "AGENTS.md").write_text("## Agent skills\n- One-way doors: `docs/law/doors.md`\n")
+            (root / "docs" / "agents").mkdir()
+            (root / "docs" / "agents" / "one-way-doors.md").write_text("- 0100\n")
+            rc, out = call(*argv)
+            self.assertTrue(rc == 1 and any("docs/law/doors.md" in e for e in out["errors"]), "the AGENTS.md pointer wins")
+            (root / "docs" / "law").mkdir()
+            (root / "docs" / "law" / "doors.md").write_text("- 0100\n- numbered PLATFORM-INVARIANTS\n")
+            self.assertEqual(call(*argv)[0], 0)
+
+    def test_adr_auditor_is_advisory_in_light_and_a_gate_when_adr_touched(self):
+        self.assertIn("adr-auditor", {e["label"] for e in plan("light")[0]["run"]})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(tmp)
+            (run / "plan.json").write_text(json.dumps({"gates": GATES_OFF}))
+            (run / "envelopes" / "adr-auditor.json").write_text(json.dumps({"lane": "adr-auditor", "answered_questions": [], "findings": [], "founder_approval_needed": True}))
+            self.assertEqual(run_dir.hard_stop_reasons(run, {"adr-auditor"}), [], "advisory never stops the review")
+            self.assertIn("Mode: ADVISORY", run_dir.ADR_ADVISORY_MODE)
+            (run / "plan.json").write_text(json.dumps({"gates": gates(adrTouched="changes docs/adr/0100-x.md, a one-way door")}))
+            self.assertEqual(run_dir.hard_stop_reasons(run, {"adr-auditor"}), ["adr"])
+            (run / "plan.json").unlink()
+            self.assertEqual(run_dir.hard_stop_reasons(run, {"adr-auditor"}), ["adr"], "no plan.json: fail closed")
 
     def test_scoped_findings_follow_the_tier(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -812,8 +872,7 @@ class ApplyCeilingTests(unittest.TestCase):
             run, spec = ceiling_run(tmp, "critical", text, floorDomain="money",
                                     pathFloorReasons={"billing-ledger": "reads services/billing/ledger.ts for a label only"})
             p = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec)
-            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"]), ("standard", "floor standard: floorDomain money"))
-            self.assertTrue(all(d["reason"] == "tier critical -> standard" for d in p["ceiling"]["dropped"]))
+            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"]), ("critical", "floor critical: floorDomain money"))
 
     def test_apply_ceiling_respects_credentials_floor(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -842,10 +901,10 @@ class ApplyCeilingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run, spec = ceiling_run(tmp, "light")
             original = (run / "plan.json").read_text()
-            self.assertEqual(run_dir.apply_ceiling(run, None, spec)["planned"], 4)
+            self.assertEqual(run_dir.apply_ceiling(run, None, spec)["planned"], 5, "light: 4 default lanes + the advisory adr-auditor")
             self.assertFalse((run / "plan.pre-ceiling.json").exists(), "no ceiling and no clamp: nothing saved")
             p = run_dir.apply_ceiling(run, {"review_tier": "critical", "lanes_max": 10, "cut": "c"}, spec)
-            self.assertEqual((p["tier"], p["planned"], p["ceiling"]["dropped"]), ("light", 4, []))
+            self.assertEqual((p["tier"], p["planned"], p["ceiling"]["dropped"]), ("light", 5, []))
             self.assertEqual((run / "plan.pre-ceiling.json").read_text(), original)
             self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 3}, spec)["planned"], 3)
             self.assertEqual(run_dir.apply_ceiling(run, {"lanes_max": 4}, spec)["planned"], 4, "clamps never compound")
@@ -869,7 +928,7 @@ class ApplyCeilingTests(unittest.TestCase):
                 self.assertTrue(ignored[0]["reason"].startswith("lanePlan drop ignored at tier light: "), ignored)
         fable = "Opus 5.5 beside the Astra judge cannot settle the ledger replay ordering this spec depends on; it needs a third view."
         with tempfile.TemporaryDirectory() as tmp:
-            run, spec = ceiling_run(tmp, "critical", add=["fable-frontier-judge"], reasons={"fable-frontier-judge": fable}, floorDomain="money")
+            run, spec = ceiling_run(tmp, "critical", add=["fable-frontier-judge"], reasons={"fable-frontier-judge": fable}, floorDomain="architecture")
             p = run_dir.apply_ceiling(run, {"review_tier": "standard"}, spec)
             self.assertEqual(p["tier"], "standard")
             self.assertNotIn("fable-frontier-judge", labels(p))

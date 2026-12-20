@@ -62,7 +62,7 @@ The Destination says what the end looks like; its **exit criteria** say how anyo
 
 ### Join or defer
 
-One rule decides where a discovered need goes, whoever finds it (a resolution, a review, a bake, a lane report). It **joins** this map iff (a) a stated exit criterion cannot pass without it, or (b) it repairs a defect in work this map shipped. Otherwise it is **deferred** to a named later map or ticket with a trigger event (written in **Out of scope** as `-> <target>, trigger: <event>`), or ruled out. A joined need with no dependency on in-flight work becomes its own ticket, worked in parallel, never folded into an open change.
+One rule decides where a discovered need goes, whoever finds it (a resolution, a review, a bake, a lane report). It **joins** this map iff (a) a stated exit criterion cannot pass without it, or (b) it repairs a defect in work this map shipped. Otherwise it is **deferred** to a named later map or ticket with a trigger event (written in **Out of scope** as `-> <target>, trigger: <event>`), or ruled out. A joined need that lands while a spec is open either JOINS the open spec (which gets one delta-only review round) or is CUT to that spec's `## Cut` section (a later Outcome); it never becomes a parallel ticket or a new spec.
 
 ### Tickets
 

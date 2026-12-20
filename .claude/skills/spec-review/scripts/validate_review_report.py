@@ -113,7 +113,8 @@ def carried_errors(text, surviving_ids, noted_ids):
     """P1/P3: every surviving CRITICAL/MAJOR id sits in a carried row with a named proof; a drive, bake or
     owed proof names an owner and a close-by date; a critical-tier report carries both boundary rows.
     S1: at standard/critical each row is Scope NOW; a NOW finding row needs a Repro; a NOW proof never defers.
-    D3: at most MUST_FIX_CAP must-fix rows (a row naming a finding id) at every tier, no override."""
+    D7 (founder 2026-12-20): at most MUST_FIX_CAP DISTINCT finding ids across the must-fix rows at every tier;
+    a 6th+ passes only with a `Founder override: <reason>` line, which the committed verdict carries."""
     critical = re.search(r"\(tier critical\)", text, re.IGNORECASE) is not None
     rt = re.search(r"\(tier standard\)[^\n]*?runtime path:\s*([^\n;—]+)", text, re.IGNORECASE)
     standard_runtime = rt is not None and rt.group(1).strip().strip("`<>").lower() not in ("", "none", "n/a")
@@ -134,13 +135,10 @@ def carried_errors(text, surviving_ids, noted_ids):
         errors.append("tier standard/critical: '## Carried obligations' needs Scope (NOW) and Repro columns "
                       "(| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |)")
     listed = set()
-    must_fix = []
     for r in rows:
         if scoped:
             errors += scope_errors(r, cell)
         row_text = " | ".join(r)
-        if CARRIED_ID_RE.search(row_text):
-            must_fix.append(r[0])
         listed |= set(CARRIED_ID_RE.findall(row_text))
         proof = cell(r, "proof")
         if proof.lower() in EMPTY_CELLS:
@@ -150,9 +148,10 @@ def carried_errors(text, surviving_ids, noted_ids):
         boundary = DRIVE in row_text.upper() or BAKE in row_text.upper() or "owed" in proof.lower()
         if boundary and (cell(r, "owner").lower() in EMPTY_CELLS or not DATE_RE.search(cell(r, "close-by"))):
             errors.append(f"carried row '{r[0]}' is a drive, bake or owed proof without an owner and a close-by date (YYYY-MM-DD)")
-    if len(must_fix) > MUST_FIX_CAP:
-        errors.append(f"'## Carried obligations' has {len(must_fix)} must-fix rows, over the cap of {MUST_FIX_CAP}: keep only "
-                      "items that block the acceptance path or break a one-way-door rule; the rest go to Noted, not owed")
+    if len(listed) > MUST_FIX_CAP and not FOUNDER_OVERRIDE_RE.search(text):
+        errors.append(f"'## Carried obligations' carries {len(listed)} distinct must-fix finding ids, over the cap of {MUST_FIX_CAP}: "
+                      "keep only items that block the acceptance path or break a one-way-door rule (the rest go to Noted, not owed), "
+                      "or add a 'Founder override: <reason>' line")
     if overlap := sorted(listed & noted_ids):
         errors.append("Noted, not owed items cannot be carried obligations: " + ", ".join(overlap))
     missing = [i for i in surviving_ids if i not in listed]
@@ -169,6 +168,7 @@ def carried_errors(text, surviving_ids, noted_ids):
 
 TIER_RE = re.compile(r"\(tier (critical|standard|light|hotfix)\)", re.IGNORECASE)
 MUST_FIX_CAP = 5
+FOUNDER_OVERRIDE_RE = re.compile(r"^[ \t>*_-]*Founder override:\**[ \t]*\S.*$", re.MULTILINE)
 ANCHOR_RE = re.compile(r"(?:[\w.-]+/)*[\w.-]+\.\w+:\d+")
 REPRO_ACTION_RE = re.compile(r"`[^`]+`|\b(?:test|probe)\b", re.IGNORECASE)
 DEFERRAL_RE = re.compile(r"at bake|during bake|post-deploy will confirm|verify in prod|confirm live", re.IGNORECASE)
@@ -384,13 +384,14 @@ def decisions_errors(text):
 VERDICT_TARGET_BYTES = 2048
 VERDICT_HEADERS = re.compile(r"^###\s*(?:Spec|Done scenario|Review round|Spec delta|Profile|Falsifier wave|Codex Frontier \(Astra\) Verdict):.*$",
                              re.MULTILINE | re.IGNORECASE)
-VERDICT_SECTIONS = ("Carried obligations", CUT_TITLE, "Founder decisions owed", "Unknowns", "Follow-on dispositions")
+VERDICT_SECTIONS = ("Carried obligations", "Noted, not owed", CUT_TITLE, "Founder decisions owed", "Unknowns", "Follow-on dispositions")
 
 
 def verdict(text, full_report):
     """D3: the short verdict committed beside the spec (target <= VERDICT_TARGET_BYTES). The full lane output
     stays in the archived run dir, named by `full_report`."""
-    out = ["## Spec Review — Verdict", ""] + VERDICT_HEADERS.findall(text) + [f"### Full report: {full_report}", ""]
+    overrides = [l.strip() for l in FOUNDER_OVERRIDE_RE.findall(text)]
+    out = ["## Spec Review — Verdict", ""] + VERDICT_HEADERS.findall(text) + overrides + [f"### Full report: {full_report}", ""]
     for title in VERDICT_SECTIONS:
         body = section_block(text, title)
         if body is not None and body.strip():

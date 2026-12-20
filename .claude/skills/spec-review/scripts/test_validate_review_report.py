@@ -269,16 +269,29 @@ class CompletionRuleTests(unittest.TestCase):
                                      "in-force rule: ADR-10 forbids the fallback at api/widget.py:10")
         self.assertEqual(self.errs(report), [])
 
-    def test_must_fix_capped_at_five_with_no_override(self):
-        """D3: six or more must-fix items are refused at every tier; no override line lifts the cap."""
-        extra = lambda n: "".join(f"| EC-{i} | ob {i} | NOW | test: `t{i}` | api/x.py:{i}, test `t{i}` | - | - |\n" for i in range(2, 2 + n))
-        self.assertFalse(any("over the cap" in f for f in self.errs(tiered(STD).replace(SCOPED_CARRIED, SCOPED_CARRIED + extra(3)))))
-        report = tiered(STD).replace(SCOPED_CARRIED, SCOPED_CARRIED + extra(4))
-        self.assertTrue(any("6 must-fix rows, over the cap of 5" in f for f in self.errs(report)))
-        self.assertTrue(any("over the cap of 5" in f for f in self.errs(report + "\n### Cap override: founder 2026-12-14: all six\n")))
+    def test_must_fix_cap_counts_distinct_ids_and_a_founder_override_lifts_it(self):
+        """D7 (founder 2026-12-20): the cap counts DISTINCT finding ids (<=5), not rows; a 6th+ id passes only with
+        a `Founder override:` line, and the committed verdict carries that line."""
+        extra = lambda ids: "".join(f"| EC-{i} | ob {i} | NOW | test: `t{i}` | api/x.py:{i}, test `t{i}` | - | - |\n" for i in ids)
+        base = tiered(STD).replace(SCOPED_CARRIED, SCOPED_CARRIED + extra(range(2, 5)))
+        self.assertFalse(any("over the cap" in f for f in self.errs(base)))
+        dup = tiered(STD).replace(SCOPED_CARRIED, SCOPED_CARRIED + extra([2, 3, 4, 2, 3, 4]))
+        self.assertFalse(any("over the cap" in f for f in self.errs(dup)), "rows repeating an id count once")
+        report = tiered(STD).replace(SCOPED_CARRIED, SCOPED_CARRIED + extra(range(2, 6)))
+        self.assertTrue(any("6 distinct must-fix finding ids, over the cap of 5" in f for f in self.errs(report)))
+        for bad in ("\n### Cap override: founder 2026-12-14: all six\n", "\nFounder override:\n"):
+            self.assertTrue(any("over the cap of 5" in f for f in self.errs(report + bad)), bad)
+        ok = report + "\nFounder override: 2026-12-20 all six block the acceptance path\n"
+        self.assertFalse(any("over the cap" in f for f in self.errs(ok)))
+        self.assertIn("Founder override: 2026-12-20 all six block the acceptance path", vrr.verdict(ok, "/run/review-report.md"))
         legacy = "".join(f"| EC-{i} | ob {i} | test: `t{i}` | - | - |\n" for i in range(2, 6))
         self.assertTrue(any("over the cap of 5" in f for f in vrr.validate(PASSING_REPORT.replace(LEGACY_CARRIED, LEGACY_CARRIED + legacy))[1]),
                         "the cap holds at light too, with no Scope column")
+
+    def test_verdict_carries_noted_not_owed_advisories(self):
+        """Advisories (e.g. a non-one-way-door ADR conflict) reach the committed verdict."""
+        report = tiered(STD) + "\n## Noted, not owed\n- ADR-1 MAJOR advisory: conflicts with ADR 0042 (not a one-way door); accepted.\n"
+        self.assertIn("### Noted, not owed\n- ADR-1 MAJOR advisory", vrr.verdict(report, "/run/review-report.md"))
 
     def test_now_proof_rejects_deferral_phrases_except_the_bake_row(self):
         for phrase in ("at bake", "during bake", "post-deploy will confirm", "verify in prod", "Confirm live"):
