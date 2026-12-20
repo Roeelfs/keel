@@ -7,17 +7,18 @@ Run at every manager wake and before any chip is started, handed off or archived
              Family = manifest binding worktrees + worktrees of manifest `repos[].path`
              whose branch names a bound ticket. States: OK, DIRTY, UNPUSHED, DETACHED, MISSING.
   memory     ~/.claude/scripts/memory_link_check.py --gate (links resolve, files indexed, caps).
-  claims     a handoff's commit/PR claim checked by git/gh, never by memory:
+  claims     a handoff's commit claim checked by git, never by memory:
              --claim <repo-path>:<sha>   exists, on a remote branch, on origin's default branch
-             --pr <owner/name>#<n>      state + mergedAt from gh
+             A PR claim is not checked here: PR state is the latest recorded `pr` event
+             (`work_state.py snapshot`), never a `gh` read.
 
 Usage:
   consolidation_check.py [--program SLUG] [--worktree PATH]... [--reason PATH=TEXT]...
-                         [--claim REPO:SHA]... [--pr OWNER/NAME#N]... [--no-memory]
+                         [--claim REPO:SHA]... [--no-memory]
                          [--record STATE.md] [--strict]
 Prints one JSON object. --record appends a `## Consolidation` block to the state file.
 --strict exits 1 when anything is owed (a DIRTY/UNPUSHED/DETACHED worktree with no reason,
-a failing memory gate, or a claim git/gh does not confirm).
+a failing memory gate, or a claim git does not confirm).
 """
 import argparse
 import datetime as dt
@@ -103,17 +104,6 @@ def check_claim(spec):
     return out
 
 
-def check_pr(spec):
-    m = re.fullmatch(r"([\w.-]+/[\w.-]+)#(\d+)", spec)
-    if not m:
-        return dict(claim=spec, verdict="UNCONFIRMED", note="expected owner/name#N")
-    r = subprocess.run(["gh", "pr", "view", m.group(2), "-R", m.group(1), "--json", "state,mergedAt,headRefOid"],
-                       capture_output=True, text=True)
-    if r.returncode:
-        return dict(claim=spec, verdict="UNCONFIRMED", note=r.stderr.strip()[:200])
-    return dict(claim=spec, verdict="CONFIRMED", **json.loads(r.stdout))
-
-
 def memory_gate():
     if not os.path.exists(MEMORY_CHECK):
         return dict(state="NOT-RUN", note=f"{MEMORY_CHECK} missing")
@@ -154,7 +144,6 @@ def main(argv=None):
     ap.add_argument("--worktree", action="append", default=[])
     ap.add_argument("--reason", action="append", default=[], help="PATH=TEXT: why this worktree may stay unpushed")
     ap.add_argument("--claim", action="append", default=[])
-    ap.add_argument("--pr", action="append", default=[])
     ap.add_argument("--no-memory", action="store_true")
     ap.add_argument("--record")
     ap.add_argument("--strict", action="store_true")
@@ -172,7 +161,7 @@ def main(argv=None):
     report = dict(at=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), program=a.program,
                   manifest_error=err, worktrees=wts,
                   memory=dict(state="NOT-RUN", note="--no-memory") if a.no_memory else memory_gate(),
-                  claims=[check_claim(c) for c in a.claim] + [check_pr(p) for p in a.pr])
+                  claims=[check_claim(c) for c in a.claim])
     report["owed"] = len(owed(report))
     if a.record:
         record(a.record, report)
