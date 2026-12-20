@@ -14,7 +14,7 @@ ceiling, report brief) and prints ONE JSON object with the exact args of the nex
   synth-prep     Codex status, substitute critics, envelope check, merge check
   falsify-prep   merge validation, spend gate, falsifier plan -> batches
   falsify-check  verdict coverage, then writes the synthesis-writer brief
-  report-check   mechanical report check; publishes it; writes lane-spend.json; archives the run dir
+  report-check   mechanical report check; writes lane-spend.json; archives the run dir; publishes the short verdict
   mark-applied   record which merged findings the fixing step applied
   extract-plan   list the OK Codex lanes whose prose output needs an envelope (luna extraction)
   extract-envelopes   validate and write the envelopes the luna extraction produced
@@ -42,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import lane_spend  # noqa: E402
 import run_dir as rd  # noqa: E402
+import validate_review_report as vrr  # noqa: E402
 
 SEV_MAP = "Codex severity words map: critical -> CRITICAL; high -> MAJOR; medium -> MAJOR if user-facing else MINOR; low -> MINOR."
 HARD = {
@@ -1020,7 +1021,8 @@ def completion_rules(run, P, st, labels):
     done = done_scenario(run)
     if P["tier"] in ("standard", "critical"):
         out.append(f"- Header, right under the Spec line: ### Done scenario: {done}")
-        out.append('- "### Cut list" (before Follow-on dispositions): what the smallest working feature does NOT include, from the Why block\'s scope boundaries; one line each "- <item> -> <existing tracker id | dropped>"; at least one line.')
+    out.append('- "### Cut from this spec" (mandatory, before Follow-on dispositions): scope this spec should remove to reach the smallest working feature; one line each "- <item to cut> -> <existing tracker id | dropped>"; at least one line.')
+    out.append("- Carried obligations holds at most 5 must-fix rows, each blocking the acceptance path or breaking a one-way-door rule; everything else goes under Noted, not owed.")
     rnd = int(st.get("round") or 1)
     out.append(f"- Header, under the Done scenario line (or the Spec line): ### Review round: {rnd}")
     delta = st.get("specDelta")
@@ -1196,7 +1198,7 @@ def cmd_report_check(a):
     run = Path(a.run)
     st = load_state(run)
     flags = SimpleNamespace(run=a.run, lanes=",".join(st["synth"]["ok"]), manifest=",".join(st["manifestLabels"]),
-                            skipped=",".join(st["skippedLabels"]), publish=st.get("reviewPath") or "")
+                            skipped=",".join(st["skippedLabels"]))
     rc, out = sub(rd.cmd_check_report, **vars(flags))
     if rc == 0:
         sp = spend_gate(run, "final")
@@ -1206,6 +1208,9 @@ def cmd_report_check(a):
         if note:
             out["spendNote"] = note
         st["archivePath"] = str(archive_run(run, st.get("reviewPath")))
+        if st.get("reviewPath"):  # D3: commit a short verdict; the full report stays in the archive
+            full = Path(st["archivePath"]) / "review-report.md"
+            rd.write(st["reviewPath"], vrr.verdict(full.read_text(encoding="utf-8"), full))
         save_state(run, st)
         rd.write(Path(st["archivePath"]) / "state.json", json.dumps(st, indent=1))
         out["archivePath"] = st["archivePath"]

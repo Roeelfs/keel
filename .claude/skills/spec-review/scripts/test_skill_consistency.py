@@ -379,7 +379,7 @@ class SkillMdTests(unittest.TestCase):
     def test_review_is_mandatory_with_a_tier_floor(self):
         self.assertNotIn("When NOT to use", SKILL)
         self.assertNotIn("not a cap", SKILL)
-        for needle in ("skipping is not an option", "lanePlan", "run_dir.py plan", "never `light`", "critical", "standard", "light"):
+        for needle in ("skipping is not an option", "lanePlan", "run_dir.py plan", "`light` is the default", "forces `standard` or above", "critical", "standard", "light"):
             self.assertIn(needle, SKILL)
 
     def test_launcher_states_opt_in_and_contract(self):

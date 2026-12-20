@@ -11,9 +11,9 @@ and, at tier critical, a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row with owner a
 at standard/critical (and light with a runtime path) a `### Follow-on dispositions` table where every row has
 evidence and one disposition; a `### Unknowns`
 row with probe, time-box and blocked ship for every PROBE; a recommended answer on every founder decision owed.
-Completion rules (standard/critical): a `### Done scenario:` header line; a `### Cut list` with at least one
-`- <item> -> <tracker id | dropped>` line; Carried obligations rows with Scope `NOW` and a Repro on every NOW finding row, at most 5 NOW rows unless a
-`### Cap override:` line quotes a founder ruling, and no deferral phrase (`at bake`,
+Every tier: a `### Cut from this spec` section with at least one `- <item to cut> -> <tracker id | dropped>` line, and at most 5
+must-fix (finding) rows in Carried obligations, no override. Completion rules (standard/critical): a `### Done scenario:` header line;
+Carried obligations rows with Scope `NOW` and a Repro on every NOW finding row, and no deferral phrase (`at bake`,
 `during bake`, `post-deploy will confirm`, `verify in prod`, `confirm live`) in a NOW row's Proof or Repro except
 the POST-DEPLOY BAKE row. A re-review (`### Review round:` 2) carries the `### Spec delta:` line; growth over
 twice the deletions with no NOW item added says `scope-growth` and is a founder decision owed. Where
@@ -243,10 +243,10 @@ Kept in its own section on purpose — elevation suggestions are NOT severity-ra
 1. <what was changed and why>
 ...
 
-### Cut list
-What the smallest working feature explicitly does NOT include (standard/critical; at least one line). Each line
-names the deferred item and where it goes:
-- <deferred item> -> <tracker id | dropped>
+### Cut from this spec
+Mandatory at every tier: scope this spec should remove to reach the smallest working feature (at least one line).
+Each line names the item and where it goes:
+- <item to cut> -> <tracker id | dropped>
 
 ### Follow-on dispositions
 The completeness-reviewer's evidence-backed candidates, with disposition `IN` (spec edit), `PROBE` (a row in
@@ -288,8 +288,8 @@ real auth; backend: staging/test-org probe of the changed seam; interaction UI: 
 `critical` adds a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row. Drive, bake and owed rows need an owner
 and a close-by date (YYYY-MM-DD). The build PR reproduces this table with each row's receipt.
 For each owed finding, use Scope `NOW`. Repro cites the affected file:line plus the failing acceptance test
-or probe, or reads `in-force rule: <citation and conflict>` with a file:line anchor. At most 5 NOW finding
-rows without a quoted founder ruling under `### Cap override:`.
+or probe, or reads `in-force rule: <citation and conflict>` with a file:line anchor. At most 5 must-fix finding
+rows, each blocking the acceptance path or breaking a one-way-door rule; no override.
 
 | ID | Obligation | Scope | Proof | Repro | Owner | Close-by |
 |---|---|---|---|---|---|---|

@@ -846,7 +846,7 @@ class SynthesizeTests(unittest.TestCase):
             self.assertEqual(run_dir.find_placeholders(brief), [])
             self.assertIn("Do not read this skill's scripts", brief)
             self.assertIn("dossier.md", brief, "no spend stop: ground truth stays an input")
-            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut list"', "| Scope | Proof | Repro |"):
+            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut from this spec"', "at most 5 must-fix rows", "| Scope | Proof | Repro |"):
                 self.assertIn(line, brief)
             self.assertNotIn("### Spec delta:", brief, "round 1 has no delta")
             stop = {"total": 3, "claudeTotal": 3, "codexTotal": 0, "ratio": 1.9, "tokenCeiling": 2, "warn": True, "stop": True}
@@ -862,12 +862,16 @@ class SynthesizeTests(unittest.TestCase):
                 f"### Lane manifest\n{labels}\n\n1. [F-1] [CRITICAL] CB-1 SURVIVES\n"
                 "\n### Primitive map\n| Capability | Existing primitive (file:line) | Verdict | Reason if NEW |\n|---|---|---|---|\n"
                 "| run ledger | src/ledger.py:12 | REUSE | - |\n"
+                "\n### Cut from this spec\n- bulk import -> dropped\n"
                 "\n### Carried obligations\n| ID | Obligation | Proof |\n|---|---|---|\n| F-1 | fix holds | test: `t` |\n\n" + "x" * 500)
             archive = Path(tmp) / "archive"
             with mock.patch.dict("os.environ", {"SPEC_REVIEW_ARCHIVE": str(archive)}):
                 rc, out = scall("report-check", "--run", str(run))
             self.assertEqual(rc, 0, out)
-            self.assertTrue(review_path.is_file())
+            verdict = review_path.read_text()
+            self.assertIn("### Full report: " + str(archive.resolve() / "spec" / run.name / "review-report.md"), verdict)
+            self.assertNotIn("### Lane manifest", verdict, "D3: the committed report is the short verdict")
+            self.assertIn("### Cut from this spec", verdict)
             sp = json.loads((run / "lane-spend.json").read_text())
             self.assertEqual(sp["checkpoints"][-1]["at"], "final")
             self.assertTrue(manifest)

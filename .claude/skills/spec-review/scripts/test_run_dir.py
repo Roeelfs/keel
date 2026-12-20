@@ -130,9 +130,14 @@ class LanePlanTests(unittest.TestCase):
         self.assertEqual(why["architecture-auditor"], "gate: not in tier standard (profile standard)")
         self.assertFalse([r for r in why.values() if "none" in r or "n/a" in r])
 
-    def test_light_is_refused_when_any_gate_fired(self):
-        _, errs = plan("light", gates(liveSurface="touches prod"))
-        self.assertTrue(any("below the floor" in e for e in errs))
+    def test_light_is_refused_only_by_a_floor_gate_or_floor_domain(self):
+        """D3 (founder 2026-12-20): a one-way-door ADR, security, cutover or floor domain floors light; other gates add their lane."""
+        for g in (gates(adrTouched="changes docs/adr/0007-x.md, a one-way door"), gates(security="adds `api_keys` table")):
+            self.assertTrue(any("below the floor" in e for e in plan("light", g)[1]))
+        self.assertTrue(any("below the floor" in e for e in plan("light", floorDomain="money")[1]))
+        p, errs = plan("light", gates(liveSurface="touches `handler.ts`"))
+        self.assertEqual(errs, [])
+        self.assertIn("performance-architect", {e["label"] for e in p["run"]})
         self.assertEqual(plan("light")[1], [])
 
     def test_drop_rules(self):
@@ -146,14 +151,16 @@ class LanePlanTests(unittest.TestCase):
         _, errs = plan("standard", gates(dependencyChange="pins `zod`"), drop=["dependency-currency"], reasons={"dependency-currency": "x"})
         self.assertTrue(any("non-droppable" in e for e in errs))
 
-    def test_external_shape_gate_runs_live_evidence_and_forbids_light(self):
+    def test_external_shape_gate_runs_live_evidence_at_any_tier(self):
         p, errs = plan("standard", gates(externalShape="asserts the `ListObjects` response body"))
         self.assertEqual(errs, [])
         self.assertIn("live-evidence-auditor", {e["label"] for e in p["run"]})
         self.assertIn("gate externalShape fired", p["laneReasons"]["live-evidence-auditor"])
         _, errs = plan("standard", gates(externalShape="`x_y`"), drop=["live-evidence-auditor"], reasons={"live-evidence-auditor": "x"})
         self.assertTrue(any("non-droppable" in e for e in errs))
-        self.assertTrue(any("below the floor" in e for e in plan("light", gates(externalShape="`x_y`"))[1]))
+        p, errs = plan("light", gates(externalShape="`x_y`"))
+        self.assertEqual(errs, [])
+        self.assertIn("live-evidence-auditor", {e["label"] for e in p["run"]})
         why = {s["label"]: s["reason"] for s in plan("standard")[0]["skipped"]}
         self.assertEqual(why["live-evidence-auditor"], "gate: liveSurface/externalShape not fired")
 
@@ -252,8 +259,9 @@ class LanePlanTests(unittest.TestCase):
         self.assertEqual({e["label"] for e in p["run"]} & {"adr-auditor", "dependency-currency"}, {"dependency-currency"})
         _, errs = plan("standard", {**GATES_OFF, "adrTouched": {"run": True, "reason": "changes an ADR"}})
         self.assertTrue(any("must quote the evidence" in e and "adrTouched" in e for e in errs))
-        _, errs = plan("light", gates(dependencyChange="pins `zod`"))
-        self.assertTrue(any("below the floor" in e for e in errs))
+        p, errs = plan("light", gates(dependencyChange="pins `zod`"))
+        self.assertEqual(errs, [])
+        self.assertIn("dependency-currency", {e["label"] for e in p["run"]})
 
     def test_unknown_label_and_missing_reason_are_errors(self):
         self.assertTrue(any("unknown lane label" in e for e in plan("standard", add=["nope"], reasons={"nope": "x"})[1]))
@@ -299,6 +307,12 @@ class LanePlanTests(unittest.TestCase):
             self.assertTrue(out["overBudget"])
             self.assertEqual(run_dir.falsifier_severities(run), ("CRITICAL",))
             self.assertEqual(run_dir.load_manifest(run)["tiers"]["standard"]["budget"]["maxLanes"], 3)
+            frame.write_text(json.dumps({"repo": "keel", "gates": GATES_OFF, "lanePlan": {"add": [], "drop": [], "reasons": {}}}))
+            rc, out = call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))
+            self.assertEqual((rc, out["tier"]), (0, "light"), "D3: no tier and no floor gate -> light")
+            self.assertEqual(run_dir.read_json(run / "plan.json")["lanePlan"]["tier"], "light")
+            frame.write_text(json.dumps({"repo": "keel", "gates": gates(security="adds `api_keys` table"), "lanePlan": {}}))
+            self.assertEqual(call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))[1]["tier"], "standard")
             frame.write_text(json.dumps({"gates": GATES_OFF, "lanePlan": {"tier": "bogus"}}))
             self.assertEqual(call("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(spec))[0], 1)
 
@@ -586,9 +600,9 @@ class BatchingTests(unittest.TestCase):
                 "### Edge Cases\n| EC-ID | E | B | Spec Coverage | R | Severity |\n|---|---|---|---|---|---|\n"
                 "| EC-1 | w | m | MISSING | fix | CRITICAL | SURVIVES\n\n"
                 "### Consensus Issues\n1. [F-1] [MAJOR] frontier risk (AST-1) REFUTED by falsifier\n" + extra
-                + "\n### Carried obligations\n| ID | Obligation | Proof |\n|---|---|---|\n| EC-1 | cap holds | test: `rejects_max_plus_one` |\n\n" + "x" * 400)
+                + "\n" + "### Cut from this spec\n- bulk import -> dropped\n\n" + "### Carried obligations\n| ID | Obligation | Proof |\n|---|---|---|\n| EC-1 | cap holds | test: `rejects_max_plus_one` |\n\n" + "x" * 400)
 
-    def test_check_report_passes_and_publishes_then_catches_missing_id(self):
+    def test_check_report_passes_then_catches_missing_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             envelope(run, "edge-case-miner", [("EC-1", "CRITICAL")], ["Q1"])
@@ -596,12 +610,10 @@ class BatchingTests(unittest.TestCase):
             (run / "falsifiers" / "EC-1.json").write_text(json.dumps({"id": "EC-1", "verdict": "SURVIVES", "evidence": "e"}))
             (run / "falsifiers" / "AST-1.json").write_text(json.dumps({"id": "AST-1", "verdict": "REFUTED", "evidence": "e"}))
             (run / "review-report.md").write_text(self._report())
-            pub = Path(tmp) / "out.review.md"
             flags = ["--run", str(run), "--lanes", "edge-case-miner,codex-frontier", "--manifest", "edge-case-miner,security-miner,codex-frontier",
-                     "--skipped", "security-miner", "--publish", str(pub)]
+                     "--skipped", "security-miner"]
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 0, out)
-            self.assertTrue(pub.is_file())
             (run / "review-report.md").write_text(self._report().replace("AST-1", "AST-9"))
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 1)
@@ -617,7 +629,7 @@ class BatchingTests(unittest.TestCase):
             (run / "envelopes" / "system1-elevation.json").write_text(json.dumps(env))
             body = ("## Spec Review - Final Report\n\n### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n\n"
                     "### Lane manifest\n| system1-elevation | run | x |\n| codex-frontier | run | x |\n\n"
-                    "### System 1 Intelligence\n- [S1-1] [ELEVATE] x\n- [S1-H1] q\n" + "x" * 400)
+                    "### System 1 Intelligence\n- [S1-1] [ELEVATE] x\n- [S1-H1] q\n\n" + "### Cut from this spec\n- bulk import -> dropped\n\n" + "x" * 400)
             flags = ["--run", str(run), "--lanes", "system1-elevation,codex-frontier", "--manifest", "system1-elevation,codex-frontier", "--skipped", ""]
             (run / "review-report.md").write_text(body)
             rc, out = call("check-report", *flags)
@@ -800,9 +812,8 @@ class ApplyCeilingTests(unittest.TestCase):
             run, spec = ceiling_run(tmp, "critical", text, floorDomain="money",
                                     pathFloorReasons={"billing-ledger": "reads services/billing/ledger.ts for a label only"})
             p = run_dir.apply_ceiling(run, {"review_tier": "light"}, spec)
-            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"], p["budget"]["maxLanes"]), ("light", None, 6))
-            self.assertEqual(labels(p), ["codebase-verifier", "primitive-reuse-auditor", "edge-case-miner", "codex-frontier"])
-            self.assertTrue(all(d["reason"] == "tier critical -> light" for d in p["ceiling"]["dropped"]))
+            self.assertEqual((p["tier"], p["ceiling"]["floor_reason"]), ("standard", "floor standard: floorDomain money"))
+            self.assertTrue(all(d["reason"] == "tier critical -> standard" for d in p["ceiling"]["dropped"]))
 
     def test_apply_ceiling_respects_credentials_floor(self):
         with tempfile.TemporaryDirectory() as tmp:

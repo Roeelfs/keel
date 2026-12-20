@@ -1203,8 +1203,6 @@ def cmd_check_report(a):
     miss = [i for i, v in verdicts.items() if v == "MISSING"]
     if miss:
         errors.append(f"falsifier verdict files missing for {miss}")
-    if not errors and a.publish:
-        write(a.publish, text)
     return emit({"ok": not errors, "errors": errors, "falsifierLine": f"{n} dispatched over {m} CRITICAL/MAJOR — {refuted} REFUTED, {n - refuted} SURVIVES."}, not errors)
 
 
@@ -1236,6 +1234,10 @@ def fable_add_errors(lanes, tier, add, why):
 
 
 FLOOR_GATES = ("security", "cutover")
+# D3 (founder 2026-12-20): `light` is the default tier. Only these gates or a frame.floorDomain (money,
+# credentials, tenancy...) floor a spec at `standard`; any other fired gate adds its lane at `light`.
+# adrTouched fires only when the spec changes an ADR on the repo's one-way-door list.
+LIGHT_FLOOR_GATES = FLOOR_GATES + ("adrTouched",)
 
 # A fired gate must quote what it matched: a path, file:line, backticked token or a snake_case/camelCase identifier.
 GATE_EVIDENCE = re.compile(r"`[^`\s]+`|[\w.-]{2,}/[\w./-]{2,}|\b[\w-]+\.(?:tsx?|jsx?|mjs|py|sh|json|md|sql|ya?ml|tf)\b|\w:\d+\b|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b")
@@ -1312,9 +1314,10 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
         return None, errors
     errors += tier_rule_errors(m, tier, gates, scope, cynap)
     errors += path_floor_errors(m, tier, scope.get("specPaths") or [], scope)
-    fired = [g for g in m["gates"] if gates[g]["run"]]
-    if tier == "light" and fired:
-        errors.append(f"tier light is below the floor: gate(s) {fired} fired (a fired gate forces standard or critical)")
+    floor_gates = [g for g in LIGHT_FLOOR_GATES if g in m["gates"] and gates[g]["run"]]
+    if tier == "light" and (floor_gates or scope.get("floorDomain")):
+        why = f"gate(s) {floor_gates} fired" if floor_gates else f"floorDomain {scope['floorDomain']}"
+        errors.append(f"tier light is below the floor: {why} (a one-way-door ADR, security, cutover or floor domain forces standard or critical)")
     add, drop, why = lane_plan.get("add", []), lane_plan.get("drop", []), lane_plan.get("reasons", {})
     lanes = {e["label"]: e for e in m["lanes"] if not e.get("substituteFor")}
     runtime_path = str(scope.get("runtimePath") or "").strip()
@@ -1388,8 +1391,10 @@ def _floor(m, gates, scope):
     hits = re.findall(r"the spec names ([\w-]+) path", " ".join(path_floor_errors(m, "standard", scope.get("specPaths") or [], scope)))
     if hits:
         return "critical", f"path class {', '.join(hits)}"
-    fired = [g for g in m["gates"] if (gates.get(g) or {}).get("run")]
-    return ("standard", f"gate {', '.join(fired)} fired") if fired else ("light", None)
+    fired = [g for g in LIGHT_FLOOR_GATES if (gates.get(g) or {}).get("run")]
+    if fired:
+        return "standard", f"gate {', '.join(fired)} fired"
+    return ("standard", f"floorDomain {scope['floorDomain']}") if scope.get("floorDomain") else ("light", None)
 
 
 def _replan(m, tier, gates, lane_plan, scope, dropped):
@@ -1530,11 +1535,12 @@ def cmd_plan(a):
     scope = {"repo": frame["repo"], "harnessOnly": bool(frame.get("harnessOnly")), "floorDomain": str(frame.get("floorDomain") or ""),
              "runtimePath": str(frame.get("runtimePath") or ""), "pathFloorReasons": frame.get("pathFloorReasons") or {},
              "specPaths": spec_paths(spec.read_text(encoding="utf-8", errors="replace"))}
-    plan, errors = plan_lanes(manifest, frame["lanePlan"].get("tier"), frame["gates"], frame["lanePlan"], scope)
+    tier = frame["lanePlan"].get("tier") or _floor(manifest, frame["gates"], scope)[0]  # D3: default light, raised only by a floor
+    plan, errors = plan_lanes(manifest, tier, frame["gates"], {**frame["lanePlan"], "tier": tier}, scope)
     if errors:
         return emit({"ok": False, "errors": errors, "files": files}, False)
     plan["files"], plan["scope"] = files, {k: v for k, v in scope.items() if k != "specPaths"}
-    plan["lanePlan"], plan["spec"] = frame["lanePlan"], str(spec)
+    plan["lanePlan"], plan["spec"] = {**frame["lanePlan"], "tier": tier}, str(spec)
     write(run / "manifest.json", json.dumps(manifest, indent=1))
     write(run / "plan.json", json.dumps(plan, indent=1))
     (run / PRE_CEILING).unlink(missing_ok=True)  # a fresh plan is the new original; a ceiling re-applies to it
@@ -1566,7 +1572,7 @@ def main(argv=None):
     p.add_argument("--dry", action="store_true", help="print the plan without writing prompts")
     add("summary", cmd_summary, "lanes", "planned")
     add("ledger", cmd_ledger, "lanes", "spec", "path")
-    add("check-report", cmd_check_report, "lanes", "manifest", "skipped", "publish")
+    add("check-report", cmd_check_report, "lanes", "manifest", "skipped")
     a = ap.parse_args(argv)
     a.skill_dir = getattr(a, "skill_dir", "") or str(SKILL_DIR)
     a.runtime = getattr(a, "runtime", "") or "claude"
