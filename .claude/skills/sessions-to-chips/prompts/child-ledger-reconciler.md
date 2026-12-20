@@ -23,8 +23,9 @@ For each child decide one verdict:
   measurement or decision in lastReport; a needsAction / awaitingPerson ask; an OPEN PR or branch
   the handoff does not name; status blocked or interrupted mid-task.
 - NOISE: trivial or superseded by a later child (say which).
-The stored PR state can be stale: run `gh pr view <n> --repo Cynap-ai/cynap-monorepo-next --json
-state,mergedAt` once for each PR stored as OPEN. When lastReport is truncated or empty and the
+The stored PR state can be stale: for each PR stored as OPEN, take the latest event for it in the
+child's transcript (an Auto-fix `<ci-monitor-event>` or a `pr-merge` result). With none, it stays
+OPEN and the row says `state unconfirmed`. Do not run `gh`. When lastReport is truncated or empty and the
 child is not obviously SAFE, read the tail of its transcript (JSONL: parse it with python, last ~30
 assistant text blocks); never conclude from grep.
 Before you call a file lost, find the absolute path the child wrote it to (search its transcript

@@ -23,9 +23,9 @@ everything after checkpoint {{CHECKPOINT}} is new to the receiving manager; chec
 worktree rows {{SWEEP_ROWS}} (fold each into item 3 or 4); repo {{REPO}}.
 Write {{OUT}}, at most ~3 KB:
 1. Goal, one line.
-2. Since the checkpoint: what shipped, with PR numbers. Write MERGED only where `gh pr view <n>
-   --json state,mergedAt` confirms it (one call per PR you cite as open or uncertain); otherwise
-   "claimed".
+2. Since the checkpoint: what shipped, with PR numbers. Write MERGED only where the transcript or state fold holds
+   that PR's merge event (an Auto-fix `<ci-monitor-event>`, a `pr-merge` result, or the owning
+   child's completion note citing `mergedAt`); otherwise "claimed". Do not run `gh`.
 3. Live work at the end: each child or lane with title, session id, worktree, branch, PR and
    state (running, parked, blocked) plus the gate blocking it.
 4. Every map, spec, story file or draft the program created or updated (repo docs, PRs, files

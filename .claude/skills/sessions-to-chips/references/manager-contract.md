@@ -236,7 +236,18 @@ what another session holds leaves both idle. In the same turn you find the depen
 owner: what you need, by when, and what it unblocks, with `notify_when_idle: true`. When you land something
 another session waits on, tell that session in the same turn, naming the object (PR, SHA, ticket); never
 leave it to find out at its next wake. An idle owner that holds your next step gets woken. A wake stays only
-as the fallback when no session owns the event (CI, a deploy, a date).
+as the fallback when no session owns the event (a deploy, a date).
+
+**PR and CI state comes from events, never from `gh` (2026-12-20).** Every PR the program opens is bound
+with Auto-fix on by the session that opened it (`bind_pr`, then `set_monitor` with `auto_fix: true`), so its
+CI failures, merge conflicts, review comments and merge arrive at that session as a `<ci-monitor-event>`.
+A merge after the go-ahead is `tooling/sandbox/pr-merge`'s armed auto-merge; its landing arrives the same way.
+A child that owns a PR reports each terminal event (merged, closed, red it cannot fix) in its completion
+note. In the turn an event or note arrives, write it into the state file: the PR, its state, `mergedAt` or
+the failing check, and the event it came from. That record is the program's PR state. A wake, a grade, a
+pre-flight check and a catch-up read it; none runs `gh pr view`, `gh pr checks` or `gh run list` to
+re-derive it. A PR with no recorded event is `claimed`, not merged: `SendMessage` its owner, and if it has
+none, bind the PR with Auto-fix so its next event reaches you. No wake is ever armed for a PR's CI or merge.
 
 **These are NOT stops** — each gets ONE event-bound wake, then the turn ends:
 
@@ -244,7 +255,6 @@ as the fallback when no session owns the event (CI, a deploy, a date).
 |---|---|
 | Linear 429 / any API rate limit | the reset time the response names; else 600 s |
 | Usage cap / weekly limit (spawn-lane 429 `usage_limit_reached`) | the stated reset time |
-| CI on a pushed PR (not Auto-fix-tracked) | p90 ≈ 12 min |
 | Prod deploy | p90 ≈ 27 min |
 | An untracked event no session owns (a preview build, an external queue) | 300–600 s, doubling after an empty tick, max 2700 s |
 
@@ -259,14 +269,15 @@ is GRILLING.
 
 **Resume tick — what a fired wake does.**
 
-1. Take ONE snapshot of the event the wake names (the PR's checks, the deploy SHA, the reset
-   time, the lane's artifact). One read, never a loop.
+1. Take ONE snapshot of the event the wake names (the deploy SHA, the reset time, the lane's
+   artifact). One read, never a loop. A PR's checks and merge are never a wake's event: they arrive
+   as events (§PR and CI state comes from events).
 2. Run `python3 -I ~/.claude/skills/sessions-to-chips/scripts/work_state.py snapshot --program <slug>`
    instead of re-reading the map and lane prose. It derives every map ticket's state and six flags
    (UNBOUND, READY_NOT_DISPATCHED, STALLED, BAKE_OWED, STALE_OPEN, DUPLICATE_TITLE) from the tracker,
    the bindings, sessions, lane rows and PRs. Each item with a PR carries `pr`: `draft` and a
-   `readiness` (`ready|draft|blocked|unknown|merged|closed`) with its `why`, derived from this tick's
-   gh read only. A draft is never ready, and a read older than the gh TTL is `unknown`: never carry a
+   `readiness` (`ready|draft|blocked|unknown|merged|closed`) with its `why`, derived inside the
+   snapshot only; the manager adds no `gh` call of its own. A draft is never ready, and a read older than the gh TTL is `unknown`: never carry a
    block reason forward from an earlier tick. Only UNBOUND and READY_NOT_DISPATCHED block. A ready
    ticket with no kind is still READY_NOT_DISPATCHED; only a `kind_conflict` waits for a relabel.
 3. In ONE message: bind every UNBOUND (`bind`, or file the ticket first, then `bind`); run the
@@ -1278,8 +1289,8 @@ There is no default wake cadence.
   last verified fact, appended to `<slug>.events.jsonl`. Without it the operator re-types the
   original GOAL (observed: one prompt resent byte-identical 5×). A re-dispatch is a
   **continuation**, never a replay.
-- **A child session's report is a claim.** Check its PR (`gh pr view <n> --json mergedAt,state`)
-  and branch before updating a ledger row. Merged is not baked.
+- **A child session's report is a claim.** Check it against the PR's recorded event in the state file (its Auto-fix `<ci-monitor-event>`, its `pr-merge` result, or the owning child's completion note)
+  and its branch before updating a ledger row. No recorded event means `claimed`. Merged is not baked.
 
 - **Customer-workspace work is graded by the operator's artifact.** A monorepo lane is never counted as the
   owner of customer-workspace work, even when it touched the same org; only the operator session's artifact
@@ -1334,8 +1345,9 @@ Verify the source of truth; never infer from secondary signals.
 2. **Branch HEAD vs the state file's last-seen commit** is the authoritative liveness signal. JSONL
    silence, "Exiting." text, and `child_procs` alone never classify a lane RETIRED.
 3. Answer "what's left in spec X" from **the spec file**, not a tracker body; tracker bodies decay.
-4. `gh pr view <N> --json mergedAt,state,mergeStateStatus` is merge truth. Recent main commits are
-   confirmation, not authority.
+4. The recorded merge event (Auto-fix's `<ci-monitor-event>` or `pr-merge`'s result, written to the
+   state file) is merge truth. Recent main commits are confirmation, not authority. Never re-derive it
+   with `gh` (§PR and CI state comes from events).
 5. Deferred markers ("now-runnable-post-deploy", "flippable") are **promises**: a lane cannot retire
    while one is an unredeemed skeleton. Staging E2E is not prod E2E; one marker covering both is
    conflation.

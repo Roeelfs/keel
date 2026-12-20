@@ -13,7 +13,7 @@ Run it after reading the context brief and before working the map:
 
 ```
 $SCR/consolidation_check.py --program <slug> --record ~/.claude/orchestrator/programs/<slug>.state.md \
-  [--claim <repo>:<sha>]... [--pr <owner/name>#<n>]... [--reason <worktree>=<why>]...
+  [--claim <repo>:<sha>]... [--reason <worktree>=<why>]...
 ```
 
 It checks three things and appends one `## Consolidation <UTC>` block ending in
@@ -35,10 +35,11 @@ It checks three things and appends one `## Consolidation <UTC>` block ending in
    its load cap. A `FAIL` names each reason; fix them before ending the turn (rewrite or restore the
    link, index the file, move index lines verbatim to a `MEMORY-*.md` sub-index). Never delete
    memory content to pass it: archive.
-3. **Handoff claims are verified with git and gh, never with memory.** Every "committed", "pushed",
-   "merged" or "on main" claim the wake inherits (a handoff, a child's end note, the state file, a
+3. **Handoff claims are verified with git and recorded events, never with memory.** Every "committed",
+   "pushed" or "on main" claim the wake inherits (a handoff, a child's end note, the state file, a
    memory line) goes through `--claim <repo>:<sha>` (exists, on a remote branch, on origin's default
-   branch) or `--pr <owner/name>#<n>` (state, mergedAt). An `UNCONFIRMED` claim is downgraded in the
+   branch). A "merged" claim holds only with the PR's recorded merge event (contract §PR and CI state
+   comes from events); a wake never runs `gh` for it. An `UNCONFIRMED` claim is downgraded in the
    state file and VIEW in the same turn; it is never carried forward at the old confidence.
 
 `--strict` exits 1 when anything is owed, for a caller that must refuse to proceed.
