@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import re
 import unittest
 from pathlib import Path
 
@@ -14,7 +15,7 @@ SOL_LANE = (SKILL_DIR / "prompts" / "sol-judgment-lane.md").read_text()
 # The Codex model + effort ladder is single-sourced in codex-headroom.sh's case statement
 # ("THIS CASE STATEMENT IS THE ONE ROUTE TABLE"). These three docs used to restate that
 # table's rows; they must now only name the CLASS a reader passes to `--route <class>`.
-RESTATED_GEN6_IDS = ("gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna")
+RESTATED_GEN6_ID = re.compile(r"gpt-6(?:\.\d+)?-(?:sol|astra|luna)")
 
 
 class ModelRoutingContractTests(unittest.TestCase):
@@ -74,7 +75,7 @@ class ModelRoutingContractTests(unittest.TestCase):
             ROUTING,
         )
         self.assertIn(
-            "| Boundary / security / adversarial | Opus 5.5 + Codex astra | security |",
+            "| Boundary / security / adversarial | Opus 5.6 + Codex astra | security |",
             ROUTING,
         )
 
@@ -102,8 +103,7 @@ class ModelRoutingContractTests(unittest.TestCase):
         # concrete spawn_agent parameter, not a restated purpose->model/effort TABLE, and is
         # intentionally out of this lane's scope — these three docs held the actual tables.
         for doc, name in ((SKILL, "SKILL.md"), (ROUTING, "model-routing.md"), (SOL_LANE, "sol-judgment-lane.md")):
-            for bad_id in RESTATED_GEN6_IDS:
-                self.assertNotIn(bad_id, doc, f"{name} must not restate {bad_id} — ask the gate by class")
+            self.assertEqual(RESTATED_GEN6_ID.findall(doc), [], f"{name} must not restate a gen-6 id — ask the gate by class")
 
     def test_judgment_document_dispatch_honors_central_gate(self):
         self.assertIn("codex-dispatch.sh <judgment-class>", SOL_LANE)

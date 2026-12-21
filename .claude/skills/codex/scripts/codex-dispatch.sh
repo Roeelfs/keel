@@ -224,8 +224,8 @@ run_lane() {
 
 case "$MODEL" in
   gpt-6.2-sol)   LADDER="gpt-6.2-sol gpt-6.1-sol gpt-6-sol gpt-6-luna" ;;   # 2026-11-22 D3 pin; acceptance on this plan unproven, so step down loudly
-  gpt-6.3-astra) LADDER="gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol" ;;   # 2026-12-13: 6.3 is rejected on this ChatGPT plan until it is rolled out; step down to 6.2 loudly, then never below sol
-  gpt-6.2-astra) LADDER="gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol" ;;   # a frontier judgment never degrades below sol   # a frontier judgment never degrades below sol
+  gpt-6.3-astra) LADDER="gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol" ;;   # 6.3 accepted on this plan 2026-12-22; if refused, step down to 6.2 loudly, then never below sol
+  gpt-6.2-astra) LADDER="gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol" ;;   # a frontier judgment never degrades below sol
   gpt-6.1-sol) LADDER="gpt-6.1-sol gpt-6-sol gpt-6-luna" ;;   # 6.1 is rejected intermittently on a ChatGPT account (2026-10-01); step down
   gpt-6-astra) LADDER="gpt-6-astra gpt-6.1-sol gpt-6-sol" ;;   # a frontier judgment never degrades below sol
   gpt-6-sol)   LADDER="gpt-6-sol gpt-6-luna" ;;   # the prior-gen sol rung is retired; step straight down to luna

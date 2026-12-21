@@ -264,7 +264,7 @@ class RuntimeTests(unittest.TestCase):
     def test_any_model_runs_on_claude_without_a_reason(self):
         # No --claude-reason, no opus gate, no kill switch: a Claude lane is never taxed.
         for extra in (("--model", "sonnet"), ("--model", "haiku"), ("--model", "opus"),
-                      ("--runtime", "claude", "--model", "claude-opus-5-5"),
+                      ("--runtime", "claude", "--model", "claude-opus-5-6"),
                       ("--model", "opus", "--class", "research")):
             with self.subTest(extra=extra):
                 r, argv = self.spawn(self.base, *extra)

@@ -274,7 +274,7 @@ when its `profiles` list holds the tier's profile OR its domain gate fired OR th
 
 Findings outside the falsifier scope still appear in the report (verdict word SURVIVES with a
 "not falsified at tier" note naming why: corroborated by a second lane, outside the tier scope or ceiling stop); only the falsifier dispatch is narrowed (`run_dir.py` `FALSIFIER_MODES`). An admission's `falsifiers_max` caps the batch count: units are packed into that many batches, and at 0 every unit in scope, including one the spend stop skipped, is named `UNFALSIFIED` in the stage output and the report; `check-report` refuses any line naming its ids other than the prescribed status line and its Carried obligations row. CRITICAL units lead every batch. `uncorroborated` is decided per merged unit after the merge: a MAJOR unit whose members come from two or more distinct lanes skips the falsifier; any unit with a CRITICAL member is always falsified.
-`fable-frontier-judge` (Fable 5.2, alias `fable`) is in no tier's default set (founder 2026-11-29: Fable needs a very good reason to activate). It runs only when `lanePlan.add` names it at tier critical with a reason of 80+ chars that says why Opus 5.5 beside the Astra judge cannot settle this spec (`run_dir.py` `fable_add_errors`); it runs beside Astra, never instead of it. The plan stores that reason as the lane's `fableWhy`, and the workflow sends it as the dispatch's `Fable-why:` line, which the harness model gate (`agent-prompt-normalizer.py`) requires on every Fable call.
+`fable-frontier-judge` (Fable 5.2, alias `fable`) is in no tier's default set (founder 2026-11-29: Fable needs a very good reason to activate). It runs only when `lanePlan.add` names it at tier critical with a reason of 80+ chars that says why Opus 5.6 beside the Astra judge cannot settle this spec (`run_dir.py` `fable_add_errors`); it runs beside Astra, never instead of it. The plan stores that reason as the lane's `fableWhy`, and the workflow sends it as the dispatch's `Fable-why:` line, which the harness model gate (`agent-prompt-normalizer.py`) requires on every Fable call.
 `floor` lanes (codex-frontier, codebase-verifier, primitive-reuse-auditor) are non-droppable and must run in every
 non-hotfix profile (`validate_manifest`), as is any lane whose gate fired. A lane's `gate`
 may be a list (live-evidence-auditor: `liveSurface` or `externalShape`); any one fired runs it. A `keepFrom` lane
@@ -346,7 +346,7 @@ agent with no result is DEAD, retried once, then the stage fails (the workflow's
 ## Why gate
 
 A pre-flight check that runs BEFORE `prepare`, so no review token is spent on a spec that should not be
-built as written. One Opus 5.5 lane (`why-gate` in `lanes.json` `support`, brief `prompts/why-gate.md`, no fan-out)
+built as written. One Opus 5.6 lane (`why-gate` in `lanes.json` `support`, brief `prompts/why-gate.md`, no fan-out)
 answers seven questions: (1) what real trigger or evidence makes this needed now; (2) can the playground (ADR-0036:
 customer config, flows, MCP) or an existing primitive already do it; (3) the smallest version that delivers the
 outcome and its explicit OUT list; (4) does the scope exceed that version, and why each extra item; (5) size in

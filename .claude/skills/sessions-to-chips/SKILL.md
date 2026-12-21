@@ -36,8 +36,8 @@ the `[Manager]` session for this goal, you are the manager, so start no second o
 cannot start sessions (Codex CLI, a headless lane), the current root is the manager and follows the
 contract in place (`references/codex-runtime.md`).
 
-**Model policy.** Managers run Sonnet 5.5 at medium effort and only read, verify and dispatch;
-specs and all implementation come from Opus 5.5 lanes or Codex lanes, never from the manager
+**Model policy.** Managers run Sonnet 5.6 at medium effort and only read, verify and dispatch;
+specs and all implementation come from Opus 5.6 lanes or Codex lanes, never from the manager
 (manager-contract.md §Model policy).
 
 Start it with `mcp__ccd_session__start_session` (`spawn_task` only where that is all the host

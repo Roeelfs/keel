@@ -67,7 +67,7 @@ use a worker.
 
 ## Model policy (founder, 2026-11-01)
 
-**Managers coordinate on Sonnet 5.5; specs and all implementation are written only by Opus 5.5
+**Managers coordinate on Sonnet 5.6; specs and all implementation are written only by Opus 5.6
 lanes or Codex lanes; which runtime an implementation lane gets is §Lane runtimes.** Sonnet and
 haiku keep mechanical work only: mining, census, verification, grading. This section is the one
 owner of who may author what; `../prompts/model-routing.md` carries the per-lane parameters.

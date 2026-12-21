@@ -331,7 +331,7 @@ class QuotaStopTests(unittest.TestCase):
             scall("quota-clear", "--run", str(run), "--after", "2026-10-26T00:00:00.000Z")
             self.assertIsNone(stage.quota_gate(run, "x", wf_dirs=[wf]))
             recs = [{"type": "user", "message": {"role": "user", "content": f"ROLE: x\n{run}"}},
-                    {"type": "assistant", "timestamp": "2026-10-27T00:00:00Z", "message": {"role": "assistant", "model": "claude-opus-5-5",
+                    {"type": "assistant", "timestamp": "2026-10-27T00:00:00Z", "message": {"role": "assistant", "model": "claude-opus-5-6",
                      "content": [{"type": "text", "text": "finding: the retry must handle 'you've hit your session limit' text"}]}}]
             (wf / "agent-q.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
             self.assertIsNone(stage.quota_gate(run, "x", wf_dirs=[wf]))

@@ -99,7 +99,7 @@ class LanePlanTests(unittest.TestCase):
         p, errs = plan("critical", g)
         self.assertEqual(errs, [])
         self.assertNotIn("fable-frontier-judge", {e["label"] for e in p["run"]}, "never in a default set")
-        good = ("Opus 5.5 and the Astra judge split on the tenancy boundary in a prior round; a third "
+        good = ("Opus 5.6 and the Astra judge split on the tenancy boundary in a prior round; a third "
                 "top-tier ruling is needed before this money-path cutover ships.")
         p, errs = plan("critical", g, add=["fable-frontier-judge"], reasons={"fable-frontier-judge": good})
         self.assertEqual(errs, [])
@@ -926,7 +926,7 @@ class ApplyCeilingTests(unittest.TestCase):
                 ignored = [d for d in p["ceiling"]["dropped"] if d["label"] == "observability-auditor"]
                 self.assertEqual(len(ignored), 1)
                 self.assertTrue(ignored[0]["reason"].startswith("lanePlan drop ignored at tier light: "), ignored)
-        fable = "Opus 5.5 beside the Astra judge cannot settle the ledger replay ordering this spec depends on; it needs a third view."
+        fable = "Opus 5.6 beside the Astra judge cannot settle the ledger replay ordering this spec depends on; it needs a third view."
         with tempfile.TemporaryDirectory() as tmp:
             run, spec = ceiling_run(tmp, "critical", add=["fable-frontier-judge"], reasons={"fable-frontier-judge": fable}, floorDomain="architecture")
             p = run_dir.apply_ceiling(run, {"review_tier": "standard"}, spec)

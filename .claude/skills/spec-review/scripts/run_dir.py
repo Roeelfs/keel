@@ -1228,7 +1228,7 @@ SLIM = ("label", "kind", "agentType", "model", "codexClass", "idPrefix", "report
 
 # 2026-11-29 (founder): "fable 5.2 on spec review and in general need a very good reason to activate".
 # A Fable lane is never in a tier's default set: it runs only when lanePlan.add names it at tier
-# critical with a reason of FABLE_WHY_MIN_LEN+ chars that says why Opus 5.5 (beside Astra) is not
+# critical with a reason of FABLE_WHY_MIN_LEN+ chars that says why Opus 5.6 (beside Astra) is not
 # enough. The reason rides the dispatch as its `Fable-why:` line, which the harness model gate
 # (agent-prompt-normalizer.py, same length and Opus rule) requires on every Fable call.
 FABLE_WHY_MIN_LEN = 80
@@ -1244,7 +1244,7 @@ def fable_add_errors(lanes, tier, add, why):
             errors.append(f"lanePlan: {label} (Fable) runs only at tier critical")
         if len(reason) < FABLE_WHY_MIN_LEN or "opus" not in reason.lower():
             errors.append(f"lanePlan: {label} (Fable) needs a very good reason: lanePlan.reasons.{label} must be "
-                          f"{FABLE_WHY_MIN_LEN}+ chars and say why Opus 5.5 beside the Astra judge cannot settle this spec")
+                          f"{FABLE_WHY_MIN_LEN}+ chars and say why Opus 5.6 beside the Astra judge cannot settle this spec")
     return errors
 
 

@@ -4,11 +4,11 @@ Per-lane recommendations to minimize token cost. The state-miner emits `recommen
 
 ## Models
 
-**Claude:** Opus 5.5 (alias `opus`) is the Claude ceiling (founder, 2026-10-24: "decrease the use of fable in general. max should be opus 5.5"): architecture, hard RCA, security and final gates; Fable 5.2 (alias `fable`) needs a very good reason (founder, 2026-11-29): every Fable dispatch carries a `Fable-why:` line saying why Opus 5.5 beside Codex astra cannot settle it, and the dispatch hook denies one without it; Sonnet 5.5 (alias `sonnet`) is the manager and mechanical tier (verification, grading, topical review, diagnosis); Haiku 5.5 (alias `haiku`) is the high-volume mining tier.
+**Claude:** Opus 5.6 (alias `opus`) is the Claude ceiling (founder, 2026-10-24: "decrease the use of fable in general. max should be opus 5.5"): architecture, hard RCA, security and final gates; Fable 5.2 (alias `fable`) needs a very good reason (founder, 2026-11-29): every Fable dispatch carries a `Fable-why:` line saying why Opus 5.6 beside Codex astra cannot settle it, and the dispatch hook denies one without it; Sonnet 5.6 (alias `sonnet`) is the manager and mechanical tier (verification, grading, topical review, diagnosis); Haiku 5.5 (alias `haiku`) is the high-volume mining tier.
 
-**Authorship (founder, 2026-11-01):** specs and ALL implementation are written only by an Opus 5.5 lane or a Codex lane, with implementation run through Codex wherever a lane qualifies; managers run on Sonnet and write neither. The role table, the violation definition and its artifact check are owned by `../references/manager-contract.md` §Model policy; the rows below only carry the parameters.
+**Authorship (founder, 2026-11-01):** specs and ALL implementation are written only by an Opus 5.6 lane or a Codex lane, with implementation run through Codex wherever a lane qualifies; managers run on Sonnet and write neither. The role table, the violation definition and its artifact check are owned by `../references/manager-contract.md` §Model policy; the rows below only carry the parameters.
 
-> Model diversity in the deep-review panel now comes from runtimes: Opus 5.5 beside Codex astra/sol.
+> Model diversity in the deep-review panel now comes from runtimes: Opus 5.6 beside Codex astra/sol.
 
 **Codex:** model + effort per class is single-sourced in `~/.claude/scripts/codex-headroom.sh` — its case statement is **the one route table** ("THIS CASE STATEMENT IS THE ONE ROUTE TABLE: it owns model AND effort per class"). Ask it with `--route <class>` (echoes `<model> <effort>`), or dispatch directly with `codex-dispatch.sh <class> <promptfile> <outfile> [workdir]`. Never hardcode a `gpt-6-*` id or an effort level in this repo outside that script — the roster and the per-class effort can both change underneath a hardcoded copy. Native children default to Sol-medium for review/implementation and Luna-low for mining/procedure; Astra-high and Sol-high are explicit bounded escalations. The classes it accepts (any of these names routes the same way):
 
@@ -47,7 +47,7 @@ The Codex column names the **class** to pass to `codex-headroom.sh --route <clas
 | Refactor (no API change) | Opus (headless) | think | standard |
 | Refactor (API change) | Opus (headless) | think | standard |
 | Hard RCA / critical-path debugging | Opus | think harder | hard-rca |
-| Security review | Opus 5.5 + Codex astra | think harder | security |
+| Security review | Opus 5.6 + Codex astra | think harder | security |
 | Irreversible architecture decision | Opus | think hard | architecture |
 | Migration writing | Opus (headless) | think | standard |
 | Migration risk review | Sonnet | think | standard |
@@ -74,7 +74,7 @@ Grade every lane by its artifact, never its exit code: the spec file or commits 
 |---|---|---|
 | State miner | Haiku | mining |
 | Topical reviewers | Sonnet | standard |
-| Boundary / security / adversarial | Opus 5.5 + Codex astra | security |
+| Boundary / security / adversarial | Opus 5.6 + Codex astra | security |
 | Coverage verifier | n/a | standard |
 | Failure diagnostician | Sonnet | standard |
 | Failure-cluster diagnostician | Sonnet | standard |
@@ -88,7 +88,7 @@ Grade every lane by its artifact, never its exit code: the spec file or commits 
 3. Respect a lane's `model_override` in the program state file — never silently reclassify it.
 4. An idle lane costs nothing; don't retire one to "save tokens."
 5. Cross-runtime second-opinion (flagship Claude + flagship Codex paired) is the one rational flagship double-up — different bug classes.
-6. Deep-review bucket (security review, adversarial review, final-gate critique) is split **Opus 5.5 (Claude) + Codex astra/sol** — model diversity beats a single-model monoculture; never route all deep-review lanes to one model.
+6. Deep-review bucket (security review, adversarial review, final-gate critique) is split **Opus 5.6 (Claude) + Codex astra/sol** — model diversity beats a single-model monoculture; never route all deep-review lanes to one model.
 7. **Ad-hoc mechanical delegation defaults to `sonnet`.** Research / investigation / mining / exploration / verification dispatches route to `sonnet` or `haiku`; **`opus` there requires a one-line justification in the dispatch**. Spec and implementation lanes are the exception by policy: always `opus` or Codex, and the policy is their justification; Codex's `adjudication`/`security` class (Astra at high effort) is reserved for the hardest verify / judge / adversarial reasoning, with `opus` as the Claude side. The NAMED deep agents (critic, security-reviewer, verifier) are pinned to opus. A permissive default silently becomes an opus default — measured: 189 dispatches went opus 59 / sonnet ~80 / haiku 2.
 8. **Bounded Codex children do not inherit the whole parent by default.** Give them a self-contained mission and `fork_turns: "none"` or the smallest positive slice that carries the evidence. Use `"all"` only when the whole conversation is genuinely load-bearing; full-history forks also inherit the parent's model and effort.
 9. **The long-lived Codex manager root is Sol-medium.** Context accumulation is the root's dominant multiplier; do not pay frontier weight on coordination, waiting, integration, or routine execution.

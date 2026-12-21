@@ -29,7 +29,7 @@ class ShareTests(unittest.TestCase):
         sess = proj / "mgr-1"
         (sess / "subagents").mkdir(parents=True)
         (sess / "custom-title.json").write_text(json.dumps({"customTitle": "[Manager] demo"}))
-        for i, model in enumerate(("claude-opus-5-5", "claude-sonnet-5-5")):
+        for i, model in enumerate(("claude-opus-5-6", "claude-sonnet-5-6")):
             meta = sess / "subagents" / ("a%d.meta.json" % i)
             meta.write_text(json.dumps({"model": model}))
             t = cs.parse_ts("2026-11-10T05:00:00Z").timestamp()
