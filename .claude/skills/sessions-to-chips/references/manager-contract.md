@@ -56,9 +56,9 @@ immediately inform a decision.
 
 The root does not keep the **execution plane** for deterministic command batches. When a
 targeted pass would need process continuation, would retain large raw output, or would run the
-full project gate, dispatch one fresh native Codex procedural worker for the whole pass using
-`../prompts/procedural-worker.md`. Never spawn one child per command. The worker is Luna-low
-with no inherited history; the root grades its pointer artifact and makes the next decision.
+full project gate, dispatch one fresh native `Agent` procedural worker for the whole pass using
+`../prompts/procedural-worker.md`. Never spawn one child per command. The worker runs on `haiku`
+(`sonnet` when the output needs reading) with no inherited history; the root grades its pointer artifact and makes the next decision.
 
 Source-mutating formatters, dependency-changing installs, migrations, and product fixes belong
 to the build phase, not the procedural worker. Interactive authentication and
@@ -68,7 +68,7 @@ use a worker.
 ## Model policy (founder, 2026-11-01)
 
 **Managers coordinate on Sonnet 5.6; specs and all implementation are written only by Opus 5.6
-lanes or Codex lanes; which runtime an implementation lane gets is §Lane runtimes.** Sonnet and
+lanes, all of them Claude native (§Lane runtimes).** Sonnet and
 haiku keep mechanical work only: mining, census, verification, grading. This section is the one
 owner of who may author what; `../prompts/model-routing.md` carries the per-lane parameters.
 
@@ -80,11 +80,10 @@ Fable on 7% of turns.
 | Role | Runs on | May | Never |
 |---|---|---|---|
 | Manager (Claude `[Manager]`) | `start_session` `model: sonnet`, `effort: medium` | read, probe, dispatch, grade, integrate (push a graded lane branch, merge on the go-ahead), state files, tracker | write spec prose or a code diff; run review panels |
-| Manager (Codex root) | gate class `standard` | the same as above | the same as above |
-| Spec author (spec, design, proof ledger, ADR) | Claude `opus` lane, or a Codex lane through the gate | write and revise the spec from review findings | — |
-| Implementer (code, tests, migrations, config, review fixes) | per §Lane runtimes: a headless Claude `opus` lane first (`spawn-lane.sh`, claude by default, Q4), or a headless Codex lane second (`--runtime codex`, Q5) | commit diffs in its worktree | push without grading |
-| Mechanical (mining, census, extraction, verification runs, grading against a checklist, procedural worker) | `haiku` / `sonnet`, Codex `mining` | produce reports, verdicts, receipts | author a spec or a diff |
-| Reviewer / judge | `opus` or Codex `astra`/`sol` for deep, security and final-gate review; `sonnet` for topical or coverage review | write a review artifact | edit the spec or diff it reviews (findings go back to the author lane) |
+| Spec author (spec, design, proof ledger, ADR) | native `opus` lane | write and revise the spec from review findings | — |
+| Implementer (code, tests, migrations, config, review fixes) | native `opus` lane | commit diffs in its worktree | push without grading |
+| Mechanical (mining, census, extraction, verification runs, grading against a checklist, procedural worker) | `haiku` / `sonnet` | produce reports, verdicts, receipts | author a spec or a diff |
+| Reviewer / judge | `opus` for deep, security and final-gate review; `sonnet` for topical or coverage review | write a review artifact | edit the spec or diff it reviews (findings go back to the author lane) |
 
 **A go the founder types in a manager's own chat is in-session (founder 2026-11-04).** It is the
 go-ahead for the item it names, so the manager runs the repo's own merge verb (named in that repo's
@@ -94,11 +93,11 @@ in one line. Only a go relayed by message from another session (a `SendMessage`,
 card) is refused: the founder types it where the merge runs.
 
 An opus spec or implementation lane needs no further justification: this policy is its
-`Model-why`. Native runtime exceptions and their `Native-why` line are governed by §Lane runtimes.
+`Model-why`.
 Effort stays `medium` unless the mission states a reason for more.
 
 **Mechanical lanes default to Sonnet.** Census, inventory, mining and per-finding verification lanes
-dispatch on `sonnet` (or Codex `mining`) unless the dispatch states why the work needs judgment; a
+dispatch on `sonnet` unless the dispatch states why the work needs judgment; a
 matched inventory pair cost about 60% less on Sonnet with the same artifact. Judgment lanes (analysis,
 synthesis, taxonomy, RCA) stay on `opus` until one such lane has been graded against an Opus twin on the
 same prompt and its artifact holds up; only then may that lane kind move down.
@@ -107,33 +106,23 @@ same prompt and its artifact holds up; only then may that lane kind move down.
 a sonnet/haiku lane, is a contract violation. For every spec file and every commit the program
 lands, the author recorded on its ticket's binding (`carriers[].runtime` and `carriers[].model`, read
 through `work_state.py snapshot`) and the artifact's own session or lane identifier (commit trailer, spec
-front matter) must name an `opus` lane or a Codex lane. The manager's own session id on a commit,
+front matter) must name an `opus` lane. The manager's own session id on a commit,
 or a spec written in the manager's transcript, fails the check. A failing artifact is rejected,
 never pushed, merged or forwarded to review: log it in `.events.jsonl`, discard it, and redo the
-same mission through an opus or Codex lane.
+same mission through an `opus` lane.
 
 ## Model topology — cheap root, intelligent escalations
 
 A Claude `[Manager]` session runs on `sonnet` at `medium` effort (SKILL.md §Starting a manager).
-The Codex ladder:
+It pays for accumulated context on every turn, so it coordinates, integrates, and keeps state on
+the everyday tier.
 
-- **Long-lived Codex root:** ask the gate for the `standard` class
-  (`~/.claude/scripts/codex-headroom.sh --route standard` → Sol at Medium; the full class table is
-  `../prompts/model-routing.md`). The root pays for accumulated context on every turn, so it
-  coordinates, integrates, and keeps state on the everyday tier.
-- **Astra judgment escalation:** use a fresh, bounded lane at the gate's `architecture`,
-  `security`, `hard-rca`, or `adjudication` class for irreversible architecture, security and trust
-  boundaries, hard RCA, or final adjudication. Use these lanes whenever an accepted task needs
-  that judgment, within its finite review manifest. Give it no history or the smallest evidence
-  slice, one decision artifact, and a stop condition.
-- Return the decision artifact to the Sol-medium root. When a judgment lane ends, start or
-  resume a fresh Sol-medium implementation task instead of extending it through execution and review.
-- **Sol-high escalation:** the `falsifier`/`adversarial` class covers bounded adversarial review
-  and hypothesis falsification, under the same fresh-context decision-artifact contract.
-- Routine implementation and topical review stay on Sol-medium (class `standard`). Native mining,
-  file search, and deterministic procedure use Luna-low (class `mining`). The callable roster and
-  its verification date live in `codex-headroom.sh`, not here. An explicit user model choice that
-  the callable surface supports overrides this default.
+**Judgment escalation.** Irreversible architecture, security and trust boundaries, hard RCA,
+falsification and final adjudication go to a fresh, bounded `opus` lane
+(`../prompts/judgment-lane.md`), used whenever an accepted task needs that judgment, within its finite
+review manifest. Give it no history or the smallest evidence slice, one decision artifact, and a stop
+condition. Return the decision artifact to the manager; when the judgment lane ends, execution goes to
+a fresh implementation lane instead of extending it. An explicit user model choice overrides this default.
 
 ## Continuation policy — event-bound wakes, never polling
 
@@ -145,7 +134,7 @@ defers to it. Two halves, both always true:
   Ordinary "go", "finish", manager, or autonomous-work authorization does not authorize one.
 - **Always one event-bound wake for an untracked external event.** A named event the harness
   cannot notify you about (CI, a deploy, a Linear 429 or other rate-limit reset, a usage-cap
-  reset, a Codex lane started outside the harness) gets ONE `ScheduleWakeup` sized to that event,
+  reset) gets ONE `ScheduleWakeup` sized to that event,
   pre-approved by the global CLAUDE.md "Autonomous Continuation" ruling (founder 2026-10-20). That
   is not a schedule; it is the event's stand-in. Rules: §Every dispatch has a wake and
   §No stop without an armed wake.
@@ -169,33 +158,16 @@ the human typed. A dispatch is not finished until its wake is named. Pick exactl
 time, and write it next to the lane in the state file (`## AT-WAKE`: lane, artifact, wake kind, key):
 
 1. **Event-driven (the default).** Launch through something the harness tracks, so its exit re-invokes
-   you: `Bash` with `run_in_background: true` (the `spawn-lane.sh` call itself, outfile named), an
-   `Agent`, a `Workflow`, or a `start_session` child (its end-of-turn note). Never detach a lane with
-   `nohup`, `disown`, a bare `&` or `( … &)`, and never pipe the spawn: an untracked process fires
-   nothing (2026-11-19: two lanes launched with `nohup spawn-lane.sh … &` never reported, and the
-   founder had to ask for a check).
+   you: an `Agent`, a `Workflow`, a `start_session` child (its end-of-turn note), or `Bash` with
+   `run_in_background: true` for a command. Never detach a process with `nohup`, `disown`, a bare `&`
+   or `( … &)`: an untracked process fires nothing (2026-11-19: two lanes launched with `nohup … &`
+   never reported, and the founder had to ask for a check).
 
-   **A headless lane is request/response (founder, 2026-11-19).** Dispatch it with
-   `run_in_background` (one tracked Bash call). The completion notification is the response: when it
-   arrives, read the `LANE RESULT` block at the end of the task output, grade by artifact
-   (§Grading a lane), and continue in the same turn. `spawn-lane.sh` ends every exit, an early refusal
-   included, with exactly one block:
-
-   ```
-   LANE RESULT: rc=<n> runtime=<claude|codex|none> lane=<id|none> artifact=<items|none> outfile=<path|none> mission=<file|stdin|none>
-     <last <=5 non-empty lines of the lane's final message>
-   ```
-
-   `lane` is the id to bind (`work_state.py carrier --type lane --id <lane>`); stderr also prints it
-   at launch, so bind while the lane runs. `artifact` is what the lane produced, comma-joined:
-   `commits:<base>..<head>(<n>)` beyond its launch HEAD, `pr:<url>` for its branch, and `path:<p>` for
-   each mission line `Artifact: <path>` written during the run; `none` means it produced nothing.
-   `outfile` is the Codex `-o` file or `LANE_RECORD_OUTFILE`. `rc=75` from an implementation lane
-   means its worktree really could not be identified (the message names the candidates) or the proof
-   deferred; a lane that committed in its `--cwd` is never deferred. The artifact is still what you grade. `rc=3` with `AUTH DEAD` is one human
-   `claude /login`. Only a lane the harness cannot track gets kind 2.
-2. **Self-armed, only where no event can exist.** CI, a deploy, a Codex lane started outside the
-   harness, or any process you could not launch tracked: arm ONE event-bound `ScheduleWakeup` sized to
+   **A native lane is request/response.** It runs in the background and its completion notification is
+   the response: when it arrives, read the report, grade by artifact (§Grading a lane), and continue in
+   the same turn. Bind its id at launch, while it runs: `work_state.py carrier --type agent --id
+   <agent id>` (`--type workflow` for a Workflow run).
+2. **Self-armed, only where no event can exist.** CI, a deploy, or any process you could not launch tracked: arm ONE event-bound `ScheduleWakeup` sized to
    that event's p90 (CI p50 5 / p90 12 min; deploy p50 14 / p90 27), prompt = the state-file path.
    This is the event-bound half of §Continuation policy (founder 2026-10-20, repeated 2026-10-24):
    one wake per named external event, never a recurring heartbeat. A fired wake takes ONE snapshot and
@@ -256,7 +228,7 @@ none, bind the PR with Auto-fix so its next event reaches you. No wake is ever a
 | Situation | Wake size |
 |---|---|
 | Linear 429 / any API rate limit | the reset time the response names; else 600 s |
-| Usage cap / weekly limit (spawn-lane 429 `usage_limit_reached`) | the stated reset time |
+| Usage cap / weekly limit | the stated reset time |
 | Prod deploy | p90 ≈ 27 min |
 | An untracked event no session owns (a preview build, an external queue) | 300–600 s, doubling after an empty tick, max 2700 s |
 
@@ -626,11 +598,12 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
 - **Reviews and fix rounds each need an admission (founder, 2026-11-30).** Dispatch no spec review, re-review or
   fix round without an admitted Overseer request carrying a lane cap (`--est-lanes`, or the verdict's
   `--lanes-max`). A build verdict covers no review. A fix round is a lane whose mission acts on review findings: its
-  mission declares `Role: fix` in its first lines, and `spawn-lane.sh --admission <id>` refuses it unless `<id>` is
+  mission declares `Role: fix` in its first lines, and it runs only on
   an admitted `fix` or `review` request, or an admitted `build` whose one fix lane is unspent (founder 2026-12-08,
-  narrowing 2026-11-30: `admit.py lane-check` reads, fails closed; `admit.py lane-claim` records the use in the
-  ledger under its lock just before the model starts, so a lane refused earlier keeps it and one failing later
-  says it is spent). A spec or spec fix round gains nothing from a build. File one with `admit.py
+  narrowing 2026-11-30). The dispatching session runs both checks itself, since nothing runs them for a native
+  lane: `admit.py lane-check --role fix --id <id>` before the dispatch (reads, fails closed; a refusal means no
+  dispatch), then `admit.py lane-claim --role fix --id <id> --lane <agent id>` as soon as the lane has an id,
+  which records the use in the ledger. A spec or spec fix round gains nothing from a build. File one with `admit.py
   request --kind fix …`. Nothing detects a fix round that declares another role, so the manager declares it.
   A re-review of an already reviewed spec runs `stage.py prepare --prior <archived run dir>` (the skill picks
   fix-verify or delta), never a full first review. Every review request states its falsifier cap and its total
@@ -681,9 +654,8 @@ slice.
 Your own carriers are never mined: `work_state.py snapshot` derives them (sessions, lanes, PRs) from
 the bindings, the session index and the lane rows. The survey below is for what the engine cannot
 see. Never read raw session JSONL inline. Dispatch the state miner (`../prompts/state-miner.md`, cheap
-tier) over both session pools — the `claude-sessions` and `codex-sessions` surveys, filtered to the
-project — and read its distilled summary; write the result to `<slug>.state.md`. A program often
-spans both runtimes; skipping a pool because "I'm not in that runtime" is the bug.
+tier) over the `claude-sessions` survey, filtered to the project, and read its distilled summary;
+write the result to `<slug>.state.md`.
 
 Session liveness fields (`status`, `jsonl_age_seconds`, `child_procs`) are the `claude-sessions`
 skill's output contract; read them there.
@@ -694,65 +666,23 @@ turn (nothing to diff). **Cache-diff:** if the survey matches the state file, re
 
 ## Lane runtimes — pick by deliverable, then by human need
 
-A lane goes interactive **only when it needs the human**. Everything else runs prompt-free.
-**Order: Claude headless, then Codex headless, then native (founder ruling 2026-12-16). No step
-blocks on anyone.** Each lane goes to the Claude headless account with the largest pace deficit (the
-elapsed share of the window minus its used percentage), whatever Codex reads; an account at or over
-100% is skipped, and a tie goes to input order. With every Claude account at its limit or unmeasured,
-it goes to plan-included API credits while a pool is usable (below), otherwise to Codex while
-`codex-headroom.sh` reads under 100%. Credits about to expire go first. When the
-headless lane cannot run (Claude logged out, a quota wall, a spawn failure), dispatch native at once
-with `Native-why: headless unavailable (<what failed>)`; never stop to ask for a login.
-`spawn-lane.sh` with no `--runtime` makes this pick (`scripts/lane_pool.py`, deterministic); an
-explicit `--runtime` wins. Claude accounts are read from usage snapshots
-(`~/.claude/run/claude-usage/<account>.json`, seven-day `used_percentage`); a missing, stale (>30 min),
-expired or malformed snapshot is unmeasured, and an unmeasured pool makes the pick fall back to claude
-and say so on stderr. To see the pick by hand, run bare `scripts/lane_pool.py`: it measures live, exactly
-as `spawn-lane.sh` does (`--measurements <file>` picks from an injected document instead).
-A self-contained lane with a document or one-worktree deliverable and no harness state qualifies,
-regardless of its role. The `codex-first-gate` hook denies a native dispatch without one prompt line
-`Native-why: <reason>` (10+ trimmed characters). Reasons: needs harness state, MCP servers or this
-conversation's context; interactive work; a sub-minute lookup. Named agents pinned to a model
-(critic, verifier, security-reviewer) also carry that line. `Native-why` replaces `Codex-no`;
-there is one native escape. Sonnet/haiku mechanical lanes and `Role: spec` authors retain their
-exceptions, unless doing large read-only research/review passes with document-shaped output.
-The gate uses scope and deliverable words as a conservative heuristic, not semantic analysis.
-Every native prompt also ends with the fixed tail in `../prompts/dispatch-tail.md` (leaf, return
-and scratch lines, verbatim), and an untyped dispatch passes `model`. In auto mode
+**Every lane is Claude native (founder, 2026-12-22: "no need to use codex. claude native only").** A lane is
+an `Agent` call, a `Workflow` `agent()` lane, or a `start_session` child. Never dispatch one through
+`spawn-lane.sh`, `codex-dispatch.sh`, `codex exec` or a bare `claude -p`; where a skill or an older
+document names a Codex or headless lane, run that lane natively on the Claude model for its role
+(§Model policy). This replaces the 2026-12-16 lane order. A native dispatch needs no reason line.
+
+Every native prompt ends with the fixed tail in `../prompts/dispatch-tail.md` (leaf, return and
+scratch lines, verbatim), and an untyped dispatch passes `model`. In auto mode
 `agent-prompt-normalizer.py` denies a prompt without them instead of rewriting it, because a
 rewritten input is refused by the classifier as unreviewed (2026-11-22).
-A headless lane needs no reason flag on either runtime (`--claude-reason` is gone); it is not a
-native escape. Pick the runtime by walking these questions in order; the first "yes" wins.
 
-**Security work is pinned to the top tier, whatever runtime the tree picks.** CVE/advisory
-triage, a security patch lane, its reachability or exposure check, security review and
-secret-rotation analysis run on Codex `astra` (`--model frontier`) or Claude `opus`, the Claude
-ceiling (founder, 2026-10-24: "max should be opus 5.5"; this replaces the 10-22 Astra/Fable pin).
-Never sonnet, haiku, luna or sol for these, and never a cheaper fallback when the top tier is slow. A security lane always names `--runtime`: an auto-picked Codex lane drops `--model opus` for the
-class route, which is not the top tier.
+**Security work is pinned to the top tier.** CVE/advisory triage, a security patch lane, its
+reachability or exposure check, security review and secret-rotation analysis run on `opus`, the
+Claude ceiling (founder, 2026-10-24: "max should be opus 5.5"). Never sonnet or haiku for these,
+and never a cheaper fallback when `opus` is slow or capped: a capped security lane waits for the reset.
 
-**Two Claude accounts: let the preferred one carry longer (founder, 2026-11-09).** Headless Claude
-lanes run on the terminal `claude auth login` account; desktop sessions (managers, children) run
-on the desktop login. The preferred account is named only in the private file
-`~/.claude/run/preferred-claude-account`; always prioritize it (its limit ends Saturday, the
-other's Sunday). Work that can be a headless lane goes to one, so the preferred account carries
-longer. `spawn-lane.sh` checks the
-terminal login, warns once on a mismatch (never blocks), and records `account_preferred: true|false`
-in the lane row. A manager never switches accounts itself and never copies the file's content
-into a report, row or ticket; the fix for a mismatch is the human running `claude auth login`.
-The pool pick measures each Claude account separately, but `spawn-lane.sh` has no per-account
-selector: a lane always runs on the terminal login, so a pick naming another account only says so
-on stderr.
-
-**Plan-included API credits are a third pool (founder, 2026-12-14).** Each Max or Ultra plan grants
-monthly API credits to one linked Console organization, and unused credits expire at the renewal.
-`scripts/lane_credits.py` owns them: label, renewal day, per-lane spend cap, and a key held only in the
-macOS Keychain. `lane_pool.py` spends them when every Claude account is at its limit or unmeasured, and ahead
-of everything in the last five days before a renewal. Only an auto-picked lane uses them: an explicit `--runtime claude` or a
-claude-only option runs on the plan login. A credits lane has no claude.ai connectors. Never send
-customer data through one, so name `--runtime` for such a lane. `rc=3` with `CREDITS PARKED` is not a
-human step: the spent pool is skipped until its renewal, so re-spawn the lane. The human's one step per
-organization is `scripts/lane_credits.py add <label> --renews-day <n>`, in their own terminal.
+Pick the lane by walking these questions in order; the first "yes" wins.
 
 1. **Does the work need the human, or is it ongoing?** Grilling, a decision the founder must make, a
    login, password, consent screen or identity-browser capture, or a unit the founder wants to watch and
@@ -760,15 +690,14 @@ organization is `scripts/lane_credits.py add <label> --renews-day <n>`, in their
    (founder, 2026-11-12): a spec review, or a multi-turn build that needs a wake, background tasks, a
    `Workflow`, interactive-OAuth MCPs or many turns. The child is the program's engineering owner,
    not a one-off: it owns what changes and how technically (specs, builds) across many cached turns, and
-   dispatches its own headless and Codex lanes as tracked background Bash. The manager keeps the goal
-   and the map, hands the child its work, and owns bakes, testing, proof and grading across all missions. A headless lane is a root `claude -p` that exits
-   at turn end, losing its wake and its backgrounded work, with no interactive-OAuth MCPs; a child
-   outlives its turns. One-shot document, mining, census and single-ship build lanes stay headless
-   (questions 3-5). From a turn started by a peer message or an automated event, `start_session` only
-   lands a card that waits for a click, so it is never the unattended runtime: start the child in a turn
-   the founder or a user message began; otherwise propose the card and meanwhile run the work as a
-   tracked headless lane. Before starting, handing off or archiving a chip, record its consolidation
-   state ([consolidation.md](consolidation.md) §Before a chip).
+   dispatches its own native lanes. The manager keeps the goal and the map, hands the child its work, and
+   owns bakes, testing, proof and grading across all missions. One-shot document, mining, census and
+   single-ship build work stays in `Agent` lanes (questions 2 and 3). From a turn started by a peer
+   message or an automated event, `start_session` only lands a card that waits for a click, so it is
+   never the unattended runtime: start the child in a turn the founder or a user message began;
+   otherwise propose the card and meanwhile run the work as a native `Agent` lane. Before starting,
+   handing off or archiving a chip, record its consolidation state
+   ([consolidation.md](consolidation.md) §Before a chip).
    **The child keeps ONE notes file (founder, 2026-11-13):** `relay/<slug>/child-notes.md` under the
    program's relay folder (`~/.claude/sessions-to-chips/relay/`), with done, decisions and paths, then
    the four report fields (`Next:`, `Blocked by:`, `Research:`, `Run:`; §Session report contract),
@@ -778,124 +707,32 @@ organization is `scripts/lane_credits.py add <label> --renews-day <n>`, in their
    at the auto-compact window compacts in place: it keeps the warm cache and does not re-pay the fixed
    preamble. It hands off to a fresh child, started from its notes file, only at a phase boundary (for
    example spec merged, then build), with a complete notes file and a different next seam.
-2. **Does it need a desktop-only tool?** Interactive-OAuth MCP (Linear, Supabase, Vercel via the
-   desktop), the PR/session/sidebar tools, or this conversation's accumulated context → **`Agent`
-   subagent inside the manager**, with `Native-why: needs this harness MCP set or conversation context`.
-   Keep it short and read-mostly;
-   its reply lands in YOUR context and is re-paid every turn, so cap the return size.
-3. **Is the deliverable information** (report, verdict, census, research, mining, review,
-   falsifier pass) **with a self-contained prompt?** → **headless lane**:
-   `spawn-lane.sh --mission <file> --class research --model <sonnet|opus>` (sonnet for mining, census
-   and extraction; opus for review, research and falsifiers; on a Codex pick the gate's class route
-   replaces the Claude model). **Codex document lane**:
-   `codex-dispatch.sh <luna|sol> <promptfile> <outfile> [repo]` when the pick is Codex or Claude does not fit (question 5);
-   astra only for one final-gate judgment per spec review. A multi-angle fan-out also uses
-   headless/Codex lanes; native `Workflow agent()` needs `Native-why`.
-4. **Is the deliverable a commit/branch in ONE worktree, from a written spec or mission?** →
-   **headless lane**: `spawn-lane.sh --model opus --class implementation
-   --cwd <worktree>` (no `--runtime`: the pool pick decides; no reason flag) for a spec or implementation lane (§Model policy);
-   `sonnet` only for a mechanical lane. `--class implementation` makes committing nothing exit 3
-   instead of reading as done. Run `scripts/lane_probe.sh <model>` first: rc 1 (refused/capped) →
-   question 5; a dead lane exits 0 with 0 tokens, so the probe never replaces grading by artifact.
-   It commits, never pushes; you grade the diff and push once.
-5. **Claude does not fit, or the pick is Codex?** The probe refused or capped, the Claude account is at its
-   limit, or the pace-deficit pick is Codex → **headless Codex lane**:
-   `spawn-lane.sh --runtime codex --class <class> --cwd <worktree>` (create the worktree first), or a
-   Codex document lane for a report. It commits, never pushes; it cannot use MCP, push or run vitest
-   here: give it typecheck plus a baseline/apply check and run the suite in CI order yourself.
-6. **A handful of reads or one probe** to verify a fact before routing → do it **inline**. That is
+2. **Is the deliverable information** (report, verdict, census, research, mining, review, falsifier
+   pass)? → **`Agent` lane**, or `Workflow` `agent()` lanes for a multi-angle fan-out: `sonnet` for
+   mining, census and extraction, `opus` for review, research judgment and falsifiers. The full detail
+   goes to a file and the lane returns its path plus a short conclusion: the reply lands in YOUR context
+   and is re-paid every turn, so cap the return size in the mission.
+3. **Is the deliverable a commit in ONE worktree, from a written spec or mission?** → **`Agent` lane on
+   `opus`** (§Model policy; `sonnet` only for a mechanical lane), `isolation: "worktree"`. It commits,
+   never pushes; you grade the diff and push once (§Dispatching a native lane).
+4. **A handful of reads or one probe** to verify a fact before routing → do it **inline**. That is
    verification, not implementation; anything that edits code or runs a heavy gate is a lane.
 
 | Runtime | Deliverable | Its context cost to you | Cannot |
 |---|---|---|---|
 | Child session (chip) | human judgment, steered work, ongoing multi-turn work (spec review, builds) | one card + its note | start from a peer/automated turn (card only) |
-| `Agent` subagent | short answer needing desktop MCP or this conversation | its whole reply, every turn | outlive your turn cheaply |
-| Headless Claude lane | report, branch/PR | its completion note | interactive-OAuth MCP, outlive its turn |
-| Codex document lane | report, verdict, census | the slice of the outfile you read | use MCP, push, see this conversation |
-| Headless Codex lane | commits in one worktree | the graded diff | push, run vitest, use MCP |
-| `Workflow agent()` | native exception with `Native-why`; otherwise headless/Codex fan-out | its returned paths | write files from the script itself |
+| `Agent` lane | report, verdict, census; commits in one worktree | its whole reply, every turn | outlive the session that started it, spawn its own lanes |
+| `Workflow` `agent()` | a fan-out of the same | the script's return value | write files from the script itself |
 
-Grade every one by its artifact, never its completion message.
+Grade every one by its artifact, never its completion message (§Grading a lane).
 
-```bash
-~/.claude/scripts/codex-dispatch.sh standard <promptfile> <outfile> <repo>
-```
+**No nested dispatch.** An `Agent` or `Workflow` lane is a leaf: it spawns no sub-agent and no
+Workflow. Only a session (a manager or a child) dispatches lanes. The manager plans and integrates;
+it does not run review panels.
 
-> **Grade this lane by its ARTIFACT before counting it**; exit 0 is not evidence. Invocation
-> flags, the `wc -l` / severity-grep check, and the DEAD vs **BLOCKED-ON-QUOTA** vs REAL
-> classification live in [`docs/codex-lane-contract.md`](../../../../docs/codex-lane-contract.md).
-> Measured 2026-08-02/03: 18 of 52 rollouts hit a quota wall while exiting normally; 20 of 52
-> completed fine, so a dead lane never proves the runtime is down.
-
-Then read a **slice** of `<outfile>`. Codex starts **cold**: a lane that needs accumulated
-conversation, harness state, or MCP servers stays on Claude. Do not route through a Claude
-subagent that only shells out to Codex; that charges the window you are sparing.
-
-### Which runtime a SHIPPABLE lane gets
-
-`spawn-lane.sh` with no `--runtime` picks codex while it has room, else the Claude account with the
-largest pace deficit, and falls back to claude when nothing is measured; a claude-only option passed for that lane (`--worktree`,
-`--mcp-config`, `--mode`, `--max-turns`, `--max-budget-usd`) pins claude, says so on stderr and lands in
-the decision log (`~/.claude/analytics/lane-runtime.jsonl`, one row per runtime decision).
-`LANE_MCP_CONFIG` never pins: it rides a claude lane and is ignored on a codex lane. Name a Codex lane
-explicitly with `--runtime codex --class <task-class>` (default `standard`). A Codex lane consults
-the central headroom gate even with an explicit `--model` override, and applies the class effort.
-Claude leads user interaction, task acceptance, and integration; both runtimes' lanes run through
-harness-tracked background Bash. Codex is a separate billing pool, so it takes the lanes Claude does
-not fit (question 5 above). For a Codex lane the seam is narrower than "it ships":
-
-**A Codex lane commits; it does not push.** Egress is open by default (founder, 2026-12-06), so a
-lane can install a package or call a vendor API. Push is refused at git: the launcher sets
-`GIT_CONFIG_PARAMETERS` so every network push URL rewrites to a scheme with no transport, and
-`git push` dies inside the lane. It is a guard, not a wall, so the manager still grades what landed
-and pushes after grading. `--no-network` closes egress for a lane that must stay offline.
-
-**Keep a lane on Claude when it needs** MCP servers (the launcher refuses a supplied
-`--mcp-config` rather than dropping it; the normal Codex profile stays loaded), a permission mode
-other than the sandbox the script sets, accumulated conversation, or interactive judgment.
-
-**The launcher handles two contracts:** every commit carries a `Session-Id:` trailer (it mints a
-lane key and states the requirement in the mission), and the lane writes an `-o` outfile so a
-caller can tell DEAD from BLOCKED-ON-QUOTA.
-
-**Repo hooks are a preflight condition, not parity.** A repo's `post-checkout`/`post-merge` hooks
-may write under `$HOME` (keel's run `wire-skills.sh`), which a Codex lane cannot write, and may
-swallow the failure with `|| true`. Check what a repo's hooks touch before assuming a Codex lane
-reproduces a Claude lane's side effects.
-
-Why a Codex lane can commit at all: `codex-dispatch.sh` isolates `$HOME` to strip the preamble
-(~30% off input), which also strips git identity and ssh keys; that is right for a read-only
-document lane. `--runtime codex` does not use that wrapper, so a shipping lane pays the full
-preamble. Raw `codex exec -s workspace-write` still cannot commit: the sandbox excludes `.git`,
-and the lane dies on `fatal: Unable to create .../.git/index.lock: Operation not permitted`.
-`spawn-lane.sh` grants both git dirs as writable roots, which fixes it.
-
-**That grant is a real widening; never describe it as bounded to one worktree.** The common git
-dir carries every local and remote-tracking ref, the stash, the object database, shared config,
-and metadata for every linked worktree. It is also a persistence path: a lane can point
-`core.hooksPath` at a hook it placed there, so a later git command in the parent or a sibling
-worktree runs lane-authored code outside the sandbox. What bounds the blast radius is that **the
-lane should not push**: damage stays local and is recovered by discarding the worktree and resetting
-refs. Until 2026-12-06 egress was denied, which removed push outright. Since the founder opened
-network for Codex lanes, push is GUARDED instead: the launcher's `GIT_CONFIG_PARAMETERS` rewrite
-stops an accidental `git push`, but a lane that writes an explicit `pushurl` into the shared config,
-or unsets the variable, can still push with the operator's credentials. Grade every Codex lane's
-refs, local and remote, before trusting it; use `--no-network` when that risk is not worth it.
-
-**Stdin discipline binds both runtimes.** `codex exec` with an inherited pipe hangs on
-`Reading additional input from stdin` and never runs the mission. `spawn-lane.sh` detaches stdin on
-both paths; a hand-rolled `codex exec` must too.
-
-**A headless lane is a ROOT session; give it one fresh bounded lifecycle phase.** The
-no-nested-dispatch rule binds Agent-tool subagents, not lanes, but a phase lane still follows
-finite review and proof budgets. The manager plans and integrates; it does not run review panels.
-
-**MCP tiers differ by substrate.** A Task subagent inherits the desktop MCP set (interactive OAuth
-included). A headless lane gets only static-credential MCPs that the spawn wrapper attaches;
-interactive-OAuth MCPs do not load in `-p` mode, so a lane that needs a tracker gets it via
-`--mcp-config` with an API-key header. A desktop-MCP-only operation (a tracker write, a PR or
-session tool) the manager does itself; that never extends to writing a spec or a diff.
-Missions stay self-contained regardless: MCP is for depth, not for the brief.
+**Missions are self-contained.** A fresh lane starts cold: give it the paths, SHAs, decisions and the
+artifact, never "as discussed". Tracker writes and the PR, session and sidebar tools are the
+manager's own; that never extends to writing a spec or a diff.
 
 ## Transport, continuation, and the human
 
@@ -1139,13 +976,11 @@ exception and needs a reason (a true data or ordering dependency).
 - **The whole map's frontier, every wake (founder 2026-11-26), less what §Scope steward holds.** Enumerate every unblocked node on the
   map (`work_state.py snapshot`: `frontier` plus READY_NOT_DISPATCHED), not just the seam you last
   touched, and dispatch every one in that turn's ONE message: a chip session (`start_session`) for
-  ongoing or human-judged work, else a headless lane on the pool usage picks (`spawn-lane.sh` without
-  `--runtime`, so `lane_pool.py` chooses a Claude account by pace deficit first, then Codex). A node is unblocked when
+  ongoing or human-judged work, else a native `Agent` lane (§Lane runtimes). A node is unblocked when
   its inputs are settled and no other live lane writes its files. A frontier node you leave undispatched
   gets a `Hold:` line in `## AT-WAKE` naming the dependency it waits on (§AT-WAKE); a frontier node with
   neither a dispatch nor a `Hold:` is the defect this rule exists to catch.
-- **No Codex fan-out cap:** the provider's quota wall is the only limit (founder ruling 2026-11-04).
-  Keep one writer per file set; a lane that would touch another live lane's files waits or stacks on its branch.
+- **No fan-out cap, one writer per file set.** The usage limit is the only ceiling; a lane that would touch another live lane's files waits or stacks on its branch.
 - **A blocker blocks only its dependents.** Stack on the unmerged branch (§Autonomous stretches),
   dispatch the next spec lane while the last spec reviews, run research beside implementation, and grill
   open decisions while lanes run.
@@ -1153,8 +988,8 @@ exception and needs a reason (a true data or ordering dependency).
   from the reviewed spec's `## Ships` table, not from memory; ships typed `none` dispatch
   concurrently.
 - **Probe wave before build.** File every Unknowns row of the spec review as a read-only, time-boxed
-  probe ticket and dispatch all of them in one message: Codex `luna` document lanes through the gate
-  first, a `sonnet`/`haiku` lane as the fallback, never `opus`. A review holds at most 3 probes unless
+  probe ticket and dispatch all of them in one message: `sonnet`/`haiku` `Agent`
+  lanes, never `opus`. A review holds at most 3 probes unless
   its report states `probe cap override: <reason>`. At
   standard/critical a build ticket on a probed seam is blocked by its probe; at light the probe is
   advisory. Probe results amend the spec once (a fix-verify re-review), then build dispatches.
@@ -1245,7 +1080,7 @@ for, polls or checks a deploy. `bake: none:docs-only` is automatic only under th
 (`work_state.py bake-exempt`); any other `none` needs a reason.
 
 **Bake carriers are pre-authorized (founder, 2026-11-03).** At merge the manager starts the bake
-carrier without asking: a headless sonnet/medium lane (`spawn-lane.sh --runtime claude --model sonnet`), which needs no click; a
+carrier without asking: a native sonnet/medium `Agent` lane, which needs no click; a
 `start_session` chip only on an operator-present turn when the bake needs an interactive surface
 (recorded as a `card` carrier until its session id is bound). Scope: read-only probes plus drives on
 the project's test org, no merges, no prod writes, human-gated steps as kits. The verdict is a comment
@@ -1277,9 +1112,8 @@ There is no default wake cadence.
 
 ## Grading a lane
 
-- **Start from the `LANE RESULT` block, then grade the artifact.** A headless lane's completion
-  notification ends with it (§Every dispatch has a wake); `rc` and the final lines are the claim, the
-  artifact is the evidence.
+- **Start from the lane's completion report, then grade the artifact.** The report
+  (§Every dispatch has a wake) is the claim; the artifact is the evidence.
 - **Grade by ARTIFACT, never by the completion envelope.** Before marking a lane done, check the
   objective thing it was asked to produce: commits on the branch, the named file, the row. A green
   `subtype:"success"` over **zero commits** is a dead lane (observed: exit 1 on an API 429 after 66
@@ -1301,22 +1135,9 @@ There is no default wake cadence.
 
 Declare the finite review protocol, lane manifest, and stop condition before dispatching reviewers.
 
-For native Codex collaboration calls, every review activation carries the same machine-readable
-protocol block in its `message`. Declare the complete finite manifest up front; a slot is unique
-within the protocol and is launched at most once.
-
-```text
-[review-protocol:v1]
-protocol_id=<stable task-scoped id>
-stage=primary|investigator|falsifier|security|closure
-artifact_paths=<comma-separated paths relative to cwd>
-manifest=primary:<slot>,falsifier:<slot>,closure:<slot>
-manifest_slot=<the unique slot launched by this call>
-```
-
-List every allowed slot in `manifest`, repeating a stage for multiple slots. Use explicit artifact
-files, never a whole-repository fingerprint. `send_message` and `interrupt_agent` stay available
-for corrections and stopping work. Legacy unmarked calls are valid but get no protocol-state assessment.
+Declare the complete finite manifest up front, listing every allowed slot by stage (primary,
+investigator, falsifier, security, closure) with its explicit artifact files, never a whole-repository
+fingerprint. A slot is unique within the protocol and is launched at most once.
 
 The whole manifest is mode-bounded: `moderate` permits at most **two total activations** (one
 primary, one changed-seam closure); `critical` permits at most **five total activations** (up to
@@ -1358,44 +1179,36 @@ Verify the source of truth; never infer from secondary signals.
 Stale, contradicted, or absent input → STOP and re-verify. Never state a routing claim from
 incomplete data.
 
-## Spawning a headless lane
+## Dispatching a native lane
 
-`~/.claude/scripts/spawn-lane.sh` is the lane verb (a symlink that `wire-skills.sh` keeps pointing
-at this skill's `scripts/spawn-lane.sh`). The operator allowlists that path once; a session may not
-invoke `--permission-mode bypassPermissions` directly. Each rule below was earned by a real failure:
+Each rule below was earned by a real failure:
 
-- An implementation lane with a scriptable check passes `--proof <command> <args...>` last; a proof is targeted evidence and never replaces a bake.
-- **Repo lane hook.** `<lane-cwd>/.claude/lane-env.sh` is sourced under the spawner's
-  `set -euo pipefail` AFTER the runtime is chosen, with `$RUNTIME` in scope; it may export
-  `LANE_MCP_CONFIG` (passed to a Claude lane as `--mcp-config`; ignored, with a stderr line, on a codex
-  lane, and never a reason to pick claude). The file must be TRACKED, because a worktree lane sees only tracked files.
-- **Never pipe the spawn; detach stdin.** `spawn-lane.sh … | tail` can exit 0 with 0 bytes and zero
-  work done. `claude -p --output-format json` ALWAYS emits a final JSON blob, so **empty output plus
-  exit 0 proves the lane never ran.**
-- **Chunk by lifecycle phase.** Background Bash has a runtime cap; a whole-feature marathon gets
-  killed or piles up context. Use one fresh bounded task for each of `define`, `build`, and
-  `verify-release`; each resumes from branch artifacts and the proof-obligation ledger.
-- **`--worktree` on first spawn only; `--cwd <existing-worktree>` on every continuation.** A second
-  `--worktree` collides with the locked one.
-- **Verify remotely.** After every lane exit run `git ls-remote --heads origin <branch>`;
+- **Chunk by lifecycle phase.** A whole-feature marathon piles up context or dies halfway. Use one
+  fresh bounded task for each of `define`, `build`, and `verify-release`; each resumes from branch
+  artifacts and the proof-obligation ledger.
+- **One worktree per committing lane.** Dispatch it with `isolation: "worktree"`; the mission's first step
+  fetches and creates the named branch off fresh `origin/main` (or the branch it stacks on), then runs
+  the repo's worktree setup verb. A worktree-isolated session's native lanes inherit its git pin and are
+  refused git in a sibling worktree (2026-12-16), so do not hand a lane a path outside its own.
+- **Continue a lane, never re-create it.** `SendMessage` the same agent id: it keeps its context and its
+  worktree. When the agent is gone, a fresh lane starts from the lane's pushed or local branch.
+- **Verify remotely.** After you push a graded lane, run `git ls-remote --heads origin <branch>`;
   committed-but-unpushed looks successful and is a stall.
-- **Verify the substrate BEFORE dispatch.** Before spawning a verify lane against a staging or
+- **Verify the substrate BEFORE dispatch.** Before starting a verify lane against a staging or
   deployed target, confirm that environment carries the SHA: `git -C <env-worktree> rev-parse HEAD`,
   or `git branch --contains <sha>` on the deploy branch. Finding "not deployed yet" inside the lane
   wastes an activation (observed: a verify lane returned "no staging worktree is at `<sha>`" and a
   second lane went to find where staging was). This is the pre-dispatch counterpart of *Verify
   remotely*; the same check on the resume path is `merge-and-retire.md` §Post-merge proof.
 - **Only the `verify-release` phase runs the project gate, exactly once.** Define and build lanes
-  run targeted checks. A headless verifier runs the gate synchronously within its budget or stops
+  run targeted checks. A verify lane runs the gate synchronously within its budget or stops
   with the command artifact; it never backgrounds the gate and waits for a notification.
 - **Deletability claims are HYPOTHESES.** Teardown missions say: grep-verify call sites, and "if
   verification shows the code isn't dead, STOP and report; never weaken a test to make deletion pass."
 - **Mission content:** goal one-liner · issue ref with acceptance criteria · owned paths and
   DO-NOT-TOUCH · one lifecycle phase · mode and proof-obligation ledger · artifact to grade ·
-  `stacked_on:` edge · "NEVER merge to a protected branch, deploy, or touch prod" · "on a 2nd
-  identical tool denial, print `BLOCKED_ON_CLASSIFIER` and stop" · "final reply = one JSON status
-  object". Fresh `--session-id`; scrub `CLAUDE_SESSION_ID`/`CLAUDE_CODE_ENTRYPOINT` from the child
-  env. Keep global hooks in the child.
+  `stacked_on:` edge · "commit, never push" · "NEVER merge to a protected branch, deploy, or touch
+  prod" · "on a 2nd identical tool denial, print `BLOCKED_ON_CLASSIFIER` and stop" · the fixed tail.
 
 Interactive lanes (human-driven only) use `../prompts/session-template.md` and
 `../prompts/loop-directive.md`. A new interactive lane's prompt stays lean (≤~900 chars): GOAL /
@@ -1431,12 +1244,10 @@ scoped to the touched area (an `Agent` lane) to answer it. Every build lane's mi
 build-start owner check and the 3rd-fix trigger from `lifecycle.md` Phase 2.
 
 Who may author what: §Model policy. Per-lane model and effort: `../prompts/model-routing.md`.
-Every dispatch names its model and effort on purpose. Spec and implementation lanes are `opus` or
-Codex by policy; ad-hoc mechanical delegation (mining, census, verification, grading) defaults to
+Every dispatch names its model and effort on purpose. Spec and implementation lanes are `opus`
+by policy; ad-hoc mechanical delegation (mining, census, verification, grading) defaults to
 **sonnet** or haiku, and `opus` there needs a one-line justification; the deep
-verify/judge/adversarial bucket is `opus` (the Claude ceiling) or Codex's bounded
-`adjudication`/`security` class at high effort. `codex-headroom.sh --route` owns the Codex model
-id; never restate it here.
+verify/judge/adversarial bucket is `opus`, the Claude ceiling.
 
 ## Session report contract
 
@@ -1472,7 +1283,7 @@ routing: [`docs/skill-memory.md`](../../../../docs/skill-memory.md)): operator-p
 ## Anti-patterns
 
 - ❌ Writing a spec or code, running installs, or running review panels in the manager, or handing
-  a spec or diff to a sonnet/haiku lane. Push them into an opus or Codex lane (§Model policy).
+  a spec or diff to a sonnet/haiku lane. Push them into an `opus` lane (§Model policy).
 - ❌ Reasoning machine-wide: counting foreign programs' sessions, nudging lanes you did not start or
   adopt, or running without a manifest (unregistered claims manufacture the
   collisions the protocol prevents).
@@ -1485,8 +1296,8 @@ routing: [`docs/skill-memory.md`](../../../../docs/skill-memory.md)): operator-p
 - ❌ Polling wakes against a human-only gate, or a lane parking on "waiting for PR #N" when it could
   stack on #N and build now.
 - ❌ Starting a child session from an automated turn and calling the work autonomous. It lands as a
-  card that needs a human click; unattended work goes to a headless lane.
-- ❌ Piping a lane spawn, or one monolithic spec→implement lane that the runtime cap kills.
+  card that needs a human click; unattended work goes to a native `Agent` lane.
+- ❌ One monolithic spec→implement lane that the runtime cap kills.
 - ❌ Blind-retrying through a safety-classifier or model-outage window. The 2nd identical denial ends the lane.
 - ❌ Opening a PR, or retiring a lane, while proof obligations are non-terminal or lack an owned
   deferral (`merge-and-retire.md`).

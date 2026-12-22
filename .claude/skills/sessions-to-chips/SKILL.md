@@ -1,7 +1,7 @@
 ---
 license: MIT
 name: sessions-to-chips
-description: Start and run managers. A manager is one standalone "[Manager] <title>" session that owns ONE program (a goal) and drives it through child sessions, headless lanes and Codex lanes, never implementing itself. Three entry modes. New manager - the human names a goal ("orchestrate", "start a manager", "drive this program", "run 3+ parallel sessions toward one target", a big autonomous project). Resume / mine - any resume, account switch or "mine" request runs scripts/mine_all.py once: every account's sessions, every transcript of each session chain, per-program checkpoints, handoffs, then child ledgers, decisions and worktree sweeps, gated by a completeness receipt, then ONE message per manager; a program with no manager here is put to the human, never started unasked (also mine-only audits, read-only). Wrap-up - checkpoint every manager before an account switch or usage cap. Shared by all: the Manager contract (program state, collisions, lane runtimes, spawn-lane.sh, advance tick, grading, reviews, merge-and-retire) and session hygiene. Starting sessions needs explicit authorization; read context only via permitted interfaces.
+description: Start and run managers. A manager is one standalone "[Manager] <title>" session that owns ONE program (a goal) and drives it through child sessions and native lanes, never implementing itself. Three entry modes. New manager - the human names a goal ("orchestrate", "start a manager", "drive this program", "run 3+ parallel sessions toward one target", a big autonomous project). Resume / mine - any resume, account switch or "mine" request runs scripts/mine_all.py once: every account's sessions, every transcript of each session chain, per-program checkpoints, handoffs, then child ledgers, decisions and worktree sweeps, gated by a completeness receipt, then ONE message per manager; a program with no manager here is put to the human, never started unasked (also mine-only audits, read-only). Wrap-up - checkpoint every manager before an account switch or usage cap. Shared by all: the Manager contract (program state, collisions, lane runtimes, advance tick, grading, reviews, merge-and-retire) and session hygiene. Starting sessions needs explicit authorization; read context only via permitted interfaces.
 ---
 
 # sessions-to-chips — managers
@@ -37,7 +37,7 @@ cannot start sessions (Codex CLI, a headless lane), the current root is the mana
 contract in place (`references/codex-runtime.md`).
 
 **Model policy.** Managers run Sonnet 5.6 at medium effort and only read, verify and dispatch;
-specs and all implementation come from Opus 5.6 lanes or Codex lanes, never from the manager
+specs and all implementation come from Opus 5.6 lanes, never from the manager
 (manager-contract.md §Model policy).
 
 Start it with `mcp__ccd_session__start_session` (`spawn_task` only where that is all the host
@@ -48,7 +48,7 @@ offers). Measured failures (2026-10-14) behind each argument:
   checkout can't be moved to top level"), and archiving either session drags the other's children
   along. Recovery is archive plus re-dispatch.
 - **`model: sonnet`, `effort: medium`.** Managers only read, verify and dispatch. A manager's
-  spec and implementation children start on opus (or run as Codex lanes); only mechanical
+  spec and implementation children start on opus; only mechanical
   children get sonnet/medium.
 - **No `initiation: "user_asked"` from an automated turn.** A Workflow completion or another
   session's note is not the user speaking, and the app refuses the start. Use `own_initiative`

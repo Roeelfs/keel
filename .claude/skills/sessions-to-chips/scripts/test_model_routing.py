@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Lanes are Claude native only (founder, 2026-12-22): the dispatch guidance names no other runtime."""
 import re
 import unittest
 from pathlib import Path
@@ -10,137 +11,74 @@ SKILL = "\n".join(
     (SKILL_DIR / rel).read_text() for rel in ("SKILL.md", "references/manager-contract.md")
 )
 ROUTING = (SKILL_DIR / "prompts" / "model-routing.md").read_text()
-SOL_LANE = (SKILL_DIR / "prompts" / "sol-judgment-lane.md").read_text()
+JUDGMENT = (SKILL_DIR / "prompts" / "judgment-lane.md").read_text()
+TEMPLATE = (SKILL_DIR / "prompts" / "session-template.md").read_text()
 
-# The Codex model + effort ladder is single-sourced in codex-headroom.sh's case statement
-# ("THIS CASE STATEMENT IS THE ONE ROUTE TABLE"). These three docs used to restate that
-# table's rows; they must now only name the CLASS a reader passes to `--route <class>`.
-RESTATED_GEN6_ID = re.compile(r"gpt-6(?:\.\d+)?-(?:sol|astra|luna)")
+FOREIGN_LANE = re.compile(
+    r"codex-dispatch|codex-headroom|spawn-lane|codex exec|Native-why|gpt-6(?:\.\d+)?-(?:sol|astra|luna)"
+    r"|\b(?:astra|sol|luna)\b|\bCodex (?:lane|class)|headless lane",
+    re.IGNORECASE,
+)
+# The contract's one ban names what it bans; SKILL.md names the hosts that cannot start sessions.
+BAN = re.compile(r"\*\*Every lane is Claude native.*?\n\n", re.DOTALL)
+HOSTS = "(Codex CLI, a headless lane)"
+
+
+def foreign(text):
+    return FOREIGN_LANE.findall(BAN.sub("", text).replace(HOSTS, ""))
+
+
+def row(purpose):
+    return next(line for line in ROUTING.splitlines() if line.startswith(f"| {purpose} |"))
 
 
 class ModelRoutingContractTests(unittest.TestCase):
-    def test_long_lived_codex_root_points_at_the_gate(self):
-        self.assertIn("Long-lived Codex root", SKILL)
-        self.assertIn("codex-headroom.sh --route standard", SKILL)
-        self.assertIn(
-            "| Manager (long-lived Codex root) | n/a | n/a | standard |",
-            ROUTING,
-        )
+    def test_dispatch_guidance_names_no_foreign_lane(self):
+        for doc, name in ((SKILL, "SKILL+contract"), (ROUTING, "model-routing.md"),
+                          (JUDGMENT, "judgment-lane.md"), (TEMPLATE, "session-template.md")):
+            self.assertEqual(foreign(doc), [], name)
 
-    def test_sol_is_a_bounded_judgment_escalation(self):
-        self.assertIn("Sol-high escalation", SKILL)
-        self.assertIn("fresh, bounded", SKILL)
-        self.assertIn("Return the decision artifact to the Sol-medium root", SKILL)
+    def test_negative_control_the_foreign_lane_check_fires(self):
+        for poison in ("run codex-dispatch.sh standard", "a tracked headless lane", "| x | gpt-6-sol |",
+                       "use a Codex lane", "Astra decides", "spawn-lane.sh --runtime claude"):
+            self.assertTrue(foreign(ROUTING + "\n" + poison), poison)
 
-    def test_representative_codex_lane_asks_the_gate_not_a_hardcoded_tier(self):
-        self.assertIn(
-            "~/.claude/scripts/codex-dispatch.sh standard <promptfile> <outfile> <repo>",
-            SKILL,
-        )
-        self.assertNotIn("-m gpt-6-sol", SKILL)
-        self.assertNotIn("model_reasoning_effort=medium", SKILL)
-        self.assertNotIn("| Manager | Opus | standard |", ROUTING)
+    def test_the_contract_states_the_ban_exactly_once(self):
+        self.assertEqual(len(BAN.findall(SKILL)), 1)
 
-    def test_bounded_children_keep_minimal_history(self):
-        self.assertIn('`fork_turns: "none"`', ROUTING)
-
-    def test_procedural_worker_is_mining_class_not_standard(self):
-        row = next(
-            line for line in ROUTING.splitlines()
-            if line.startswith("| Procedural worker: deterministic command pass |")
-        )
-        self.assertIn("mining", row)
-        self.assertNotIn("standard", row)
-
-    def test_native_children_use_the_mining_class(self):
-        for role in ("State miner", "Procedural worker", "Doc writer / file search"):
-            row = next(line for line in ROUTING.splitlines() if line.startswith(f"| {role} |"))
-            self.assertIn("mining", row, role)
-
-    def test_routine_planning_and_refactors_stay_on_standard(self):
+    def test_authored_and_security_work_is_opus(self):
         for purpose in (
             "Define: spec + moderate proof ledger",
+            "Define: unresolved security/irreversible dispute",
             "Build: implementation + targeted tests",
-            "Verify-release: finite execution",
-            "Soak ESCALATE investigation",
             "Refactor (API change)",
-            "Migration risk review",
+            "Migration writing",
+            "Hard RCA / critical-path debugging",
+            "Security review",
+            "Boundary / security / adversarial",
         ):
-            row = next(line for line in ROUTING.splitlines() if line.startswith(f"| {purpose} |"))
-            self.assertIn("standard", row, purpose)
+            self.assertIn("| Opus |", row(purpose), purpose)
 
-    def test_diagnosis_defaults_to_standard_and_security_class_is_explicit(self):
-        self.assertIn(
-            "| Failure-cluster diagnostician | Sonnet | standard |",
-            ROUTING,
-        )
-        self.assertIn(
-            "| Boundary / security / adversarial | Opus 5.6 + Codex astra | security |",
-            ROUTING,
-        )
+    def test_mechanical_work_is_haiku(self):
+        for purpose in ("Procedural worker: deterministic command pass", "Mining / surveys / parsing",
+                        "State miner", "Procedural worker", "Doc writer / file search"):
+            self.assertIn("| Haiku", row(purpose), purpose)
 
-    def test_review_uses_the_security_class_only_for_named_critical_dispute(self):
-        self.assertIn(
-            "| Define: one critical coverage review | Sonnet | think | standard |",
-            ROUTING,
-        )
-        self.assertIn(
-            "| Define: unresolved security/irreversible dispute | Opus + Codex | think harder | security |",
-            ROUTING,
-        )
-        self.assertNotIn("| /spec-test-plan | Opus", ROUTING)
+    def test_review_and_verification_is_sonnet(self):
+        for purpose in ("Define: one critical coverage review", "Verify-release: finite execution",
+                        "Soak ESCALATE investigation", "Migration risk review", "Topical reviewers",
+                        "Coverage verifier", "Failure-cluster diagnostician"):
+            self.assertIn("| Sonnet |", row(purpose), purpose)
 
-    def test_docs_point_at_the_gate_as_the_route_table_owner(self):
-        for doc, name in ((SKILL, "SKILL.md"), (ROUTING, "model-routing.md"), (SOL_LANE, "sol-judgment-lane.md")):
-            self.assertIn("codex-headroom.sh", doc, name)
-        self.assertIn("--route", SKILL)
-        self.assertIn("--route <class>", ROUTING)
-        self.assertIn("--route <class>", SOL_LANE)
-        self.assertIn("the one route table", ROUTING)
-
-    def test_no_restated_gen6_model_id_remains_outside_the_owner(self):
-        # codex-runtime.md's fixed procedural-worker `model: "gpt-6-luna"` call is a single
-        # concrete spawn_agent parameter, not a restated purpose->model/effort TABLE, and is
-        # intentionally out of this lane's scope — these three docs held the actual tables.
-        for doc, name in ((SKILL, "SKILL.md"), (ROUTING, "model-routing.md"), (SOL_LANE, "sol-judgment-lane.md")):
-            self.assertEqual(RESTATED_GEN6_ID.findall(doc), [], f"{name} must not restate a gen-6 id — ask the gate by class")
-
-    def test_judgment_document_dispatch_honors_central_gate(self):
-        self.assertIn("codex-dispatch.sh <judgment-class>", SOL_LANE)
-        self.assertIn("unknown-cap routes dispatch", SOL_LANE)
-        self.assertIn("weekly refusal threshold remains 99%", SOL_LANE)
-        self.assertNotIn("codex exec --", SOL_LANE)
-        self.assertNotIn("90%", SOL_LANE)
-        self.assertNotIn("2x pace", SOL_LANE)
-
-    def test_negative_control_the_restated_id_check_actually_fires(self):
-        """Sanity-control: prove assertNotIn above is not vacuously true on this corpus."""
-        poisoned = ROUTING + "\n| Regression check | Sonnet | gpt-6-sol |\n"
-        with self.assertRaises(AssertionError):
-            self.assertNotIn("gpt-6-sol", poisoned)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class SolJudgmentLaneTests(unittest.TestCase):
-    """Sol is bounded by SHAPE, not by frequency — the distinction the burn data forced."""
-
-    def test_sol_lane_contract_exists_and_is_referenced(self):
-        skill_dir = Path(__file__).resolve().parents[1]
-        lane = (skill_dir / "prompts" / "sol-judgment-lane.md").read_text()
-        for text in (
-            "One question · fresh context · one document · stop",
-            "research-as-retrieval is Sol-medium",
-            "codex-dispatch.sh <judgment-class> <promptfile> <outfile> <repo>",
-            "You are a leaf agent",
-        ):
-            self.assertIn(text, lane)
-        routing = (skill_dir / "prompts" / "model-routing.md").read_text()
-        self.assertIn("prompts/sol-judgment-lane.md", routing,
-                      "rule 10 must point at the mission contract")
-        self.assertIn("The bound is the SHAPE, not the frequency", routing)
+    def test_judgment_is_a_fresh_bounded_lane(self):
+        self.assertIn("fresh, bounded `opus` lane", SKILL)
+        self.assertIn("Return the decision artifact to the manager", SKILL)
+        for text in ("One question · fresh context · one document · stop",
+                     "research-as-retrieval is Sonnet", "You are a leaf agent"):
+            self.assertIn(text, JUDGMENT)
+        for doc in (SKILL, ROUTING):
+            self.assertIn("prompts/judgment-lane.md", doc)
+        self.assertIn("The bound is the SHAPE, not the frequency", ROUTING)
 
 
 if __name__ == "__main__":

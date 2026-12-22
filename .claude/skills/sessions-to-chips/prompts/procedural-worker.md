@@ -1,8 +1,8 @@
-# Native Codex procedural worker
+# Procedural worker
 
 Use one fresh worker for one deterministic command pass when inline execution would require process continuation, retain large raw output, or run the full project gate. Do not spawn one worker per command.
 
-The caller uses native `spawn_agent` with `model: "gpt-6-luna"`, `reasoning_effort: "low"`, and `fork_turns: "none"`.
+The caller uses a native `Agent` with `model: "haiku"` (`sonnet` when the output needs reading) and a fresh context, never a fork. A Codex-hosted root uses the call in `../references/codex-runtime.md` instead.
 
 ## Mission contract
 

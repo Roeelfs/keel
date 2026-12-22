@@ -30,12 +30,12 @@ Phase artifact:
 - verify-release: terminal ledger + one project gate result + release/blocker evidence
 
 Constraints:
-- Model policy (manager contract §Model policy): a define or build task runs on opus (or is a Codex lane); verify-release execution may run on sonnet. Managers run on sonnet and never write this task's spec or code themselves.
+- Model policy (manager contract §Model policy): a define or build task runs on opus; verify-release execution may run on sonnet. Managers run on sonnet and never write this task's spec or code themselves.
 - Read durable artifacts, not prior transcripts.
 - Commit with project conventions and a real session/lane identifier.
 - Do not merge/deploy/prod-mutate without the project's explicit authorization.
 - Do not poll CI/deploy or repeat a third identical failure.
-- An unknown is a research lane you dispatch now (headless or Codex, tracked background Bash), never a stop; a blocker you cannot clear is named with its owner.
+- An unknown is a research lane you dispatch now (a native `Agent`, in the background), never a stop; a blocker you cannot clear is named with its owner.
 - Keep ~/.claude/sessions-to-chips/relay/<slug>/child-notes.md current every turn: done, decisions, paths, then Next, Blocked by, Research, Run.
 - Final reply: phase, branch HEAD, artifacts, obligations, checks, changed seams, last verified fact, then four labelled fields: Next (how to proceed), Blocked by (exact blocker + owner, or none), Research (lanes dispatched for the unknowns, and when/how each reports back, or none), Run (ready-to-run commands, each in its own fenced block, plus the instructions that finish this task).
 
