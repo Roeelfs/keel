@@ -59,6 +59,12 @@ def plan(tier, g=None, add=(), drop=(), reasons=None, m=MANIFEST, **scope):
     return run_dir.plan_lanes(m, tier, g or GATES_OFF, {"add": list(add), "drop": list(drop), "reasons": reasons or {}}, scope or None)
 
 
+ABOUT = ("### What this spec is about\n"
+         "- What it is: a cap on how many widgets one customer can store.\n"
+         "- Who it is for: customers who import widgets in bulk.\n"
+         "- What changes when built: an import over the cap is refused with a clear message.\n\n")
+
+
 class LanePlanTests(unittest.TestCase):
     def test_tier_default_sets_and_gate_lanes(self):
         p, errs = plan("standard", gates(security="adds authz"))
@@ -665,7 +671,7 @@ class BatchingTests(unittest.TestCase):
 
 
     def _report(self, extra=""):
-        return ("## Spec Review - Final Report\n\n### Falsifier wave: 2 dispatched over 2 CRITICAL/MAJOR — 1 REFUTED, 1 SURVIVES.\n\n"
+        return ("## Spec Review - Final Report\n\n" + ABOUT + "### Falsifier wave: 2 dispatched over 2 CRITICAL/MAJOR — 1 REFUTED, 1 SURVIVES.\n\n"
                 "### Lane manifest\n| edge-case-miner | run | x |\n| security-miner | SKIPPED (gate: no authz surface) | - |\n| frontier-judge | run | x |\n\n"
                 "### Edge Cases\n| EC-ID | E | B | Spec Coverage | R | Severity |\n|---|---|---|---|---|---|\n"
                 "| EC-1 | w | m | MISSING | fix | CRITICAL | SURVIVES\n\n"
@@ -697,7 +703,7 @@ class BatchingTests(unittest.TestCase):
                    "findings": [{"id": "S1-1", "severity": "ELEVATE", "title": "t"}],
                    "research_handoffs": [{"id": "S1-H1", "question": "q"}]}
             (run / "envelopes" / "system1-elevation.json").write_text(json.dumps(env))
-            body = ("## Spec Review - Final Report\n\n### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n\n"
+            body = ("## Spec Review - Final Report\n\n" + ABOUT + "### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n\n"
                     "### Lane manifest\n| system1-elevation | run | x |\n| frontier-judge | run | x |\n\n"
                     "### System 1 Intelligence\n- [S1-1] [ELEVATE] x\n- [S1-H1] q\n\n" + "### Cut from this spec\n- bulk import -> dropped\n\n" + "x" * 400)
             flags = ["--run", str(run), "--lanes", "system1-elevation,frontier-judge", "--manifest", "system1-elevation,frontier-judge", "--skipped", ""]

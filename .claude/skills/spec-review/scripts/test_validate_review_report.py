@@ -13,6 +13,11 @@ import validate_review_report as vrr  # noqa: E402
 PASSING_REPORT = """\
 ## Spec Review — Final Report
 
+### What this spec is about
+- What it is: a cap on how many widgets one customer can store.
+- Who it is for: customers who import widgets in bulk.
+- What changes when built: an import over the cap is refused with a clear message.
+
 ### Falsifier wave: 3 dispatched over 3 CRITICAL/MAJOR — 1 REFUTED, 2 SURVIVES.
 
 ### Consensus Issues (2+ reviewers)
@@ -74,9 +79,12 @@ DRIVE7 = "| PRE-MERGE DRIVE | staging probe of the changed seam | NOW | drive: `
 BAKE7 = "| POST-DEPLOY BAKE | 24h error-rate parity | NOW | bake: alarm on the changed handler | - | the author | 2026-11-14 |\n"
 
 
+ABOUT = PASSING_REPORT[PASSING_REPORT.index("### What this spec"):PASSING_REPORT.index("### Falsifier wave")]
+
+
 def tiered(head, report=PASSING_REPORT, follow_on=FOLLOW_ON):
     """A standard/critical report: done scenario and the Scope/Repro carried table."""
-    r = report.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n" + head + "\n" + DONE_LINE)
+    r = report.replace(ABOUT, ABOUT + head + "\n" + DONE_LINE + "\n\n")
     return with_follow_on(r.replace(LEGACY_CARRIED, SCOPED_CARRIED), follow_on)
 
 
@@ -170,7 +178,7 @@ class ValidateReviewReportTests(unittest.TestCase):
         std = tiered(STD, follow_on="")
         self.assertTrue(any("Follow-on dispositions" in f for f in vrr.validate(std)[1]))
         self.assertTrue(vrr.validate(tiered(STD))[0], vrr.validate(tiered(STD))[1])
-        light = PASSING_REPORT.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n### Profile: light (tier light) — runtime path: none")
+        light = PASSING_REPORT.replace(ABOUT, ABOUT + "### Profile: light (tier light) — runtime path: none\n")
         self.assertFalse(any("Follow-on" in f for f in vrr.validate(light)[1]))
         light_rt = light.replace("runtime path: none", "runtime path: services/api")
         self.assertTrue(any("Follow-on dispositions" in f for f in vrr.validate(light_rt)[1]))
@@ -207,8 +215,8 @@ class ValidateReviewReportTests(unittest.TestCase):
         self.assertTrue(ok[0], ok[1])
 
     def test_founder_decisions_need_a_recommended_answer(self):
-        block = ("### Founder decisions owed\n| D-ID | Decision | Recommended answer | Blocks |\n|---|---|---|---|\n"
-                 "| D-1 | default retention | 30 days | ship 1 |\n\n")
+        block = ("### Founder decisions owed\n| D-ID | Decision | In plain words | Recommended answer | Blocks |\n|---|---|---|---|---|\n"
+                 "| D-1 | default retention | How long we keep a deleted widget before it is gone for good. | 30 days | ship 1 |\n\n")
         self.assertTrue(vrr.validate(with_follow_on(PASSING_REPORT, block))[0])
         self.assertTrue(any("no recommended answer" in f for f in vrr.validate(with_follow_on(PASSING_REPORT, block.replace("30 days", "-")))[1]))
 
@@ -301,7 +309,7 @@ class CompletionRuleTests(unittest.TestCase):
         self.assertEqual(self.errs(bake), [])
 
     def test_cut_section_mandatory_at_every_tier_with_a_destination_per_line(self):
-        light = PASSING_REPORT.replace("## Spec Review — Final Report", "## Spec Review — Final Report\n### Profile: light (tier light) — runtime path: none")
+        light = PASSING_REPORT.replace(ABOUT, ABOUT + "### Profile: light (tier light) — runtime path: none\n")
         for report in (light, tiered(STD)):
             self.assertTrue(any("no '### Cut from this spec'" in f for f in vrr.validate(report.replace(CUT, ""))[1]))
             self.assertTrue(any("has no lines" in f for f in vrr.validate(report.replace(CUT, "### Cut from this spec\n\n"))[1]))
@@ -331,7 +339,7 @@ class CompletionRuleTests(unittest.TestCase):
         failures = self.errs(r2)
         self.assertTrue(any("must say 'scope-growth'" in f for f in failures) and any("Founder decisions owed" in f for f in failures))
         marked = r2.replace("0 NOW items added", "0 NOW items added — scope-growth")
-        owed = "### Founder decisions owed\n| D-ID | Decision | Recommended answer | Blocks |\n|---|---|---|---|\n| D-1 | scope-growth: keep +40 lines? | cut to the done scenario | spec merge |\n\n"
+        owed = "### Founder decisions owed\n| D-ID | Decision | In plain words | Recommended answer | Blocks |\n|---|---|---|---|---|\n| D-1 | scope-growth: keep +40 lines? | The spec grew without adding anything the feature needs; keep the extra scope or remove it. | cut to the done scenario | spec merge |\n\n"
         self.assertEqual(self.errs(marked.replace("## Carried obligations", owed + "## Carried obligations")), [])
 
     def test_primitive_map_required_where_the_lane_ran(self):
@@ -350,6 +358,44 @@ class CompletionRuleTests(unittest.TestCase):
     def test_primitive_map_heading_in_report_template_is_recognized(self):
         template = SCRIPT.parent.parent / "report-template.md"
         self.assertIsNotNone(vrr.section_block(template.read_text(encoding="utf-8"), "Primitive map"))
+
+
+class WhatThisSpecIsAboutTests(unittest.TestCase):
+    """Founder 2026-12-22: a report explains the spec to a reader who has never seen it."""
+
+    def errs(self, report):
+        return [f for f in vrr.validate(report)[1] if "What this spec is about" in f]
+
+    def test_the_section_is_required_and_comes_first(self):
+        self.assertEqual(self.errs(PASSING_REPORT), [])
+        self.assertTrue(self.errs(PASSING_REPORT.replace(ABOUT, "")))
+        late = PASSING_REPORT.replace(ABOUT, "").replace("### Cut from this spec", ABOUT + "### Cut from this spec")
+        self.assertTrue(any("must open" in f for f in self.errs(late)))
+
+    def test_an_empty_or_partial_section_fails(self):
+        self.assertEqual(len(self.errs(PASSING_REPORT.replace(ABOUT, "### What this spec is about\n\n"))), 3)
+        for line in ABOUT.strip().splitlines()[1:]:
+            label = line.split(":")[0]
+            for bad in ("", label + ":", label + ": TBD", label + ": <one plain sentence>"):
+                self.assertTrue(self.errs(PASSING_REPORT.replace(line, bad)), (label, bad))
+
+    def test_ids_paths_and_code_names_do_not_count_as_explanation(self):
+        for name in ("TKT-12", "F-1", "`widget_cap`", "api/widget.py:10"):
+            self.assertTrue(any(name.strip("`") in f for f in self.errs(PASSING_REPORT.replace("a cap on how many", f"{name} limits how many"))), name)
+
+    def test_the_committed_verdict_opens_with_it(self):
+        v = vrr.verdict(tiered(STD), "/run/review-report.md")
+        self.assertLess(v.index(ABOUT.strip()), v.index("### Done scenario"))
+        self.assertEqual(self.errs(v), [])
+
+    def test_a_founder_decision_is_explained_in_plain_words(self):
+        row = "| D-1 | default retention | {} | 30 days | ship 1 |\n\n"
+        head = "### Founder decisions owed\n| D-ID | Decision | In plain words | Recommended answer | Blocks |\n|---|---|---|---|---|\n"
+        errs = lambda block: [f for f in vrr.validate(with_follow_on(PASSING_REPORT, block))[1] if "plain words" in f]
+        self.assertEqual(errs(head + row.format("How long we keep a deleted widget before it is gone.")), [])
+        for bad in ("-", "see F-1", "<what it means>"):
+            self.assertTrue(errs(head + row.format(bad)), bad)
+        self.assertTrue(errs(head.replace(" In plain words |", "").replace("|---|---|---|---|---|", "|---|---|---|---|") + "| D-1 | q | 30 days | ship 1 |\n\n"))
 
 
 class ChangesAppliedTests(unittest.TestCase):

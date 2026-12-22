@@ -58,7 +58,9 @@ MANIFEST = run_dir.load_manifest()
 # --founder-cut round breaker is a Step 2 refusal, NOW-needs-a-Repro, the cap, the cut list and probe-don't-defer are
 # Step 5c duties, and build_readiness.py is a Step 9b gate plus a process gate; the formats and the 71-day rationale
 # live in reference.md.
-MAX_SKILL_BYTES = 17850
+# 2026-12-22: 17850 -> 18550. "Talking to the founder" (every report or question opens by explaining the spec) is a
+# main-loop duty at Steps 1b, 3, 5, 5c and 9, so the rule and its markers cannot live elsewhere.
+MAX_SKILL_BYTES = 18550
 
 # Lanes that are gated supplements / substitutes, not part of the "15 reviewers".
 SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "dependency-currency", "fable-frontier-judge"}
@@ -361,6 +363,18 @@ class SkillMdTests(unittest.TestCase):
         self.assertTrue(m, "workflow TURN_CAPS default missing")
         self.assertEqual(json.loads(m.group(1).replace("'", '"')), MANIFEST["agentTurnCaps"])
         self.assertIn("withDeadRetry('synthesis-writer'", js)
+
+    def test_every_founder_facing_step_explains_the_spec_first(self):
+        """Founder 2026-12-22: never assume the founder knows what the spec is about."""
+        self.assertIn("**Talking to the founder.**", SKILL)
+        for step in ("**Step 1b.", "**Step 3.", "**Step 5.", "**Step 5c.", "**Step 9."):
+            [line] = [l for l in SKILL.splitlines() if l.startswith(step)]
+            self.assertIn("(explain first)", line, step)
+        ref = (SKILL_DIR / "reference.md").read_text()
+        self.assertEqual(ref.count("(explain first)"), 4, "why gate, admission, cross-examination, founder decisions")
+        import stage
+        for text in (stage.WHY_REQUIRED, stage.hard_note(["adr"])):
+            self.assertIn(stage.EXPLAIN_FIRST, text)
 
     def test_skill_byte_ratchet(self):
         size = len(SKILL.encode("utf-8"))

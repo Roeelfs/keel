@@ -1,7 +1,7 @@
 # Spec-review report template
 
 The synthesis agent writes `<run-dir>/review-report.md` to this shape. Section order is fixed; sections with
-no content are omitted except the header block, the lane manifest and the falsifier-wave line.
+no content are omitted except the opening section, the header block, the lane manifest and the falsifier-wave line.
 The pipeline checks mechanically (scripts/run_dir.py `check-report` + scripts/validate_review_report.py):
 the one canonical `### Falsifier wave:` line with the real counts; every CRITICAL/MAJOR id from any lane
 envelope present with a REFUTED/SURVIVES verdict on its line (SURVIVES with a "not falsified at tier" note when the tier's falsifier scope excludes it; when an admission's falsifiers_max 0 left a unit unjudged, its ids appear ONLY on its prescribed UNFALSIFIED status line and its own Carried obligations row with the prescribed Obligation cell if owed, both copied from the writer's brief, and the falsifier line then carries "(falsifiers_max 0)" before the dash; it carries "(0 owed)" there when every unit was corroborated or exempted by the ceiling stop); every lane in the manifest as run or
@@ -11,6 +11,9 @@ and, at tier critical, a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row with owner a
 at standard/critical (and light with a runtime path) a `### Follow-on dispositions` table where every row has
 evidence and one disposition; a `### Unknowns`
 row with probe, time-box and blocked ship for every PROBE; a recommended answer on every founder decision owed.
+Every tier: `### What this spec is about` comes first, its three lines filled in plain language with no ids, paths or
+code names (the reader has never seen the spec), and every Founder decisions owed row has an `In plain words` cell held
+to the same rule. A HARD STOP banner goes right after that section.
 Every tier: a `### Cut from this spec` section with at least one `- <item to cut> -> <tracker id | dropped>` line, and at most 5
 distinct must-fix finding ids in Carried obligations (a 6th+ only with a `Founder override: <reason>` line). Completion rules (standard/critical): a `### Done scenario:` header line;
 Carried obligations rows with Scope `NOW` and a Repro on every NOW finding row, and no deferral phrase (`at bake`,
@@ -32,6 +35,11 @@ CRITICAL keeps its severity (downgrade guard). Never inject EC/Sec/Obs/DRIFT tab
 ```markdown
 ## Spec Review — Final Report
 
+### What this spec is about
+- What it is: <one or two plain sentences: the thing being built or changed>
+- Who it is for: <the people who use it or are affected>
+- What changes when built: <what they can do, or what stops going wrong, that is not true today>
+
 ### Spec: <filename>
 ### Done scenario: <verbatim from the Why block: the command or test path, the environment/fixture, the expected terminal state>
 ### Review round: <n, from the writer's brief>
@@ -49,6 +57,7 @@ CRITICAL keeps its severity (downgrade guard). Never inject EC/Sec/Obs/DRIFT tab
 ### Spec Drift Verdict: <clean|N candidates|N investigators|timed-out>
 
 ### Consensus Issues (2+ reviewers)
+(Here and in Single-Lane Findings, the first sentence says what goes wrong and for whom, before any mechanism.)
 1. [F-1] [CRITICAL] <issue> — flagged by: <which reviewers>
    Confidence: <0.0-1.0> | File: <path>:<line>
    Recommendation: <specific fix>
@@ -266,11 +275,12 @@ cheapest lane class (Haiku or Sonnet, never Opus).
 
 ### Founder decisions owed
 Every open default, ruling, signature or ADR status change a ship needs. Grilled in ONE round (recommended answer
-first) before the spec merges, so the spec merges once, after review fixes and rulings are applied.
+first) before the spec merges, so the spec merges once, after review fixes and rulings are applied. Each row must
+make sense to someone who has not read the spec.
 
-| D-ID | Decision | Recommended answer | Blocks |
-|---|---|---|---|
-| D-1 | <the question> | <answer that "yes" settles> | <ship name or spec merge> |
+| D-ID | Decision | In plain words | Recommended answer | Blocks |
+|---|---|---|---|---|
+| D-1 | <the question> | <what it is about, what each choice changes and for whom> | <answer that "yes" settles> | <ship name or spec merge> |
 
 ### Noted, not owed
 List the finding ids, verdict and reason that each item falls outside Step 5c. Keep these ids out of Carried obligations.

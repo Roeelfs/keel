@@ -117,6 +117,12 @@ def fake_workflow_dir(tmp, run, tokens):
     return d
 
 
+ABOUT = ("### What this spec is about\n"
+         "- What it is: a cap on how many widgets one customer can store.\n"
+         "- Who it is for: customers who import widgets in bulk.\n"
+         "- What changes when built: an import over the cap is refused with a clear message.\n\n")
+
+
 class PrepareTests(unittest.TestCase):
     def light_ceiling_spend(self, run):
         ceiling = stage.load_plan(run)["budget"]["tokenCeiling"]
@@ -972,7 +978,7 @@ class SynthesizeTests(unittest.TestCase):
             self.assertEqual(run_dir.find_placeholders(brief), [])
             self.assertIn("Do not read this skill's scripts", brief)
             self.assertIn("dossier.md", brief, "no spend stop: ground truth stays an input")
-            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut from this spec"', "at most 5 distinct must-fix finding ids", "| Scope | Proof | Repro |"):
+            for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut from this spec"', "at most 5 distinct must-fix finding ids", "### What this spec is about", "- Who it is for:", "In plain words", "| Scope | Proof | Repro |"):
                 self.assertIn(line, brief)
             self.assertNotIn("### Spec delta:", brief, "round 1 has no delta")
             stop = {"total": 3, "ratio": 1.9, "tokenCeiling": 2, "warn": True, "stop": True}
@@ -984,7 +990,7 @@ class SynthesizeTests(unittest.TestCase):
             skipped = set(stage.load_state(run)["skippedLabels"])
             labels = "\n".join(f"| {l} | SKIPPED (gate: n/a) | - |" if l in skipped else f"| {l} | run | x |" for l in stage.load_state(run)["manifestLabels"])
             (run / "review-report.md").write_text(
-                "## Spec Review - Final Report\n\n### Falsifier wave: 1 dispatched over 1 CRITICAL/MAJOR — 0 REFUTED, 1 SURVIVES.\n\n"
+                "## Spec Review - Final Report\n\n" + ABOUT + "### Falsifier wave: 1 dispatched over 1 CRITICAL/MAJOR — 0 REFUTED, 1 SURVIVES.\n\n"
                 f"### Lane manifest\n{labels}\n\n1. [F-1] [CRITICAL] CB-1 SURVIVES\n"
                 "\n### Primitive map\n| Capability | Existing primitive (file:line) | Verdict | Reason if NEW |\n|---|---|---|---|\n"
                 "| run ledger | src/ledger.py:12 | REUSE | - |\n"
@@ -994,6 +1000,7 @@ class SynthesizeTests(unittest.TestCase):
             with mock.patch.dict("os.environ", {"SPEC_REVIEW_ARCHIVE": str(archive)}):
                 rc, out = scall("report-check", "--run", str(run))
             self.assertEqual(rc, 0, out)
+            self.assertEqual("### What this spec is about\n" + out["about"], ABOUT.strip(), "the main session gets the opening to repeat")
             verdict = review_path.read_text()
             self.assertIn("### Full report: " + str(archive.resolve() / "spec" / run.name / "review-report.md"), verdict)
             self.assertNotIn("### Lane manifest", verdict, "D3: the committed report is the short verdict")

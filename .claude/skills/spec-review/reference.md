@@ -191,10 +191,13 @@ The Edge-Case Miner, Security Miner and Drift lane do not take part; their findi
    positions with their evidence, unlabelled by lane, and the one question at the heart of the split. Ask which position holds, on what
    evidence, and what would change that answer.
 2. If it returns nothing, record the debate as unavailable in the report; silence is never a concession.
-3. Present the split and ask the user to decide:
+3. Present the split and ask the user to decide (explain first):
 
 ```markdown
+**What this spec is about:** <what it is, who it is for, what changes when built>
+
 ### Decision needed: <topic>
+**In plain words:** <what the question is about, what each choice changes and for whom>
 
 **Position A:** <summary, severity, which lanes, evidence>
 **Position B:** <summary, severity, which lanes, evidence>
@@ -314,7 +317,7 @@ Commands (main loop): `stage.py why-gate --run --spec --root --ticket [--docs-on
 prompt and prints the Workflow `{stage:"why"}` args; after the lane, `stage.py why-gate --run --check` validates the
 envelope and records the outcome in `inputs/why-gate.json`. PROCEED writes `inputs/why-record.md` and appends the
 record to `inputs/context.md`, so the dossier miners and every lane see it. SIMPLIFY or WRONG-ROUTE exit 1 with
-`hardStop` and `required`: grill the founder with a recommended answer BEFORE any review lane runs, revise, rerun
+`hardStop` and `required`: grill the founder (explain first) with a recommended answer BEFORE any review lane runs, revise, rerun
 `why-gate` (a rerun clears the stale envelope). `stage.py prepare` refuses (hardStop `why-gate`) unless the record
 is `pass` or `skipped`; a `--prior` re-review needs no new gate.
 
@@ -336,7 +339,7 @@ Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
 |--------|------------|
 | admitted, amended, or a standing founder ruling (admit/amend, incl. a census row) | Proceeds. `run_dir.apply_ceiling` applies the ceiling. `review_tier` and `lanes_max` lower the plan, never below the floor (fired gate: `standard`; unwaived path floor: `critical`), and the cut keeps `adversarial-reviewer` at `critical`. `legal_lane: true` adds `legal-auditor` and protects it from the cut. `falsifiers_max` caps the falsifier batches. `hotfix` is never clamped in tier or lane count; `legal_lane` and `falsifiers_max` still apply. An amend's `changes` print with "apply these to the spec before the review lanes run" |
 | no answer | `gate` files the review's request under the ledger lock and the review stops as pending: send the printed payload (or note `ledger-only`), rerun when the verdict lands |
-| pending, timed-out | Stops; a caller not yet on the id is joined to it. A timed-out id is the founder's |
+| pending, timed-out | Stops; a caller not yet on the id is joined to it. A timed-out id is the founder's: ask (explain first) |
 | parked, killed (an Overseer verdict) | Stops with the reason and `revisit_when`, plus the appeal command for a requester |
 | joined (the request was joined into a pool item; pool spec `2026-12-01-parked-work-pool.md` §6) | Stops at `why-gate` and at `prepare` alike, files nothing. Target still in the pool: the target's label and counts, the join's reason, `this review waits with <target>`, the appeal command for a requester, and the override line. Target started: who started it, its owner and cut ticket; the review belongs on the cut ticket |
 | appealed, or a standing park/kill ruling | Stops with the override line; never `appeal` |
@@ -457,7 +460,7 @@ one after another. Four report tables move that discovery to review time and tur
   build of any ship they block. Apply probe results to the spec before fix verification.
 
 - **Founder decisions owed (F7).** Every open default, ruling, signature and ADR status change the ships need, each
-  with a recommended answer, grilled in one round before the spec merges, so a spec merges once.
+  explained in plain words and with a recommended answer, grilled in one round (explain first) before the spec merges, so a spec merges once.
 - **Ship plan (F4).** The spec's `## Ships` table (`ship | scope items | files and contracts | blockedBy | dependency`)
   is checked by `scripts/ship_plan.py`: a serial edge is never typed `none`, a typed dependency has an edge, a ship
   holding both sides of a repo split rule (for example schema-before-caller) is refused, and every numbered scope

@@ -212,6 +212,7 @@ class Gate(unittest.TestCase):
         rc, out = self.why(run, "--ticket", "T-6")
         self.assertEqual((rc, self.receipts(run)[-1]["state"]), (1, "timed-out"))
         self.assertIn("the founder holds it (Needs you on the index)", self.text(out))
+        self.assertIn(stage.EXPLAIN_FIRST, self.text(out))
         self.assertIn(f"why-gate --run {run}", self.text(out))
         self.assertIn(OVERRIDE_LINE, self.text(out))
         run2, _ = self.run_dir("run2")

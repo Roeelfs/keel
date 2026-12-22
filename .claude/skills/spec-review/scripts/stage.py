@@ -80,6 +80,10 @@ def hard_text(reasons):
     return "; ".join(HARD.get(r, f"gate lane defect ({r}): relaunch that lane, its verdict is not usable") for r in reasons)
 
 
+def hard_note(reasons):
+    return f"HARD STOP: {hard_text(reasons)}; no fixes may be applied until the founder decides ({EXPLAIN_FIRST})"
+
+
 def protected(entry, plan):
     """Lanes a spend stop never drops: floor lanes and lanes whose gate fired."""
     return bool(entry.get("floor") or rd.fired_gate(entry, plan["gates"]))
@@ -370,7 +374,9 @@ def build_delta(run, prior, plan):
 WHY_VERDICTS = ("PROCEED", "SIMPLIFY", "WRONG-ROUTE")
 WHY_QUESTIONS = ("q1", "q2", "q3", "q4", "q5", "q6", "q7")
 WHY_RECORD_MAX_LINES = 25
-WHY_REQUIRED = "grill the founder with a recommended answer BEFORE any review lane runs, revise the spec or the route, then rerun `stage.py why-gate`"
+EXPLAIN_FIRST = ("explain first: open the message to the founder with what this spec is about in plain language (what it is, who it is for, "
+                 "what changes when built), then say what happened and what you ask, assuming the spec was never read")
+WHY_REQUIRED = f"grill the founder with a recommended answer BEFORE any review lane runs ({EXPLAIN_FIRST}), revise the spec or the route, then rerun `stage.py why-gate`"
 
 
 DONE_SCENARIO_RE = re.compile(r"^\W*Done scenario:\s*(\S.*)$", re.M)
@@ -619,9 +625,9 @@ def stop_lines(v, run, a):
             return lines + [f"appeal: python3 {admit_py()} appeal --id {v['id']} --text \"…\""]
         return lines + [f"founder override: {override}"]
     if s == "timed-out":
-        return [f"timed out at {v.get('deadline')}: the founder holds it (Needs you on the index)", override]
+        return [f"timed out at {v.get('deadline')}: the founder holds it (Needs you on the index)", override, EXPLAIN_FIRST]
     if s == "appealed":
-        return ["appealed: the founder holds it", override]
+        return ["appealed: the founder holds it", override, EXPLAIN_FIRST]
     return [f"admission: {v['id']} pending ({'filed' if v.get('filed') == 'new' else 'joined' if v.get('filed') else 'already requested'})",
             str(v.get("doorbell") or ""), f"deadline {v.get('deadline')}: the Overseer decides at its next role load, then the founder at the deadline",
             f"rerun when the verdict lands: {rerun_cmd(run, a, 'why-gate' if a.checkpoint == 'why-gate' else 'prepare')}"]
@@ -659,6 +665,7 @@ def admission_gate(run, a, checkpoint, override=None):
                     lines.append(f'{why}. Restore the admitted scope or obtain a founder ruling and run: '
                                  f'python3 {path} ruling --id {row["id"]} --verdict amend --review-tier {plan["tier"]} '
                                  '--reason <absorb-or-split> --quote "<founder words>" --changes "<approved scope>"')
+                    lines.append(EXPLAIN_FIRST)
             if c:
                 lines.append(f"ceiling: tier {c['tier_before']} -> {c['tier_after']}, lanes {c['lanes_before']} -> {c['lanes_after']}"
                              + (f"; added {', '.join(c['added'])}" if c.get("added") else "")
@@ -892,7 +899,7 @@ def cmd_post_review(a):
         rc, s = sub(rd.cmd_summary, run=a.run, lanes=",".join(lanes), planned=",".join(by))
         out.update({"counts": s.get("raw"), "hardStop": s.get("hardStop", False), "hardStopReasons": s.get("hardStopReasons", [])})
         if s.get("hardStop"):
-            out["notes"].append(f"HARD STOP: {hard_text(s['hardStopReasons'])}; no fixes may be applied until the founder decides")
+            out["notes"].append(hard_note(s["hardStopReasons"]))
     return rd.emit(out)
 
 
@@ -995,10 +1002,15 @@ def cmd_falsify_prep(a):
 
 def completion_rules(run, P, st, labels):
     """S1-S7 writer lines: done scenario, review round and spec delta, cut list, primitive map."""
-    out = []
+    out = [f'- The report opens, right after the title, with "### {vrr.ABOUT_TITLE}": exactly three lines, '
+           + ", ".join(f'"- {label}: <plain sentence>"' for label in vrr.ABOUT_LINES)
+           + ". Write them for a founder who has never seen the spec or the ticket: no finding or ticket ids, no file paths, no code or internal names, and no unexplained term.",
+           "- Anything handed to the founder must make sense without the spec: each Founder decisions owed row uses | D-ID | Decision | In plain words | Recommended answer | Blocks |, "
+           "where In plain words says what the question is about, what each choice changes and for whom, with no ids, paths or code names. "
+           "Each Consensus and Single-Lane finding, HARD STOP banner and Founder override line says in its first sentence what goes wrong and for whom, before any mechanism."]
     done = done_scenario(run)
     if P["tier"] in ("standard", "critical"):
-        out.append(f"- Header, right under the Spec line: ### Done scenario: {done}")
+        out.append(f"- Header, right under the Spec line (which follows the opening section): ### Done scenario: {done}")
     out.append('- "### Cut from this spec" (mandatory, before Follow-on dispositions): scope this spec should remove to reach the smallest working feature; one line each "- <item to cut> -> <existing tracker id | dropped>"; at least one line.')
     out.append("- Carried obligations names at most 5 distinct must-fix finding ids, each blocking the acceptance path or breaking a one-way-door rule; a 6th+ needs a 'Founder override: <reason>' line; everything else (ADR advisories included) goes under Noted, not owed.")
     rnd = int(st.get("round") or 1)
@@ -1080,7 +1092,7 @@ def report_prompt(run, plan, st, sp, a):
         for u in capped:
             lines += [rd.unfalsified_line(u), f"  Carried row: | {', '.join([u['id'], *u['members']])} | {rd.unfalsified_obligation(u)} | NOW | <proof> | <repro> | <owner> | <YYYY-MM-DD> |"]
     if summ["hardStop"]:
-        lines.append(f"- HARD STOP: open the report with a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}; no fixes until the founder decides.")
+        lines.append(f"- HARD STOP: right after the '{vrr.ABOUT_TITLE}' section, before the Spec line, put a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}; no fixes until the founder decides.")
     every = [e["label"] for e in P["run"] if e.get("reportEveryFinding")]
     if every:
         lines.append(f"- EVERY finding id of ANY severity and EVERY research_handoffs id in the envelopes of {', '.join(every)} appears in review-report.md, in that lane's own template section. Its ELEVATE items are a decision surface, never auto-applied; its hand-offs are listed for the main loop to send to the investigation skill.")
@@ -1193,6 +1205,7 @@ def cmd_report_check(a):
         save_state(run, st)
         rd.write(Path(st["archivePath"]) / "state.json", json.dumps(st, indent=1))
         out["archivePath"] = st["archivePath"]
+        out["about"] = vrr.section_block((run / "review-report.md").read_text(encoding="utf-8"), vrr.ABOUT_TITLE).strip()
         out["notes"] = out.get("notes", []) + [f"run archived: a re-review after fixes passes `--prior {st['archivePath']}`"]
     return rd.emit(out, rc == 0)
 

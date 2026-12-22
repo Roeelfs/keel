@@ -371,16 +371,52 @@ def unknowns_errors(text, has_probe):
     return errors
 
 
+ABOUT_TITLE = "What this spec is about"
+ABOUT_LINES = ("What it is", "Who it is for", "What changes when built")
+
+
+def plain_error(value):
+    """Why `value` does not explain anything to a reader who has never seen the spec, or None (founder 2026-12-22)."""
+    value = value.strip().strip("*").strip()
+    if value.lower() in EMPTY_CELLS or re.fullmatch(r"<[^>]*>", value):
+        return "is empty"
+    names = [m.group(0) for rx in (CARRIED_ID_RE, TRACKER_ID_RE, ANCHOR_RE, re.compile(r"`[^`]+`")) for m in rx.finditer(value)]
+    return f"names {', '.join(dict.fromkeys(names))}: say it without ids, paths or code names" if names else None
+
+
+def about_errors(text):
+    """The report opens by explaining the spec in plain language: what it is, for whom, what changes when built."""
+    body = section_block(text, ABOUT_TITLE)
+    if body is None:
+        return [f"no '### {ABOUT_TITLE}' section (mandatory at every tier, first in the report)"]
+    errors = []
+    headings = [h.strip() for h in re.findall(r"^#+[ \t]*(\S.*)$", text, re.MULTILINE)]
+    if headings[0].lower().startswith("spec review"):
+        headings = headings[1:]
+    if headings[0].lower() != ABOUT_TITLE.lower():
+        errors.append(f"the report must open with '### {ABOUT_TITLE}', not '{headings[0]}'")
+    for label in ABOUT_LINES:
+        m = re.search(r"^[-* \t]*" + re.escape(label) + r":\**[ \t]*(.*)$", body, re.MULTILINE | re.IGNORECASE)
+        why = plain_error(m.group(1)) if m else "is missing"
+        if why:
+            errors.append(f"'### {ABOUT_TITLE}': the '- {label}: ' line {why}")
+    return errors
+
+
 def decisions_errors(text):
-    """F7: every founder decision owed carries a recommended answer, so one grill round settles it."""
+    """F7: every founder decision owed is explained in plain words and carries a recommended answer, so one
+    grill round settles it without the founder reading the spec."""
     body = section_block(text, "Founder decisions owed")
     if body is None:
         return []
-    rows, col = table(body, "decision", "recommended")
-    if col["recommended"] is None:
-        return ["'### Founder decisions owed' needs a Recommended answer column."]
-    return [f"founder decision '{r[0]}' has no recommended answer" for r in rows
-            if cell_of(r, col, "recommended").lower() in EMPTY_CELLS]
+    rows, col = table(body, "decision", "in plain words", "recommended")
+    if col["recommended"] is None or col["in plain words"] is None:
+        return ["'### Founder decisions owed' needs 'In plain words' and 'Recommended answer' columns "
+                "(| D-ID | Decision | In plain words | Recommended answer | Blocks |)."]
+    errors = [f"founder decision '{r[0]}' has no recommended answer" for r in rows
+              if cell_of(r, col, "recommended").lower() in EMPTY_CELLS]
+    whys = [(r[0], plain_error(cell_of(r, col, "in plain words"))) for r in rows]
+    return errors + [f"founder decision '{rid}': the In plain words cell {why}" for rid, why in whys if why]
 
 
 VERDICT_TARGET_BYTES = 2048
@@ -393,7 +429,8 @@ def verdict(text, full_report):
     """D3: the short verdict committed beside the spec (target <= VERDICT_TARGET_BYTES). The full lane output
     stays in the archived run dir, named by `full_report`."""
     overrides = [l.strip() for l in FOUNDER_OVERRIDE_RE.findall(text)]
-    out = ["## Spec Review — Verdict", ""] + VERDICT_HEADERS.findall(text) + overrides + [f"### Full report: {full_report}", ""]
+    about = (section_block(text, ABOUT_TITLE) or "").strip()
+    out = ["## Spec Review — Verdict", "", f"### {ABOUT_TITLE}", about, ""] + VERDICT_HEADERS.findall(text) + overrides + [f"### Full report: {full_report}", ""]
     for title in VERDICT_SECTIONS:
         body = section_block(text, title)
         if body is not None and body.strip():
@@ -450,7 +487,7 @@ def validate(text, final=False):
         and not _id_verdict_is(rid, text, ("REFUTED",))
     )
     failures += carried_errors(text, surviving_ids, noted_ids)
-    failures += done_errors(text) + cut_errors(text) + delta_errors(text) + primitive_map_errors(text)
+    failures += about_errors(text) + done_errors(text) + cut_errors(text) + delta_errors(text) + primitive_map_errors(text)
 
     # F1/F3/F7: follow-on dispositions, unknowns with probes, founder decisions with a recommended answer.
     fo_errors, has_probe = follow_on_errors(text, final)
