@@ -32,7 +32,7 @@ def call(*argv):
 
 def make_run(tmp, questions=None):
     run = Path(tmp)
-    for d in ("inputs", "lanes", "envelopes", "falsifiers", "codex", "prompts"):
+    for d in ("inputs", "lanes", "envelopes", "falsifiers", "prompts"):
         (run / d).mkdir(exist_ok=True)
     (run / "inputs" / "context.md").write_text("Goal: g\nTrigger: t\nTarget outcome: o\nScope boundaries: s\n")
     (run / "inputs" / "root.txt").write_text(str(HERE))
@@ -41,7 +41,7 @@ def make_run(tmp, questions=None):
     qs = questions or [
         {"id": "Q1", "lane": "edge-case", "text": "what about max+1?"},
         {"id": "Q2", "lane": "security", "text": "authz source?"},
-        {"id": "Q3", "lane": "codex-adversarial", "text": "race on retry?"},
+        {"id": "Q3", "lane": "adversarial", "text": "race on retry?"},
         {"id": "Q4", "lane": "made-up-tag", "text": "orphan question"},
     ]
     (run / "questions.json").write_text(json.dumps(qs))
@@ -63,9 +63,9 @@ class LanePlanTests(unittest.TestCase):
     def test_tier_default_sets_and_gate_lanes(self):
         p, errs = plan("standard", gates(security="adds authz"))
         self.assertEqual(errs, [])
-        self.assertEqual({e["label"] for e in p["run"]}, {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "security-miner",
+        self.assertEqual({e["label"] for e in p["run"]}, {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "frontier-judge", "security-miner",
                                                           "constraint-reconciler", "primitive-reuse-auditor"})
-        self.assertEqual((p["planned"], p["plannedCodex"], p["overBudget"]), (7, 7, []))
+        self.assertEqual((p["planned"], p["overBudget"]), (7, []))
         self.assertEqual(p["laneReasons"]["security-miner"], "gate security fired: adds authz (apps/x/y.ts:1)")
 
     def test_fired_gate_reason_must_quote_evidence(self):
@@ -99,13 +99,13 @@ class LanePlanTests(unittest.TestCase):
         p, errs = plan("critical", g)
         self.assertEqual(errs, [])
         self.assertNotIn("fable-frontier-judge", {e["label"] for e in p["run"]}, "never in a default set")
-        good = ("Opus 5.6 and the Astra judge split on the tenancy boundary in a prior round; a third "
+        good = ("Opus 5.6 and the frontier judge split on the tenancy boundary in a prior round; a third "
                 "top-tier ruling is needed before this money-path cutover ships.")
         p, errs = plan("critical", g, add=["fable-frontier-judge"], reasons={"fable-frontier-judge": good})
         self.assertEqual(errs, [])
         judge = next(e for e in p["run"] if e["label"] == "fable-frontier-judge")
         self.assertEqual(judge["fableWhy"], good)
-        self.assertNotIn("fableWhy", next(e for e in p["run"] if e["label"] == "codex-frontier"))
+        self.assertNotIn("fableWhy", next(e for e in p["run"] if e["label"] == "frontier-judge"))
         for tier, why in (("critical", "extra rigor"), ("critical", "x" * 100), ("standard", good)):
             _, errs = plan(tier, g, add=["fable-frontier-judge"], reasons={"fable-frontier-judge": why})
             self.assertTrue(any("Fable" in e for e in errs), (tier, why))
@@ -168,8 +168,8 @@ class LanePlanTests(unittest.TestCase):
         self.assertEqual(plan("light", specPaths=["apps/web/src/credentialed-ui/accredit.ts"])[1][:0], [])
 
     def test_drop_rules(self):
-        self.assertTrue(plan("critical", drop=["codex-research"], reasons={"codex-research": "x"})[1])
-        self.assertTrue(any("non-droppable" in e for e in plan("standard", drop=["codex-frontier"], reasons={"codex-frontier": "x"})[1]))
+        self.assertTrue(plan("critical", drop=["research-auditor"], reasons={"research-auditor": "x"})[1])
+        self.assertTrue(any("non-droppable" in e for e in plan("standard", drop=["frontier-judge"], reasons={"frontier-judge": "x"})[1]))
         _, errs = plan("standard", gates(security="s"), drop=["security-miner"], reasons={"security-miner": "x"})
         self.assertTrue(any("non-droppable" in e for e in errs))
         p, errs = plan("standard", drop=["edge-case-miner"], reasons={"edge-case-miner": "no edge surface"})
@@ -292,29 +292,34 @@ class LanePlanTests(unittest.TestCase):
 
     def test_unknown_label_and_missing_reason_are_errors(self):
         self.assertTrue(any("unknown lane label" in e for e in plan("standard", add=["nope"], reasons={"nope": "x"})[1]))
-        self.assertTrue(any("needs a reason" in e for e in plan("standard", add=["codex-research"])[1]))
+        self.assertTrue(any("needs a reason" in e for e in plan("standard", add=["research-auditor"])[1]))
 
     def test_add_over_budget_is_advisory_only(self):
-        p, errs = plan("light", add=["codex-research", "codex-adversarial", "codex-standard"], reasons={"codex-research": "a", "codex-adversarial": "b", "codex-standard": "c"})
+        p, errs = plan("light", add=["research-auditor", "adversarial-reviewer", "standard-reviewer"], reasons={"research-auditor": "a", "adversarial-reviewer": "b", "standard-reviewer": "c"})
         self.assertEqual(errs, [])
-        self.assertEqual(len(p["overBudget"]), 2)
+        self.assertEqual(len(p["overBudget"]), 1)
 
     def test_override_merge_and_validation(self):
-        ov = {"lanes": {"retune": {"edge-case-miner": {"model": "sonnet"}}, "disable": ["codex-research"],
-                        "add": [{"label": "pii-check", "kind": "claude", "agentType": "general-purpose", "model": "sonnet", "prompt": None,
+        ov = {"lanes": {"retune": {"edge-case-miner": {"model": "sonnet"}}, "disable": ["research-auditor"],
+                        "add": [{"label": "pii-check", "agentType": "general-purpose", "model": "sonnet", "prompt": None,
                                  "brief": "b {{SPEC_PATH}}", "profiles": ["standard"], "gate": None, "idPrefix": "PII", "tags": []}]},
               "tiers": {"standard": {"budget": {"maxLanes": 9}}}}
         m, errs = run_dir.merge_override(MANIFEST, ov)
         self.assertEqual((errs, run_dir.validate_manifest(m)), ([], []))
         self.assertEqual(m["tiers"]["standard"]["budget"]["maxLanes"], 9)
-        self.assertNotIn("codex-research", [e["label"] for e in m["lanes"]])
+        self.assertNotIn("research-auditor", [e["label"] for e in m["lanes"]])
         self.assertIn("PII", [e["idPrefix"] for e in m["lanes"]])
         self.assertEqual(MANIFEST["tiers"]["standard"]["budget"]["maxLanes"], 13, "the default must not be mutated")
-        for bad in ({"lanes": {"disable": ["codex-frontier"]}}, {"lanes": {"disable": ["security-miner"]}},
+        for bad in ({"lanes": {"disable": ["frontier-judge"]}}, {"lanes": {"disable": ["security-miner"]}},
                     {"lanes": {"retune": {"edge-case-miner": {"gate": "security"}}}}, {"bogus": 1},
                     {"lanes": {"add": [{"label": "edge-case-miner"}]}}):
             self.assertTrue(run_dir.merge_override(MANIFEST, bad)[1], bad)
-        m2, _ = run_dir.merge_override(MANIFEST, {"lanes": {"retune": {"codex-frontier": {"profiles": ["full"]}}}})
+        for label in [e["label"] for e in MANIFEST["lanes"] if "security" in e.get("tags", [])]:
+            m3, _ = run_dir.merge_override(MANIFEST, {"lanes": {"retune": {label: {"model": "sonnet"}}}})
+            self.assertTrue(any(label in e and "opus" in e for e in run_dir.validate_manifest(m3)), "security never runs below opus")
+        m4, _ = run_dir.merge_override(MANIFEST, {"lanes": {"add": [{**ov["lanes"]["add"][0], "label": "old-shape", "kind": "claude", "idPrefix": "OLD"}]}})
+        self.assertTrue(any("old-shape: unknown lane key(s) ['kind']" in e for e in run_dir.validate_manifest(m4)))
+        m2, _ = run_dir.merge_override(MANIFEST, {"lanes": {"retune": {"frontier-judge": {"profiles": ["full"]}}}})
         self.assertTrue(any("floor lane" in e for e in run_dir.validate_manifest(m2)))
 
     def test_plan_command_writes_manifest_plan_and_scopes_the_falsifier(self):
@@ -409,9 +414,9 @@ class TemplateTests(unittest.TestCase):
         self.assertTrue(run_dir.find_placeholders("at <RELATIVE_SPEC_PATH>"))
         self.assertEqual(run_dir.find_placeholders("after <PR N> lands, `{x}` ok"), [])
 
-    def test_codex_templates_have_no_heredoc_pattern(self):
+    def test_templates_have_no_heredoc_pattern(self):
         for e in MANIFEST["lanes"]:
-            if e["kind"] == "codex":
+            if e.get("prompt"):
                 text = (PROMPTS / e["prompt"]).read_text()
                 self.assertNotIn("<<'PROMPT'", text)
                 self.assertNotIn("cat >", text)
@@ -423,16 +428,16 @@ class AssignmentTests(unittest.TestCase):
 
     def test_tag_match_and_fallback(self):
         qs = [{"id": "Q1", "lane": "edge-case", "text": "a"}, {"id": "Q2", "lane": "weird", "text": "b"},
-              {"id": "Q3", "lane": "codex-adversarial", "text": "c"}]
-        out = run_dir.assign_questions(qs, self.lanes("edge-case-miner", "codex-adversarial", "codex-frontier"))
+              {"id": "Q3", "lane": "adversarial", "text": "c"}]
+        out = run_dir.assign_questions(qs, self.lanes("edge-case-miner", "adversarial-reviewer", "frontier-judge"))
         self.assertEqual([q["id"] for q in out["edge-case-miner"]], ["Q1"])
-        self.assertEqual([q["id"] for q in out["codex-frontier"]], ["Q2", "Q3"])
-        self.assertEqual([q["id"] for q in out["codex-adversarial"]], ["Q3"])
+        self.assertEqual([q["id"] for q in out["frontier-judge"]], ["Q2", "Q3"])
+        self.assertEqual([q["id"] for q in out["adversarial-reviewer"]], ["Q3"])
 
     def test_skipped_lane_questions_fall_back_to_frontier(self):
         qs = [{"id": "Q1", "lane": "security", "text": "a"}]
-        out = run_dir.assign_questions(qs, self.lanes("codebase-verifier", "codex-frontier"))
-        self.assertEqual([q["id"] for q in out["codex-frontier"]], ["Q1"])
+        out = run_dir.assign_questions(qs, self.lanes("codebase-verifier", "frontier-judge"))
+        self.assertEqual([q["id"] for q in out["frontier-judge"]], ["Q1"])
 
     def test_no_owner_is_an_error(self):
         with self.assertRaises(run_dir.StageError):
@@ -441,55 +446,61 @@ class AssignmentTests(unittest.TestCase):
 
 class LanesCommandTests(unittest.TestCase):
     FULL = ("completeness-reviewer,codebase-verifier,architecture-auditor,adr-auditor,legal-auditor,provider-fit-auditor,edge-case-miner,"
-            "security-miner,observability-auditor,spec-drift-scout,codex-standard,codex-adversarial,codex-research,codex-frontier")
+            "security-miner,observability-auditor,spec-drift-scout,standard-reviewer,adversarial-reviewer,research-auditor,frontier-judge")
 
     def test_full_set_materializes_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             rc, out = call("lanes", "--run", str(run), "--spec", "docs/specs/x.md", "--lanes", self.FULL)
             self.assertEqual(rc, 0, out)
-            self.assertEqual(sorted(out["claude"]), ["adr-auditor", "legal-auditor"])
-            self.assertEqual(sorted(out["codex"]), ["architecture-auditor", "codebase-verifier", "codex-adversarial", "codex-frontier", "codex-research",
-                                                    "codex-standard", "completeness-reviewer", "edge-case-miner", "observability-auditor",
-                                                    "provider-fit-auditor", "security-miner", "spec-drift-scout"])
-            for label in out["claude"]:
+            self.assertEqual(sorted(out["lanes"]), sorted(self.FULL.split(",")))
+            for label in out["lanes"]:
                 text = (run / "prompts" / f"{label}.md").read_text()
                 self.assertTrue(text.startswith(f"ROLE: {label}\n"), label)
                 self.assertEqual(run_dir.find_placeholders(text), [], label)
                 self.assertIn("Run contract", text)
                 self.assertNotIn("LEARNINGS", text, f"{label}: review lanes must not be handed LEARNINGS")
-            for label in out["codex"]:
-                text = (run / "codex" / f"{label}.prompt.md").read_text()
-                self.assertTrue(text.startswith(f"ROLE: {label}\n"))
-                self.assertEqual(run_dir.find_placeholders(text), [])
-            tsv = (run / "codex" / "plan.tsv").read_text().splitlines()
-            self.assertEqual(len(tsv), 12)
-            for moved in ("codebase-verifier", "architecture-auditor", "security-miner", "edge-case-miner"):
-                t = (run / "codex" / f"{moved}.prompt.md").read_text()
-                self.assertIn("You run as a Codex lane", t, moved)
-                self.assertIn("FINAL MESSAGE is the complete deliverable", t, moved)
             assigned = {q for qs in out["assignments"].values() for q in qs}
             self.assertEqual(assigned, {"Q1", "Q2", "Q3", "Q4"}, "every question is owned by some lane")
-            self.assertIn("Q4", out["assignments"]["codex-frontier"])
-            self.assertIn("Q1: what about max+1?", (run / "codex" / "edge-case-miner.prompt.md").read_text())
-            adv = (run / "codex" / "codex-adversarial.prompt.md").read_text()
-            self.assertIn("Q3: race on retry?", adv)
+            self.assertIn("Q4", out["assignments"]["frontier-judge"])
+            self.assertIn("Q1 [edge-case]: what about max+1?", (run / "prompts" / "edge-case-miner.md").read_text())
+            adv = (run / "prompts" / "adversarial-reviewer.md").read_text()
+            self.assertIn("Q3 [adversarial]: race on retry?", adv)
 
     def test_missing_dossier_fails_the_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             (run / "dossier.md").write_text("tiny")
-            rc, out = call("lanes", "--run", str(run), "--spec", "s.md", "--lanes", "codebase-verifier,codex-frontier")
+            rc, out = call("lanes", "--run", str(run), "--spec", "s.md", "--lanes", "codebase-verifier,frontier-judge")
             self.assertEqual(rc, 1)
             self.assertIn("dossier.md", out["errors"][0])
 
-    def test_substitute_inherits_assignment(self):
+    def test_a_run_planned_by_another_lane_format_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
-            call("lanes", "--run", str(run), "--spec", "s.md", "--lanes", "codebase-verifier,codex-adversarial,codex-frontier")
-            rc, out = call("lanes", "--run", str(run), "--spec", "s.md", "--lanes", "critic-frontier")
-            self.assertEqual(rc, 0, out)
-            self.assertEqual(out["assignments"]["critic-frontier"], json.loads((run / "assignments.json").read_text())["codex-frontier"])
+            old = {**MANIFEST, "lanes": [{**e, "kind": "old"} for e in MANIFEST["lanes"]]}
+            (run / "manifest.json").write_text(json.dumps(old))
+            for cmd in (("lanes", "--spec", "s.md"), ("check-envelopes",), ("merge-check",)):
+                with self.subTest(cmd=cmd[0]):
+                    rc, out = call(cmd[0], "--run", str(run), *cmd[1:], "--lanes", "codebase-verifier")
+                    self.assertEqual(rc, 1)
+                    self.assertIn("different lane format", out["errors"][0])
+                    self.assertIn("without --prior", out["errors"][0])
+
+
+class MinerErrorTests(unittest.TestCase):
+    def test_miners_are_graded_by_their_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = make_run(tmp)
+            err = lambda: run_dir.miner_error(run, "context-dossier-miner")
+            (run / "dossier.md").write_text("x" * 2000)
+            self.assertIsNotNone(run_dir.miner_error(run, "design-decisions-extractor"))
+            (run / "questions.json").write_text("{not json")
+            self.assertIsNotNone(err(), "malformed questions")
+            (run / "questions.json").unlink()
+            self.assertIsNotNone(err(), "missing questions")
+            (run / "dossier.md").write_text("stub")
+            self.assertIn("dossier.md", err())
 
 
 def envelope(run, label, findings, answered):
@@ -499,16 +510,15 @@ def envelope(run, label, findings, answered):
 
 
 class EnvelopeAndReportTests(unittest.TestCase):
-    def test_coverage_gap_fails_for_claude_but_only_warns_for_codex(self):
+    def test_coverage_gap_fails_for_every_lane(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
-            call("lanes", "--run", str(run), "--spec", "s.md", "--lanes", "edge-case-miner,codex-adversarial,codex-frontier")
+            call("lanes", "--run", str(run), "--spec", "s.md", "--lanes", "edge-case-miner,adversarial-reviewer,frontier-judge")
             envelope(run, "edge-case-miner", [("EC-1", "CRITICAL")], [])
-            envelope(run, "codex-adversarial", [], [])
-            rc, out = call("check-envelopes", "--run", str(run), "--lanes", "edge-case-miner,codex-adversarial", "--codex", "codex-adversarial")
+            envelope(run, "adversarial-reviewer", [], [])
+            rc, out = call("check-envelopes", "--run", str(run), "--lanes", "edge-case-miner,adversarial-reviewer")
             self.assertEqual(rc, 1)
-            self.assertEqual(out["unanswered"], {"edge-case-miner": ["Q1"]})
-            self.assertEqual(out["codexUnanswered"], {"codex-adversarial": ["Q3"]})
+            self.assertEqual(out["unanswered"], {"edge-case-miner": ["Q1"], "adversarial-reviewer": ["Q3"]})
 
     def test_duplicate_ids_and_bad_severity_are_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -516,7 +526,7 @@ class EnvelopeAndReportTests(unittest.TestCase):
             envelope(run, "edge-case-miner", [("X-1", "MAJOR")], ["Q1"])
             envelope(run, "security-miner", [("X-1", "MAJOR")], ["Q2"])
             envelope(run, "codebase-verifier", [("CB-1", "HIGH")], [])
-            rc, out = call("check-envelopes", "--run", str(run), "--lanes", "edge-case-miner,security-miner,codebase-verifier", "--codex", "")
+            rc, out = call("check-envelopes", "--run", str(run), "--lanes", "edge-case-miner,security-miner,codebase-verifier")
             self.assertEqual(rc, 1)
             self.assertEqual(len(out["invalid"]), 2)
 
@@ -539,8 +549,8 @@ class EnvelopeAndReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             envelope(run, "edge-case-miner", [("EC-1", "CRITICAL"), ("EC-2", "MAJOR")], ["Q1"])
-            envelope(run, "codex-frontier", [("AST-1", "MAJOR")], [])
-            rc, out = self._merge(run, [{"members": ["EC-1", "AST-1"]}, {"members": ["AST-1"]}], "edge-case-miner,codex-frontier")
+            envelope(run, "frontier-judge", [("AST-1", "MAJOR")], [])
+            rc, out = self._merge(run, [{"members": ["EC-1", "AST-1"]}, {"members": ["AST-1"]}], "edge-case-miner,frontier-judge")
             self.assertEqual(rc, 1)
             text = " ".join(out["errors"])
             self.assertIn("AST-1 is already in F-1", text)
@@ -551,9 +561,9 @@ class EnvelopeAndReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             envelope(run, "edge-case-miner", [("EC-1", "MAJOR"), ("EC-2", "MINOR")], ["Q1"])
-            envelope(run, "codex-research", [("ELV-1", "ELEVATE")], [])
-            envelope(run, "codex-frontier", [("AST-1", "CRITICAL"), ("AST-2", "MAJOR")], [])
-            lanes = "edge-case-miner,codex-research,codex-frontier"
+            envelope(run, "research-auditor", [("ELV-1", "ELEVATE")], [])
+            envelope(run, "frontier-judge", [("AST-1", "CRITICAL"), ("AST-2", "MAJOR")], [])
+            lanes = "edge-case-miner,research-auditor,frontier-judge"
             rc, out = self._merge(run, [{"title": "same defect", "seam": "schema-apply.ts", "members": ["EC-1", "AST-1"]}, {"members": ["AST-2"]}], lanes)
             self.assertEqual(rc, 0, out)
             self.assertEqual((out["totalIds"], out["clusters"]), (3, 2))
@@ -656,7 +666,7 @@ class BatchingTests(unittest.TestCase):
 
     def _report(self, extra=""):
         return ("## Spec Review - Final Report\n\n### Falsifier wave: 2 dispatched over 2 CRITICAL/MAJOR — 1 REFUTED, 1 SURVIVES.\n\n"
-                "### Lane manifest\n| edge-case-miner | run | x |\n| security-miner | SKIPPED (gate: no authz surface) | - |\n| codex-frontier | run | x |\n\n"
+                "### Lane manifest\n| edge-case-miner | run | x |\n| security-miner | SKIPPED (gate: no authz surface) | - |\n| frontier-judge | run | x |\n\n"
                 "### Edge Cases\n| EC-ID | E | B | Spec Coverage | R | Severity |\n|---|---|---|---|---|---|\n"
                 "| EC-1 | w | m | MISSING | fix | CRITICAL | SURVIVES\n\n"
                 "### Consensus Issues\n1. [F-1] [MAJOR] frontier risk (AST-1) REFUTED by falsifier\n" + extra
@@ -666,11 +676,11 @@ class BatchingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             envelope(run, "edge-case-miner", [("EC-1", "CRITICAL")], ["Q1"])
-            envelope(run, "codex-frontier", [("AST-1", "MAJOR")], [])
+            envelope(run, "frontier-judge", [("AST-1", "MAJOR")], [])
             (run / "falsifiers" / "EC-1.json").write_text(json.dumps({"id": "EC-1", "verdict": "SURVIVES", "evidence": "e"}))
             (run / "falsifiers" / "AST-1.json").write_text(json.dumps({"id": "AST-1", "verdict": "REFUTED", "evidence": "e"}))
             (run / "review-report.md").write_text(self._report())
-            flags = ["--run", str(run), "--lanes", "edge-case-miner,codex-frontier", "--manifest", "edge-case-miner,security-miner,codex-frontier",
+            flags = ["--run", str(run), "--lanes", "edge-case-miner,frontier-judge", "--manifest", "edge-case-miner,security-miner,frontier-judge",
                      "--skipped", "security-miner"]
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 0, out)
@@ -682,15 +692,15 @@ class BatchingTests(unittest.TestCase):
     def test_check_report_requires_every_system1_id_and_handoff(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
-            envelope(run, "codex-frontier", [], [])
+            envelope(run, "frontier-judge", [], [])
             env = {"lane": "system1-elevation", "verdict": "", "answered_questions": [],
                    "findings": [{"id": "S1-1", "severity": "ELEVATE", "title": "t"}],
                    "research_handoffs": [{"id": "S1-H1", "question": "q"}]}
             (run / "envelopes" / "system1-elevation.json").write_text(json.dumps(env))
             body = ("## Spec Review - Final Report\n\n### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n\n"
-                    "### Lane manifest\n| system1-elevation | run | x |\n| codex-frontier | run | x |\n\n"
+                    "### Lane manifest\n| system1-elevation | run | x |\n| frontier-judge | run | x |\n\n"
                     "### System 1 Intelligence\n- [S1-1] [ELEVATE] x\n- [S1-H1] q\n\n" + "### Cut from this spec\n- bulk import -> dropped\n\n" + "x" * 400)
-            flags = ["--run", str(run), "--lanes", "system1-elevation,codex-frontier", "--manifest", "system1-elevation,codex-frontier", "--skipped", ""]
+            flags = ["--run", str(run), "--lanes", "system1-elevation,frontier-judge", "--manifest", "system1-elevation,frontier-judge", "--skipped", ""]
             (run / "review-report.md").write_text(body)
             rc, out = call("check-report", *flags)
             self.assertEqual(rc, 0, out)
@@ -711,20 +721,20 @@ class BatchingTests(unittest.TestCase):
     def test_check_report_rejects_unlisted_lane_and_placeholder(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
-            envelope(run, "codex-frontier", [], [])
-            (run / "review-report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n{{LEFTOVER}} codex-frontier\n" + "x" * 500)
-            rc, out = call("check-report", "--run", str(run), "--lanes", "codex-frontier", "--manifest", "codex-frontier,edge-case-miner", "--skipped", "")
+            envelope(run, "frontier-judge", [], [])
+            (run / "review-report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n{{LEFTOVER}} frontier-judge\n" + "x" * 500)
+            rc, out = call("check-report", "--run", str(run), "--lanes", "frontier-judge", "--manifest", "frontier-judge,edge-case-miner", "--skipped", "")
             self.assertEqual(rc, 1)
             joined = " ".join(out["errors"])
             self.assertIn("edge-case-miner is not listed", joined)
             self.assertIn("unfilled placeholders", joined)
 
-    def test_missing_astra_envelope_fails(self):
+    def test_missing_frontier_envelope_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             (run / "review-report.md").write_text("### Falsifier wave: 0 dispatched over 0 CRITICAL/MAJOR — 0 REFUTED, 0 SURVIVES.\n" + "x" * 500)
             rc, out = call("check-report", "--run", str(run), "--lanes", "", "--manifest", "", "--skipped", "")
-            self.assertTrue(any("Astra" in e for e in out["errors"]))
+            self.assertTrue(any("frontier-judge" in e for e in out["errors"]))
 
     def test_summary_hard_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -883,15 +893,15 @@ class ApplyCeilingTests(unittest.TestCase):
 
     def test_apply_ceiling_lanes_max_keeps_floor_gate_keepfrom_and_frontier_lanes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, spec = ceiling_run(tmp, "standard", g=gates(cutover="backfills `orders.total`"), add=["codex-research"],
-                                    reasons={"codex-research": "vendor docs needed"})
+            run, spec = ceiling_run(tmp, "standard", g=gates(cutover="backfills `orders.total`"), add=["research-auditor"],
+                                    reasons={"research-auditor": "vendor docs needed"})
             before = labels(run_dir.read_json(run / "plan.json"))
             self.assertEqual(len(before), 8)
             p = run_dir.apply_ceiling(run, {"lanes_max": 7}, spec)
-            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research"])
+            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["research-auditor"])
             p = run_dir.apply_ceiling(run, {"lanes_max": 2}, spec)
-            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["codex-research", "edge-case-miner", "constraint-reconciler"])
-            self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer", "cutover-architect", "primitive-reuse-auditor"])
+            self.assertEqual([d["label"] for d in p["ceiling"]["dropped"]], ["research-auditor", "edge-case-miner", "constraint-reconciler"])
+            self.assertEqual(sorted(labels(p)), ["codebase-verifier", "completeness-reviewer", "cutover-architect", "frontier-judge", "primitive-reuse-auditor"])
             self.assertEqual((p["planned"], p["ceiling"]["lanes_before"], p["ceiling"]["lanes_after"]), (5, 8, 5))
             self.assertIn("protected lanes alone exceed lanes_max 2", p["ceiling"]["lanes_note"])
             self.assertIn({"label": "edge-case-miner", "reason": "gate: admission ceiling lanes_max 2"}, p["skipped"])
@@ -922,11 +932,11 @@ class ApplyCeilingTests(unittest.TestCase):
             for cap in (3, 2):
                 p = run_dir.apply_ceiling(run, {"review_tier": "light", "lanes_max": cap}, spec)
                 self.assertEqual(p["tier"], "light")
-                self.assertEqual(sorted(labels(p)), ["codebase-verifier", "codex-frontier", "completeness-reviewer", "primitive-reuse-auditor"], cap)
+                self.assertEqual(sorted(labels(p)), ["codebase-verifier", "completeness-reviewer", "frontier-judge", "primitive-reuse-auditor"], cap)
                 ignored = [d for d in p["ceiling"]["dropped"] if d["label"] == "observability-auditor"]
                 self.assertEqual(len(ignored), 1)
                 self.assertTrue(ignored[0]["reason"].startswith("lanePlan drop ignored at tier light: "), ignored)
-        fable = "Opus 5.6 beside the Astra judge cannot settle the ledger replay ordering this spec depends on; it needs a third view."
+        fable = "Opus 5.6 beside the frontier judge cannot settle the ledger replay ordering this spec depends on; it needs a third view."
         with tempfile.TemporaryDirectory() as tmp:
             run, spec = ceiling_run(tmp, "critical", add=["fable-frontier-judge"], reasons={"fable-frontier-judge": fable}, floorDomain="architecture")
             p = run_dir.apply_ceiling(run, {"review_tier": "standard"}, spec)
@@ -960,16 +970,16 @@ class ApplyCeilingTests(unittest.TestCase):
                 if tier != "critical":
                     self.assertNotIn("legal-auditor", labels(run_dir.apply_ceiling(run, {"legal_lane": False}, spec)), tier)
 
-    def test_apply_ceiling_never_cuts_codex_adversarial_at_critical(self):
+    def test_apply_ceiling_never_cuts_the_adversarial_reviewer_at_critical(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, spec = ceiling_run(tmp, "critical", floorDomain="money")
             p = run_dir.apply_ceiling(run, {"review_tier": "critical", "lanes_max": 0}, spec)
-            self.assertIn("codex-adversarial", labels(p))
+            self.assertIn("adversarial-reviewer", labels(p))
             self.assertIn("protected lanes alone exceed lanes_max 0", p["ceiling"]["lanes_note"])
         with tempfile.TemporaryDirectory() as tmp:
-            run, spec = ceiling_run(tmp, "standard", add=["codex-adversarial"], reasons={"codex-adversarial": "one more view"})
+            run, spec = ceiling_run(tmp, "standard", add=["adversarial-reviewer"], reasons={"adversarial-reviewer": "one more view"})
             p = run_dir.apply_ceiling(run, {"lanes_max": 0}, spec)
-            self.assertNotIn("codex-adversarial", labels(p), "protected only at critical")
+            self.assertNotIn("adversarial-reviewer", labels(p), "protected only at critical")
 
     def test_apply_ceiling_records_falsifiers_max_on_the_budget_at_every_tier(self):
         for tier in ("standard", "hotfix"):

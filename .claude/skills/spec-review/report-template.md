@@ -5,7 +5,7 @@ no content are omitted except the header block, the lane manifest and the falsif
 The pipeline checks mechanically (scripts/run_dir.py `check-report` + scripts/validate_review_report.py):
 the one canonical `### Falsifier wave:` line with the real counts; every CRITICAL/MAJOR id from any lane
 envelope present with a REFUTED/SURVIVES verdict on its line (SURVIVES with a "not falsified at tier" note when the tier's falsifier scope excludes it; when an admission's falsifiers_max 0 left a unit unjudged, its ids appear ONLY on its prescribed UNFALSIFIED status line and its own Carried obligations row with the prescribed Obligation cell if owed, both copied from the writer's brief, and the falsifier line then carries "(falsifiers_max 0)" before the dash); every lane in the manifest as run or
-`SKIPPED (gate: <reason>)`; a round-1 Codex Frontier (Astra) or critic-frontier result; no unfilled placeholders;
+`SKIPPED (gate: <reason>)`; a round-1 frontier-judge result; no unfilled placeholders;
 a `### Carried obligations` table with a non-empty Proof cell for every owed CRITICAL/MAJOR id (any lane),
 and, at tier critical, a PRE-MERGE DRIVE and a POST-DEPLOY BAKE row with owner and close-by date;
 at standard/critical (and light with a runtime path) a `### Follow-on dispositions` table where every row has
@@ -21,11 +21,11 @@ primitive-reuse-auditor ran, a `### Primitive map` table.
 
 Severity vocabulary: CRITICAL (security, data loss, compliance, rollback safety; block ship) / MAJOR
 (correctness, availability, contract break; fix before release) / MINOR (performance, cosmetic, edge
-case). Codex words map critical->CRITICAL, high->MAJOR, medium->MAJOR if user-facing else MINOR, low->MINOR.
+case). Verdict words map critical->CRITICAL, high->MAJOR, medium->MAJOR if user-facing else MINOR, low->MINOR.
 ELEVATE and CAUTION (research lane) are NOT on this scale; they live in Industry Insights only.
 
-Consensus rules: 2+ lanes agree = high confidence (a severity boost, not just a dedup key); a Codex-only
-finding is a possible Claude blind spot; a Claude/Codex split on a REPO FACT is settled by the falsifier
+Consensus rules: 2+ lanes agree = high confidence (a severity boost, not just a dedup key); a finding only
+one lane raised is a possible blind spot of the others; a split between lanes on a REPO FACT is settled by the falsifier
 that read the seam, only genuine judgment splits stay under Cross-Examined Disagreements. An unrefuted
 CRITICAL keeps its severity (downgrade guard). Never inject EC/Sec/Obs/DRIFT tables into the spec.
 
@@ -39,30 +39,29 @@ CRITICAL keeps its severity (downgrade guard). Never inject EC/Sec/Obs/DRIFT tab
 ### Profile: <full | standard | light | hotfix> (tier <critical | standard | light | hotfix>) — runtime path: <touched runtime or portal path | none> — dropped lanes: <none | list, each `SKIPPED (gate: <reason>)`>
 ### Lane plan: <the block the pipeline gave you, verbatim: tier, planned vs ran lane counts, advisory budget, manifest files, per-lane reasons>
 ### Lane manifest
-(Reproduce the manifest table the pipeline gave you VERBATIM: every lane is `run`, `FAILED`, `DEAD: <status>`, or `SKIPPED (gate: <reason>)`. Add the Investigation Workflow as `run (brief: <path>)` or `SKIPPED (gate: <reason>)`.)
+(Reproduce the manifest table the pipeline gave you VERBATIM: every lane is `run`, `FAILED`, or `SKIPPED (gate: <reason>)`. Add the Investigation Workflow as `run (brief: <path>)` or `SKIPPED (gate: <reason>)`.)
 ### Falsifier wave: <N> dispatched over <M> CRITICAL/MAJOR — <R> REFUTED, <S> SURVIVES.
-### Codex Standard Verdict: <approve|needs-attention|timed-out>
-### Codex Adversarial Verdict: <approve|needs-attention|timed-out>
-### Codex Research Verdict: <N elevate suggestions / M cautions / timed-out>
-### Codex Frontier (Astra) Verdict: <approve|approve-with-changes|redesign|timed-out — backfilled by critic (opus)>
-### Investigation Verdict: <N verified elevations / M cautions / brief path / skipped (non-Claude runtime) / timed-out>
+### Standard Verdict: <approve|needs-attention|timed-out>
+### Adversarial Verdict: <approve|needs-attention|timed-out>
+### Research Verdict: <N elevate suggestions / M cautions / timed-out>
+### Frontier Verdict: <approve|approve-with-changes|redesign>
+### Investigation Verdict: <N verified elevations / M cautions / brief path / skipped / timed-out>
 ### Spec Drift Verdict: <clean|N candidates|N investigators|timed-out>
 
 ### Consensus Issues (2+ reviewers)
 1. [F-1] [CRITICAL] <issue> — flagged by: <which reviewers>
-   Codex confidence: <0.0-1.0> | File: <path>:<line>
+   Confidence: <0.0-1.0> | File: <path>:<line>
    Recommendation: <specific fix>
 ...
 
-### Codex-Only Findings (investigate — possible Claude blind spot)
-Category: Implementation (from standard) / Risk (from adversarial)
-1. [F-2] [severity] <title>
+### Single-Lane Findings (one lane raised it — possible blind spot of the others)
+1. [F-2] [severity] <title> — flagged by: <lane>
    Body: <finding body>
    File: <path>:<line_start>-<line_end> | Confidence: <score>
    Recommendation: <recommendation>
 ...
 
-Every Consensus/Codex-Only finding carries a stable `F-N` ID (assigned once, at merge time — never renumbered across report revisions), the same way EC-/Sec-/Obs-/LE- rows carry theirs. The falsifier wave (synthesize stage) and the validator (below) refer to findings by these IDs.
+Every Consensus/Single-Lane finding carries a stable `F-N` ID (assigned once, at merge time — never renumbered across report revisions), the same way EC-/Sec-/Obs-/LE- rows carry theirs. The falsifier wave (synthesize stage) and the validator (below) refer to findings by these IDs.
 
 ### Edge Cases (from Edge-Case Miner — semantic boundary enumeration)
 Kept in its own section — boundary enumeration is structurally different from
@@ -152,18 +151,15 @@ or creating a new spec require explicit user decision —
 do not silently edit another worktree. `mark-intentional` requires user
 confirmation and should become project memory if accepted.
 
-### Claude-Only Findings
-1. [severity] <source agent> — <description>
-...
-
 ### Cross-Examined Disagreements
 1. [severity] <topic>
-   Claude position: <position>
-   Codex position: <position>
+   Position A: <position> (<lanes>)
+   Position B: <position> (<lanes>)
+   Independent answer: <which holds and why | unavailable>
    Resolution: <user decision / converged / escalated>
 ...
 
-### Both Codex Reviews Agree (high confidence — different prompts, same conclusion)
+### Standard and Adversarial Reviewers Agree (high confidence — different prompts, same conclusion)
 1. [severity] <standard finding> + <adversarial finding> — same file/concern
 ...
 
@@ -219,17 +215,17 @@ check fails on a missing one); its ELEVATE items are a decision surface, never a
 - Research hand-offs (for the main loop to send to the investigation skill; never auto-applied):
   - [S1-Hn] <one narrow question> — grounds S1-N · <answered by investigation brief <path> | open>
 
-### Industry Insights (elevation, not defects) — Codex Research Auditor + Investigation Workflow
-Kept in its own section on purpose — elevation suggestions are NOT severity-ranked against defects. Present as a separate decision surface. **Two independent lanes feed it:** the Codex Industry Research Auditor (Agent 9 — external-only, single-model) and the Investigation Workflow (Agent 11 — code-grounded, adversarially verified in code). Merge them per theme:
+### Industry Insights (elevation, not defects) — Research Auditor + Investigation Workflow
+Kept in its own section on purpose — elevation suggestions are NOT severity-ranked against defects. Present as a separate decision surface. **Two independent lanes feed it:** the Industry Research Auditor (external-only) and the Investigation Workflow (code-grounded, adversarially verified in code). Merge them per theme:
 - Where **both lanes agree** on an ELEVATE/CAUTION → mark `lane: both` = high confidence.
 - Where only the **investigation lane's *verified* evidence** supports a point → keep it (it cleared the in-code verify partition).
-- Where a Codex ELEVATE/CAUTION is **unverified** by the investigation lane → flag it `(unverified)` and leave the call to the user; never auto-apply it.
+- Where a research-auditor ELEVATE/CAUTION is **unverified** by the investigation lane → flag it `(unverified)` and leave the call to the user; never auto-apply it.
 - The investigation brief lives at `docs/investigations/…` — cite it as a source for the points it grounds.
 
 **Theme: <spec theme>**
-- [ELEVATE] <OSS library or industry pattern> — <repo URL or blog URL> — `lane: codex | investigation | both`
+- [ELEVATE] <OSS library or industry pattern> — <repo URL or blog URL> — `lane: research | investigation | both`
   Why it fits: <one line> | Evidence: <file:line or live URL> | Refactor suggestion: <concrete change>
-- [CAUTION] <spec claim vs. established practice> — <authoritative URL> — `lane: codex | investigation | both`
+- [CAUTION] <spec claim vs. established practice> — <authoritative URL> — `lane: research | investigation | both`
   What the spec says: <quote> | What the source says: <quote> | Verified: yes/no | Your call: adopt / reject / flag
 
 **Theme: <next spec theme>**
@@ -262,7 +258,7 @@ Every unresolved claim about the acceptance path or an in-force rule: an uncaptu
 failure masks the next), fixture readiness for every drive or bake leg, and for a performance goal a full-path trace
 with per-hop timing. Run each read-only, time-boxed probe before the affected build and apply its result to the spec before fix verification. At most 3
 rows: merge probes that share a seam, or add `probe cap override: <reason>` under the table. Probes run on the
-cheapest lane class (Codex `luna` first, Sonnet or Haiku fallback, never Opus).
+cheapest lane class (Haiku or Sonnet, never Opus).
 
 | U-ID | Claim | Why unproven | Probe | Time-box | Blocks ship |
 |---|---|---|---|---|---|

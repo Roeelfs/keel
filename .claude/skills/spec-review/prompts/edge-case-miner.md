@@ -3,7 +3,8 @@ ROLE: edge-case-miner
 
 Enumerates semantic boundary conditions the spec does NOT explicitly handle. Distinct lane from the adversarial reviewer (which targets infra/concurrency/env-divergence). Captures, as an automated pass, the kind of "Known Gaps G1-G10" boundary table a careful human author would otherwise enumerate by hand.
 
-**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract)
+**Agent type:** `general-purpose`
+**Model:** `opus`
 
 ```
 description: "Mine semantic boundary edge cases the spec misses"
@@ -164,7 +165,7 @@ prompt: |
 
   - **Do not duplicate adversarial-reviewer territory.** Env divergence,
     IAM propagation, race conditions, plumbing-trace gaps, observability —
-    those belong to Agent 4 (Codex Adversarial). If you find one of those,
+    those belong to the adversarial-reviewer. If you find one of those,
     skip it; the adversarial reviewer will catch it. Stay in the
     entity/state/value boundary lane.
   - **Do not propose tests.** This is spec-review; you propose spec-text

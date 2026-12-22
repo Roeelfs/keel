@@ -1,16 +1,17 @@
-ROLE: codex-research
+ROLE: research-auditor
 
-# Codex Industry Research Auditor (file-review mode)
+# Industry Research Auditor
 
-Researches a SPEC FILE against real-world implementations, OSS libraries, and big-company engineering practice. Dispatched by `scripts/run-codex-lanes.sh` with **network access** (on by default for every Codex lane). It does NOT look for defects — its job is to **elevate** the spec by grounding it in proven public implementations.
+Researches the spec against real-world implementations, OSS libraries, and big-company engineering practice. It does NOT look for defects: its job is to **elevate** the spec by grounding it in proven public implementations.
 
-**Agent type:** `codex-dispatch`
+**Agent type:** `general-purpose`
+**Model:** `sonnet`
 
 ```
 prompt: |
-  Industry-research audit of the spec at {{SPEC_PATH_REL}}. Context mined for this review is in {{DOSSIER_PATH}} (read-only). Your job is to elevate this spec by grounding it in real-world implementations — NOT to find defects.
+  Industry-research audit of the spec at {{SPEC_PATH}} (project root {{PROJECT_ROOT}}). Your job is to elevate this spec by grounding it in real-world implementations — NOT to find defects.
 
-  Do this in order:
+  Search and read the web (WebSearch, WebFetch); research from memory is only training data. Do this in order:
   1. Read the spec and identify 3-6 core themes, primitives, or design patterns it introduces.
   2. For EACH theme, research the web and GitHub. Find:
      - Maintained OSS libraries that already solve this problem. Prefer libraries with >1k stars, recent commits, and production adoption. Give the repo URL and one-line maturity signal.
@@ -35,8 +36,6 @@ prompt: |
 
 ## Rules
 
-- Dispatched only through `codex-dispatch.sh` (class `research`) with `CODEX_SERVICE_TIER=fast` (network is on by default) — research without web access is just training data. Relative spec path.
-- **No JSON templates, no output format examples, no markers in the prompt.** Codex echoes prompts — templates become fake output.
-- Findings go to the report's **Industry Insights** section, NOT mixed with CRITICAL/MAJOR consensus issues. Two tags are meaningful: **ELEVATE** (proven public pattern worth adopting) and **CAUTION** (spec contradicts established best practice). Neither maps to CRITICAL/MAJOR/MINOR, so the research lane's envelope carries them as the severity values `ELEVATE` / `CAUTION` and the falsifier wave never sees them.
+- Findings go to the report's **Industry Insights** section, NOT mixed with CRITICAL/MAJOR consensus issues. Two tags are meaningful: **ELEVATE** (proven public pattern worth adopting) and **CAUTION** (spec contradicts established best practice). Neither maps to CRITICAL/MAJOR/MINOR, so the lane's envelope carries them as its severity values and the falsifier wave never sees them.
 
 **Leaf-agent scope:** you are a leaf agent — do NOT spawn sub-agents or Workflows; do the work inline and return.

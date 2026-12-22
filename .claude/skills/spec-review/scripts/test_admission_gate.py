@@ -273,8 +273,7 @@ class Gate(unittest.TestCase):
         prior, root = self.run_dir("prior", why_done=True)
         (prior / "inputs" / "admission.jsonl").write_text("")
         self.assertEqual(self.prepare(prior, "--ticket", "T-10p")[0], 0)
-        ts.write_codex_miner(prior)
-        ts.rcall("extract-finish", "--run", str(prior))
+        ts.write_miner(prior)
         self.assertEqual(self.finish(prior)[0], 0)
         run, _ = self.run_dir()
         rc, out = self.prepare(run, "--prior", str(prior), "--ticket", "T-10", "--track", "core")
@@ -373,8 +372,7 @@ class Gate(unittest.TestCase):
             run, _ = self.run_dir(f"run-{checkpoint}", why_done=True)
             ts.why_envelope(run)
             self.assertEqual(self.prepare(run, "--ticket", "T-15")[0], 0)
-            ts.write_codex_miner(run)
-            ts.rcall("extract-finish", "--run", str(run))
+            ts.write_miner(run)
             self.assertEqual(self.finish(run)[0], 0, "the run dir was runnable")
         rid = self.review_req("T-15")
         self.decide("park", rid, reason="the Overseer parked the review")
@@ -442,10 +440,9 @@ class Gate(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(json.loads((run / "plan.json").read_text()), original)
         self.assertEqual(self.prepare(run)[0], 0)
-        ts.write_codex_miner(run)
-        ts.rcall("extract-finish", "--run", str(run))
+        ts.write_miner(run)
         rc, out = self.finish(run)
-        self.assertEqual(sorted(out["claudeLanes"] + out["codexLanes"]), sorted(e["label"] for e in original["run"]))
+        self.assertEqual(sorted(l["label"] for l in out["reviewLanes"]), sorted(e["label"] for e in original["run"]))
 
     def test_19_receipt_history_keeps_the_stop_row_after_a_proceed_and_reprints_changed_amend_text(self):
         self.ready()
@@ -505,8 +502,7 @@ class Gate(unittest.TestCase):
         prior, _ = self.run_dir("prior", why_done=True)
         (prior / "inputs" / "admission.jsonl").write_text("")
         self.assertEqual(self.prepare(prior, "--ticket", "T-prior")[0], 0)
-        ts.write_codex_miner(prior)
-        ts.rcall("extract-finish", "--run", str(prior))
+        ts.write_miner(prior)
         self.assertEqual(self.finish(prior)[0], 0)
         return prior
 

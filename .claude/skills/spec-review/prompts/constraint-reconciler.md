@@ -3,7 +3,8 @@ ROLE: constraint-reconciler
 
 Pairs every value the spec adds or tightens with every operational lifecycle that value must survive, and reports each pair that cannot both hold. Distinct from the edge-case miner (boundaries of one operation) and the codebase verifier (do references exist): this lane reconciles two correct-looking numbers or rules against each other. The failure it exists for: reviews tighten lifetimes one at a time, never against rotation, so a 72h claim lease bound to a 48h credential strands every long claim by construction, and the defect first shows at the live bake.
 
-**Agent type:** `codex-dispatch` (a read-only repo review whose deliverable is a document, so it runs on Codex with the delivery contract)
+**Agent type:** `general-purpose`
+**Model:** `sonnet`
 
 ```
 description: "Reconcile every added or tightened limit against the lifecycles it must survive"

@@ -6,8 +6,8 @@ Usage:  python3 lane_spend.py <workflow run dir>   ->  writes <dir>/lane-spend.j
 Every spec-review lane prompt starts with a fixed `ROLE: <label>` line. This reads each
 `agent-*.jsonl` in the run dir (JSON parsing, never grep), takes the ROLE from the first user
 message, and sums input + cache_read + cache_creation + output tokens (a message id seen on several
-streamed lines counts once, at its largest usage). Zero saving by itself: it exists so the costliest
-Claude lanes can be moved to Codex with evidence.
+streamed lines counts once, at its largest usage). Zero saving by itself: it exists so tier
+ceilings, reservations and lane models are set from measured spend.
 """
 import json
 import re
@@ -114,34 +114,17 @@ def quota_hits(paths, marker=None):
     return hits
 
 
-TOKENS_RE = re.compile(r"tokens used\s*:?\s*\n?\s*([\d,]+)", re.I)
-
-
-def codex_tokens(run):
-    """Tokens each Codex dispatch of the run reported (`tokens used` in its .log), keyed by out-file stem."""
-    out = {}
-    for log in sorted((Path(run) / "codex").glob("*.log")):
-        if log.name.endswith(".dispatch.log"):
-            continue
-        hits = TOKENS_RE.findall(log.read_text(encoding="utf-8", errors="replace"))
-        if hits:
-            out[log.name.replace(".out.md.log", "").replace(".log", "")] = int(hits[-1].replace(",", ""))
-    return out
-
-
 def run_spend(run, sid, ceiling, wf_dirs=None, projects_root=None):
-    """Spend of ONE spec-review run: its Claude lanes (agents whose prompt names the run dir) plus its
-    Codex dispatches, against the tier's tokenCeiling. warn at 1.0x, stop at 1.5x."""
+    """Spend of ONE spec-review run: the agents whose prompt names the run dir, against the
+    tier's tokenCeiling. warn at 1.0x, stop at 1.5x."""
     dirs = [Path(d) for d in wf_dirs] if wf_dirs else workflow_dirs(sid, projects_root)
     files = [f for d in dirs for f in d.glob("agent-*.jsonl")]
     roles = roles_from_files(files, marker=str(run))
-    claude = sum(r["total"] for r in roles.values())
-    codex = codex_tokens(run)
-    total = claude + sum(codex.values())
+    total = sum(r["total"] for r in roles.values())
     ratio = round(total / ceiling, 3) if ceiling else 0
-    return {"claudeTotal": claude, "codexTotal": sum(codex.values()), "total": total, "tokenCeiling": ceiling,
+    return {"total": total, "tokenCeiling": ceiling,
             "ratio": ratio, "warn": bool(ceiling) and ratio >= 1.0, "stop": bool(ceiling) and ratio >= STOP_RATIO,
-            "roles": roles, "codex": codex, "workflowDirs": [str(d) for d in dirs]}
+            "roles": roles, "workflowDirs": [str(d) for d in dirs]}
 
 
 STOP_RATIO = 1.5

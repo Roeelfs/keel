@@ -5,7 +5,7 @@ A cheap verification sub-agent dispatched per CRITICAL/MAJOR finding AFTER the r
 
 Dispatch one falsifier per CRITICAL/MAJOR finding (batch trivially-related findings). It also owns three standing duties:
 - **Citation verification** — every symbol/file/line/component a reviewer (or the coordinator's proposed fix) INTRODUCES into the spec is grep-confirmed against live code. Phantom symbols in applied fixes are a recurring external-reviewer catch that should never leave this pipeline.
-- **Factual-split resolution** — when two lanes disagree on a repo fact (store boundary, symbol existence, schema shape), the falsifier resolves it by READING the seam/migration/registry, not by debate. Most Claude↔Codex "disagreements" are factual questions with a 1-grep answer.
+- **Factual-split resolution** — when two lanes disagree on a repo fact (store boundary, symbol existence, schema shape), the falsifier resolves it by READING the seam/migration/registry, not by debate. Most lane disagreements are factual questions with a 1-grep answer.
 - **Downgrade guard** — a CRITICAL may only be downgraded or folded into "docs-only" with refuting evidence. If the falsifier cannot refute it, the severity STANDS, whatever the coordinator's instinct says.
 
 **Agent type:** `general-purpose`

@@ -82,11 +82,10 @@ then in Claude Code:
 
 > Run spec-review on docs/specs/0001-task-sharing.md
 
-The `spec-review` skill mines your session's decisions, dispatches the 10 reviewers
+The `spec-review` skill mines your session's decisions, dispatches its reviewers
 in parallel (plus the `investigation` Workflow grounding the elevation lane in real
-industry evidence), cross-examines any Claude↔Codex disagreements, and reports
-findings — applying only real design fixes to the spec prose. (No Codex CLI
-installed? It runs the Claude lanes and skips the Codex ones.)
+industry evidence), cross-examines real disagreements between lanes, and reports
+findings — applying only real design fixes to the spec prose.
 
 ### Plan and execute tests
 
@@ -121,5 +120,3 @@ A second session that tries to claim an overlapping path is refused.
   `export CLAUDE_SESSION_ID=$(uuidgen)`.
 - **`flock: command not found`** — `brew install flock` (macOS). The tooling degrades
   to best-effort without it, but the locks won't serialize.
-- **Codex lanes skipped** — that's expected without the Codex CLI; the review still
-  runs Claude-only.

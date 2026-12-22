@@ -3,7 +3,8 @@ ROLE: codebase-verifier
 
 Checks the spec against the actual codebase: do referenced files exist? Are there duplicate implementations? Stale code? Repeat-fix hotspots? What is the FULL blast radius of every seam the spec changes?
 
-**Agent type:** `codex-dispatch` (moved off the Claude window 2026-10-04: a read-only repo review; its own lane cost 3.7-5.9M Claude context tokens per run)
+**Agent type:** `general-purpose`
+**Model:** `sonnet`
 
 ```
 description: "Verify spec against codebase: references, duplicates, stale code, blast radius"

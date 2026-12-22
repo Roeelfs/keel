@@ -382,7 +382,7 @@ def decisions_errors(text):
 
 
 VERDICT_TARGET_BYTES = 2048
-VERDICT_HEADERS = re.compile(r"^###\s*(?:Spec|Done scenario|Review round|Spec delta|Profile|Falsifier wave|Codex Frontier \(Astra\) Verdict):.*$",
+VERDICT_HEADERS = re.compile(r"^###\s*(?:Spec|Done scenario|Review round|Spec delta|Profile|Falsifier wave|Frontier Verdict):.*$",
                              re.MULTILINE | re.IGNORECASE)
 VERDICT_SECTIONS = ("Carried obligations", "Noted, not owed", CUT_TITLE, "Founder decisions owed", "Unknowns", "Follow-on dispositions")
 

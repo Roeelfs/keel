@@ -6,7 +6,7 @@ Checks every third-party package, SDK and vendor API the spec relies on against 
 **Runs:** always, in every profile (a known-exploited advisory on a pinned version is never out of scope). When the spec touches no third-party dependency, the lane says so in one line and stops.
 
 **Agent type:** `general-purpose`
-**Model:** `opus` (security work: the Claude ceiling since founder 2026-10-24; the Codex astra frontier lane runs beside it)
+**Model:** `opus` (security work: the model ceiling since founder 2026-10-24; the frontier judge runs beside it)
 **Read-only:** strictly. Registry and docs reads only; never install, upgrade or edit a lockfile.
 
 ```

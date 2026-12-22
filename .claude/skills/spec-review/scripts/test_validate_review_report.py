@@ -17,7 +17,7 @@ PASSING_REPORT = """\
 
 ### Consensus Issues (2+ reviewers)
 1. [F-1] [CRITICAL] Some issue — flagged by: completeness, codebase
-   Codex confidence: 0.8 | File: foo.py:10
+   Confidence: 0.8 | File: foo.py:10
    Recommendation: fix it
 
 ### Edge Cases (from Edge-Case Miner — semantic boundary enumeration)
@@ -335,7 +335,7 @@ class CompletionRuleTests(unittest.TestCase):
         self.assertEqual(self.errs(marked.replace("## Carried obligations", owed + "## Carried obligations")), [])
 
     def test_primitive_map_required_where_the_lane_ran(self):
-        lane = "| primitive-reuse-auditor | run | codex-dispatch / class verify |\n"
+        lane = "| primitive-reuse-auditor | run | general-purpose / sonnet |\n"
         report = tiered(STD) + "\n### Lane manifest\n| Lane | Status | Agent / model |\n|---|---|---|\n" + lane
         self.assertTrue(any("no '### Primitive map'" in f for f in self.errs(report)))
         pm = ("### Primitive map\n| Capability | Existing primitive (file:line) | Verdict | Reason if NEW |\n|---|---|---|---|\n"

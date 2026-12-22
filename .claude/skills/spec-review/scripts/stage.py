@@ -11,13 +11,11 @@ ceiling, report brief) and prints ONE JSON object with the exact args of the nex
                  is refused; --joined makes it the ONE joined-scope delta round, outside the cap)
   finish-prepare lane prompts for the lanes that run this wave
   post-review    drift briefs, question coverage, spend gate -> review2 args
-  synth-prep     Codex status, substitute critics, envelope check, merge check
+  synth-prep     required-lane check, envelope check, merge check
   falsify-prep   merge validation, spend gate, falsifier plan -> batches
   falsify-check  verdict coverage, then writes the synthesis-writer brief
   report-check   mechanical report check; writes lane-spend.json; archives the run dir; publishes the short verdict
   mark-applied   record which merged findings the fixing step applied
-  extract-plan   list the OK Codex lanes whose prose output needs an envelope (luna extraction)
-  extract-envelopes   validate and write the envelopes the luna extraction produced
   spend          write lane-spend.json now
   quota-clear    resume a quota-stopped review after the limit reset (the gates refuse until then)
 
@@ -44,7 +42,6 @@ import lane_spend  # noqa: E402
 import run_dir as rd  # noqa: E402
 import validate_review_report as vrr  # noqa: E402
 
-SEV_MAP = "Codex severity words map: critical -> CRITICAL; high -> MAJOR; medium -> MAJOR if user-facing else MINOR; low -> MINOR."
 HARD = {
     "adr": "the adr-auditor found the spec changes an Accepted ADR/invariant with no founder-approval marker",
     "legal": "the legal-auditor found the spec breaches an in-force legal commitment with no founder-approval marker",
@@ -66,6 +63,7 @@ def load_plan(run):
     plan = rd.read_json(Path(run) / "plan.json")
     if not isinstance(plan, dict):
         raise rd.StageError("plan.json missing: run `run_dir.py plan` first")
+    rd.refuse_foreign(run, plan)
     return plan
 
 
@@ -87,6 +85,14 @@ def protected(entry, plan):
     return bool(entry.get("floor") or rd.fired_gate(entry, plan["gates"]))
 
 
+def required(entry, plan):
+    """Lanes a review cannot complete without: the protected ones, the frontier judge, every security lane,
+    each lane kept at this tier (lanes.json `keepFrom`) and the adversarial reviewer at critical."""
+    return bool(protected(entry, plan) or entry["label"] == rd.FRONTIER_LANE or "security" in entry.get("tags", [])
+                or plan["tier"] in rd.kept_tiers(entry)
+                or (plan["tier"] == "critical" and entry["label"] == rd.ADVERSARIAL_LANE))
+
+
 def lane_meta(e, wiring_type=None):
     meta = {"label": e["label"], "agentType": wiring_type if (wiring_type and e["label"] == "runtime-wiring") else e["agentType"]}
     if e.get("model"):
@@ -94,6 +100,12 @@ def lane_meta(e, wiring_type=None):
     if e.get("fableWhy"):
         meta["fableWhy"] = e["fableWhy"]
     return meta
+
+
+def lane_failures(run, labels):
+    """{label: reason} for each lane whose envelope file is missing or malformed."""
+    errors = {l: rd.read_envelope(run, l) for l in labels}
+    return {l: err for l, (env, err) in errors.items() if env is None}
 
 
 def has_envelope(run, label):
@@ -143,16 +155,21 @@ def light_budget(plan, at, kinds, spent=0):
                             f"exceeds the {ceiling:,}-token ceiling")
 
 
+def reservation(entry):
+    """The lanes.json lightTokenReservations key a lane draws on: its model, or agentDefault when its agent type picks one."""
+    return entry.get("model") or "agentDefault"
+
+
 def light_review_budget(plan, at, labels=None, spent=0):
     if plan["tier"] != "light":
         return
-    kinds = [e["kind"] for e in plan["run"] if labels is None or e["label"] in labels]
+    kinds = [reservation(e) for e in plan["run"] if labels is None or e["label"] in labels]
     light_budget(plan, at, [*kinds, "merge", "report"], spent)
 
 
 def quota_gate(run, at, sid=None, wf_dirs=None):
-    """The first session/weekly limit in a review (a Claude agent's limit message, or a Codex lane graded QUOTA)
-    stops the whole review: sticky `quotaStopped` in state.json, no further lane, retry or stage. Returns the
+    """The first session/weekly limit in a review (an agent's limit message) stops
+    the whole review: sticky `quotaStopped` in state.json, no further lane, retry or stage. Returns the
     stop object, or None. `quota-clear` (after the reset) is the only way to resume."""
     st = load_state(run)
     since = st.get("quotaClearedAt", "")
@@ -161,16 +178,14 @@ def quota_gate(run, at, sid=None, wf_dirs=None):
         sid = sid_file.read_text(encoding="utf-8").strip()
     dirs = [Path(d) for d in wf_dirs] if wf_dirs else lane_spend.workflow_dirs(sid)
     hits = [h for h in lane_spend.quota_hits([f for d in dirs for f in d.glob("agent-*.jsonl")], marker=str(run)) if h["ts"] > since]
-    status = rd.codex_status_rows(run)
-    codex = [] if since else [l for l, r in status.items() if r["status"] == "QUOTA"]
-    if not (hits or codex or st.get("quotaStopped")):
+    if not (hits or st.get("quotaStopped")):
         return None
     prev = st.get("quotaStopped") or {}
     plan = rd.read_json(Path(run) / "plan.json")
     labels = [e["label"] for e in plan["run"]] if isinstance(plan, dict) else []
-    not_run = [l for l in labels if not has_envelope(run, l) and status.get(l, {}).get("status") != "OK"]
-    stop = {"claude": sorted({h["role"] for h in hits} | set(prev.get("claude", []))), "codex": sorted(set(codex) | set(prev.get("codex", []))),
-            "message": (hits[0]["text"] if hits else prev.get("message", "Codex lane BLOCKED-ON-QUOTA")), "at": prev.get("at", at),
+    not_run = [l for l in labels if not has_envelope(run, l)]
+    stop = {"lanes": sorted({h["role"] for h in hits} | set(prev.get("lanes", []))),
+            "message": hits[0]["text"] if hits else prev["message"], "at": prev.get("at", at),
             "notRun": [f"{l}: not run: quota" for l in not_run]}
     st["quotaStopped"] = stop
     save_state(run, st)
@@ -185,7 +200,7 @@ def quota_gate(run, at, sid=None, wf_dirs=None):
 def quota_emit(stop):
     line = (f"QUOTA STOP ({stop['message']}): launch NO further lane, retry or Workflow in this review; "
             f"resume only after the reset with `stage.py quota-clear --run <runDir>`, then rerun this gate")
-    return rd.emit({"ok": False, "quotaStopped": True, "stop": line, "claude": stop["claude"], "codex": stop["codex"],
+    return rd.emit({"ok": False, "quotaStopped": True, "stop": line, "lanes": stop["lanes"],
                     "notRun": stop["notRun"], "errors": [line]}, False)
 
 
@@ -212,18 +227,6 @@ def spend_note(sp, at):
 def cmd_spend(a):
     sp = spend_gate(a.run, a.checkpoint or "manual", a.sid or None, [d for d in rd.csv(a.wf_dirs)] or None)
     return rd.emit({"ok": True, "spend": spend_brief(sp), "path": str(Path(a.run) / "lane-spend.json")})
-
-
-def cmd_review_budget(a):
-    """The Codex wrapper shares the pre-wave spend snapshot with the parallel Workflow launch."""
-    plan = load_plan(a.run)
-    if plan["tier"] == "light":
-        sp = rd.read_json(Path(a.run) / "lane-spend.json", {}) or {}
-        spent = next((c["total"] for c in reversed(sp.get("checkpoints", [])) if c["at"] == "pre-review"), None)
-        if type(spent) is not int or spent < 0:
-            raise rd.StageError("LIGHT BUDGET REFUSED: run finish-prepare before launching the review")
-        light_review_budget(plan, "Codex review", load_state(a.run).get("rerun") or None, spent)
-    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +266,7 @@ def spec_diff(run, prior, what):
     gone = [n for n in need if not (prior / n).is_file()]
     if gone:
         raise rd.StageError(f"prior run {prior} cannot seed a {what} (missing {gone}); restore the round-1 archive")
+    load_plan(prior)
     for n in ("dossier.md", "questions.json", "decisions.json"):
         if (prior / n).is_file():
             shutil.copyfile(prior / n, run / n)
@@ -312,7 +316,6 @@ def build_delta(run, prior, plan):
         verdicts, _, _ = rd.falsifier_counts(prior, ids)
     refuted = {i for i, v in verdicts.items() if v == "REFUTED"}
     applied_ids = {m for u in prior_units if u.get("applied") is True for m in u["members"]}
-    manifest = rd.load_manifest(str(run))
     assignments_prior = rd.read_json(prior / "assignments.json", {}) or {}
     rerun, carried, why = [], [], {}
     own_extra = {}
@@ -320,6 +323,9 @@ def build_delta(run, prior, plan):
         label = e["label"]
         env, _ = rd.read_envelope(prior, label)
         if env is None:
+            rerun.append(label)
+            why[label] = "run in full: no valid envelope in the prior run"
+            own_extra[label] = "### No prior review from this lane\nThis lane left no usable result in round 1. Review the whole spec with your full checklist; the fix-only limit above does not apply to you."
             continue
         fixes = [f for f in env["findings"] if f["id"] in applied_ids]
         if fixes:
@@ -327,7 +333,7 @@ def build_delta(run, prior, plan):
             titles = ", ".join(f["id"] for f in fixes)
             why[label] = f"re-run: verify fixes for {titles}"
             own_extra[label] = "### Prior findings to verify\n" + "\n".join(f"- {f['id']}: {f['title']}" for f in fixes)
-            source = rd.lane_file(manifest, prior, label)
+            source = rd.lane_file(prior, label)
             if source.is_file():
                 own_extra[label] += f"\nRead the original findings in {source}."
         else:
@@ -337,8 +343,8 @@ def build_delta(run, prior, plan):
         env, _ = rd.read_envelope(prior, label)
         keep = [f for f in env["findings"] if f["id"] not in refuted and f["id"] not in applied_ids]
         rd.write(run / "envelopes" / f"{label}.json", json.dumps({**env, "findings": keep, "carried_from": str(prior)}, indent=1))
-        src = rd.lane_file(manifest, prior, label)
-        dst = rd.lane_file(manifest, run, label)
+        src = rd.lane_file(prior, label)
+        dst = rd.lane_file(run, label)
         if src.is_file():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
@@ -484,7 +490,7 @@ def cmd_why_gate(a):
         first = rec.get("status") != "skipped"
         rd.write(why_path(run), json.dumps({"status": "skipped", "reason": reason}))
         return rd.emit({"ok": True, "whyGate": "skipped", "next": "prepare", **adm, **({"skipReason": reason} if first else {})})
-    entry = rd.entry_by_label(rd.read_json(run / "manifest.json") or rd.load_manifest(), "why-gate")
+    entry = rd.entry_by_label(rd.load_manifest(str(run)), "why-gate")
     body = rd.extract_body((rd.SKILL_DIR / "prompts" / entry["prompt"]).read_text(encoding="utf-8"))
     values = {"SPEC_PATH": a.spec, "PROJECT_ROOT": a.root, "CONTEXT_BLOCK": (run / "inputs" / "context.md").read_text(encoding="utf-8").strip()}
     contract = f"""
@@ -764,12 +770,14 @@ def cmd_prepare(a):
     rc, init = sub(rd.cmd_init, run=a.run, spec=a.spec, root=a.root, sid=a.sid, runtime=a.runtime, skill_dir=a.skill_dir)
     if rc:
         return rd.emit(init, False)
-    st = {"claude": [], "codex": [], "carried": [], "prior": a.prior or None, "reviewPath": None, "prepare": "ok", "round": rnd,
+    st = {"lanes": [], "miners": [] if a.prior else init["miners"], "carried": [], "prior": a.prior or None, "reviewPath": None, "prepare": "ok", "round": rnd,
           "specPath": str(spec_file(a).resolve()), **({"roundKind": "joined-delta"} if joined else {})}
     last = receipts(a.run)[-1]
     notes = [f"admission: {decision} {last['id']} {last['state']}", *lines, f"decisions mining: {init['decisionsNote']}",
-             f"lane plan: tier {plan['tier']}, {plan['planned']} lanes ({plan['plannedCodex']} Codex) from {', '.join(plan['files'])}"
+             f"lane plan: tier {plan['tier']}, {plan['planned']} lanes from {', '.join(plan['files'])}"
              + (f"; over budget (advisory): {'; '.join(plan['overBudget'])}" if plan["overBudget"] else "")]
+    if not a.prior and (foreign := spec_archives(a)[1]):
+        notes.append(f"{len(foreign)} archived review(s) of this spec used another lane format and cannot seed fix verification: this is a fresh full round 1 ({foreign[-1]})")
     out = {"ok": True, "decisions": init["decisions"], "notes": notes}
     if a.prior:
         d = (build_joined_delta if joined else build_delta)(a.run, a.prior, plan)
@@ -779,9 +787,13 @@ def cmd_prepare(a):
         notes.append(f"{d['mode']} re-review of {a.prior} ({d['editLines']} changed lines): re-run {len(d['rerun'])} lane(s), carried {len(d['carried'])}; changed sections: {len(d['changed'])}")
         out.update({"next": "finish-prepare", "delta": {k: d[k] for k in ("mode", "rerun", "carried", "why")}})
     else:
-        out.update({"next": "extract", "extractCommand": f"bash {a.skill_dir}/scripts/run-codex-lanes.sh {a.run} extract"})
+        out.update({"next": "prepare", "prepareArgs": miner_args(a.run, init["miners"])})
     save_state(a.run, st)
     return rd.emit(out)
+
+
+def miner_args(run, miners):
+    return {"stage": "prepare", "miners": miners, "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}
 
 
 def cmd_finish_prepare(a):
@@ -790,6 +802,10 @@ def cmd_finish_prepare(a):
     if st.get("admission") == "stopped" or st.get("prepare") != "ok":
         return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["admission"],
                         "errors": [STOPPED if st.get("admission") == "stopped" else "no successful `stage.py prepare` in state.json: run it first"]}, False)
+    bad = {m: err for m in st.get("miners", []) if (err := rd.miner_error(run, m))}
+    if "context-dossier-miner" in bad:
+        return rd.emit({"ok": False, "errors": [f"{m}: {err}" for m, err in bad.items()], "relaunch": miner_args(run, list(bad)),
+                        "next": "run Workflow with `relaunch`, then rerun finish-prepare"}, False)
     labels = st.get("rerun", [e["label"] for e in plan["run"]])
     if plan["tier"] == "light":
         light_review_budget(plan, "finish-prepare", labels)
@@ -798,13 +814,13 @@ def cmd_finish_prepare(a):
     rc, lanes = sub(rd.cmd_lanes, run=a.run, spec=a.spec, lanes=",".join(labels))
     if rc:
         return rd.emit(lanes, False)
-    st["claude"], st["codex"] = lanes["claude"], lanes["codex"]
+    st["lanes"] = lanes["lanes"]
     save_state(run, st)
     by = {e["label"]: e for e in plan["run"]}
     notes = [f"{l}: {st['why'][l]}" for l in st.get("carried", []) if l in st.get("why", {})]
-    return rd.emit({"ok": True, "claudeLanes": lanes["claude"], "codexLanes": lanes["codex"], "carried": st.get("carried", []),
-                    "reviewLanes": [lane_meta(by[l], a.wiring_type) for l in lanes["claude"]],
-                    "codexCommand": f"bash {rd.SKILL_DIR}/scripts/run-codex-lanes.sh {run} {plan['profile']}",
+    notes += [f"{m}: {err}; reviewers lose the decisions cross-check (non-blocking)" for m, err in bad.items()]
+    return rd.emit({"ok": True, "carried": st.get("carried", []),
+                    "reviewLanes": [lane_meta(by[l], a.wiring_type) for l in lanes["lanes"]],
                     "skipped": [f"{s['label']}: {s['reason']}" for s in plan["skipped"]], "notes": notes})
 
 
@@ -818,17 +834,20 @@ def cmd_post_review(a):
     if stop:
         return quota_emit(stop)
     by = {e["label"]: e for e in plan["run"]}
-    present = [l for l in st["claude"] if has_envelope(run, l)]
-    failed = [l for l in st["claude"] if l not in present]
+    why = lane_failures(run, st["lanes"])
+    present = [l for l in st["lanes"] if l not in why]
+    # One relaunch each; after that a lane the review can complete without is reported FAILED, a required one still blocks.
+    failed = [l for l in why if required(by[l], plan) or l not in st.get("relaunched", [])]
     if failed:
         if plan["tier"] == "light":
             sp = spend_gate(run, "pre-review-relaunch")
             light_review_budget(plan, "review relaunch", failed, sp["total"])
-        return rd.emit({"ok": False, "failed": failed,
-                        "errors": [f"{l}: FAILED (no envelope written)" for l in failed],
+        st["relaunched"] = sorted({*st.get("relaunched", []), *failed})
+        save_state(run, st)
+        return rd.emit({"ok": False, "failed": failed, "errors": [f"{l}: FAILED ({why[l]})" for l in failed],
                         "relaunch": {"stage": "review", "lanes": [lane_meta(by[l]) for l in failed]},
                         "next": "run Workflow with `relaunch`, then rerun post-review"}, False)
-    notes = []
+    notes = [f"{l}: FAILED after a relaunch ({err}); the report lists it as FAILED" for l, err in why.items()]
     if not st.get("prior") and "spec-drift-scout" in present and "driftBriefs" not in st:
         rc, d = sub(rd.cmd_drift_briefs, run=a.run, spec=a.spec)
         if rc:
@@ -837,9 +856,8 @@ def cmd_post_review(a):
         if d["dropped"]:
             notes.append(f"drift investigators: {d['dropped']} candidate(s) beyond the cap of 5 were not investigated (user decision needed)")
     briefs = st.get("driftBriefs", [])
-    carried_claude = [l for l in st["carried"] if by.get(l, {}).get("kind") != "codex"]
-    lanes = present + carried_claude + [b for b in briefs if has_envelope(run, b)]
-    rc, chk = sub(rd.cmd_check_envelopes, run=a.run, lanes=",".join(lanes), codex="")
+    lanes = present + st["carried"] + [b for b in briefs if has_envelope(run, b)]
+    rc, chk = sub(rd.cmd_check_envelopes, run=a.run, lanes=",".join(lanes))
     unanswered, invalid = chk.get("unanswered", {}), chk.get("invalid", [])
     sp = spend_gate(run, "post-review")
     note = spend_note(sp, "post-review")
@@ -848,7 +866,7 @@ def cmd_post_review(a):
     todo_briefs = [b for b in briefs if not has_envelope(run, b)]
     dropped = []
     if plan["tier"] == "light" and not a.final and (todo_briefs or unanswered):
-        kinds = ["claude"] * len(todo_briefs) + [by[l]["kind"] for l in unanswered]
+        kinds = ["opus"] * len(todo_briefs) + [reservation(by[l]) for l in unanswered]
         light_budget(plan, "review repair", [*kinds, "merge", "report"], sp["total"])
     elif sp["stop"]:
         dropped = [b for b in todo_briefs]
@@ -862,6 +880,9 @@ def cmd_post_review(a):
     pending = bool(todo_briefs or repair)
     if a.final and (invalid or [l for l in unanswered if l not in dropped]):
         return rd.emit({"ok": False, "errors": chk.get("errors", []), "notes": notes}, False)
+    if a.final:
+        notes += [f"{b}: FAILED (drift investigator left no envelope); its candidate stays uninvestigated" for b in todo_briefs]
+    st["dropped"] = sorted({*st.get("dropped", []), *dropped})
     save_state(run, st)
     out = {"ok": True, "needReview2": pending and not a.final, "briefs": todo_briefs, "repair": repair, "dropped": dropped,
            "notes": notes + [f"envelope missing: {m}" for m in chk.get("missing", [])], "spend": spend_brief(sp)}
@@ -876,63 +897,7 @@ def cmd_post_review(a):
 
 
 # ---------------------------------------------------------------------------
-# Codex envelope extraction (luna) -- the prose output of a Codex lane becomes an envelope
-# ---------------------------------------------------------------------------
-def extractor_prompt(run, e):
-    label = e["label"]
-    extra = ""
-    if label == "codex-research":
-        extra = " Research items use severity ELEVATE or CAUTION, never CRITICAL/MAJOR/MINOR."
-    if label == "codex-frontier":
-        extra = (" Frontier: each of its items (1) most-likely-wrong decision, (2) the cross-cutting risks, (3) best-in-class delta becomes a finding;"
-                 " use its stated severity, else MAJOR (CRITICAL when its verdict is redesign for item 1).")
-    return (f"ROLE: codex-envelope-extractor\nRead the Codex lane output {run}/codex/{label}.out.md (the lane's full findings; do not edit it). "
-            f"List EVERY finding in it and build this envelope object: {{\"lane\": \"{label}\", \"verdict\": \"<the lane's verdict word, or ''>\", "
-            f"\"answered_questions\": [<the Q-ids the lane answered; assigned ids are in {run}/assignments.json under \"{label}\">], "
-            f"\"findings\": [{{\"id\": \"{e['idPrefix']}-1\", \"severity\": \"...\", \"title\": \"<one line>\"}}, ...]}} with ids {e['idPrefix']}-1.. in file order. "
-            f"{SEV_MAP}{extra} Never drop a finding to keep the envelope short. "
-            f"Your FINAL MESSAGE is that one JSON object and nothing else (no fence, no prose); write no file.\n")
-
-
-def cmd_extract_plan(a):
-    run = Path(a.run)
-    plan, st = load_plan(run), load_state(run)
-    status = rd.codex_status_rows(run)
-    rows = []
-    for e in plan["run"]:
-        if e["kind"] != "codex" or e["label"] not in st.get("codex", []):
-            continue
-        s = status.get(e["label"])
-        if not (s and s["status"] == "OK" and s["bytes"] >= 400):
-            continue
-        prompt = run / "codex" / f"{e['label']}.extract.prompt.md"
-        rd.write(prompt, extractor_prompt(str(run), e))
-        rows.append((e["label"], "luna", prompt, run / "codex" / f"{e['label']}.extract.out.md"))
-    rd.write(run / "codex" / "extract-env.tsv", "".join(f"{l}\t{c}\t{p}\t{o}\n" for l, c, p, o in rows))
-    return rd.emit({"ok": True, "lanes": [r[0] for r in rows]})
-
-
-def cmd_extract_envelopes(a):
-    run = Path(a.run)
-    written, failed = [], {}
-    tsv = run / "codex" / "extract-env.tsv"
-    for line in (tsv.read_text(encoding="utf-8").splitlines() if tsv.is_file() else []):
-        label = line.split("\t")[0]
-        out = run / "codex" / f"{label}.extract.out.md"
-        env = rd.last_json(out.read_text(encoding="utf-8", errors="replace"), dict) if out.is_file() else None
-        err = rd.envelope_error(env)
-        if not err and env.get("lane") != label:
-            env["lane"] = label
-        if err:
-            failed[label] = err
-            continue
-        rd.write(run / "envelopes" / f"{label}.json", json.dumps(env, indent=1))
-        written.append(label)
-    return rd.emit({"ok": True, "written": written, "failed": failed})
-
-
-# ---------------------------------------------------------------------------
-# synth-prep: Codex status, critics, envelope check, merge check (rerun after the critics workflow)
+# synth-prep: required lanes, envelope check, merge check
 # ---------------------------------------------------------------------------
 def cmd_synth_prep(a):
     run = Path(a.run)
@@ -940,67 +905,32 @@ def cmd_synth_prep(a):
     stop = quota_gate(run, "synth-prep")
     if stop:
         return quota_emit(stop)
-    manifest = rd.load_manifest(str(run))
-    status = rd.codex_status_rows(run)
-    notes, live, dead = [], [], []
-    for e in [x for x in plan["run"] if x["kind"] == "codex" and x["label"] in st["codex"]]:
-        s = status.get(e["label"])
-        if s and s["status"] == "OK" and s["bytes"] >= 400:
-            live.append(e["label"])
-        else:
-            dead.append(e["label"])
-            sub_word = ("backfilled by critic (opus)" if any(s.get("substituteFor") == e["label"] for s in plan["substitutes"])
-                        else "no substitute (investigation / dossier carry it)")
-            notes.append(f"{e['label']}: timed-out/{s['status'] if s else 'NO-STATUS'} -- {sub_word}; cross-examination unavailable for it")
+    planned = [e["label"] for e in plan["run"]]
+    why = lane_failures(run, planned)
+    lost = [e for e in plan["run"] if e["label"] in why and required(e, plan)]
+    if lost:
+        return rd.emit({"ok": False, "failed": [e["label"] for e in lost],
+                        "errors": [f"{e['label']}: required lane has no usable result ({why[e['label']]}); the review is incomplete" for e in lost],
+                        "relaunch": {"stage": "review", "lanes": [lane_meta(e) for e in lost]},
+                        "next": "run Workflow with `relaunch`, then rerun post-review and synth-prep"}, False)
+    notes = [f"{l}: FAILED ({err})" for l, err in why.items()]
     sp = spend_gate(run, "synth-prep")
     sn = spend_note(sp, "synth-prep")
     if sn:
         notes.append(sn)
-    subs = [e for e in plan["substitutes"] if e.get("substituteFor") in dead]
-    stopped = [e["label"] for e in subs if sp["stop"] and e["label"] != "critic-frontier"]
-    if stopped:
-        subs = [e for e in subs if e["label"] not in stopped]
-        note_stopped(run, stopped)
-        notes.append("critic substitute(s) not launched at the ceiling stop: " + ", ".join(stopped))
-    for e in plan["substitutes"]:
-        if e.get("substituteFor") and e not in subs and e["label"] not in stopped:
-            notes.append(f"{e['label']}: SKIPPED (gate: {e['substituteFor']} produced its artifact)")
-    if subs:
-        rc, o = sub(rd.cmd_lanes, run=a.run, spec=a.spec, lanes=",".join(e["label"] for e in subs))
-        if rc:
-            return rd.emit(o, False)
-    by = {e["label"]: e for e in plan["run"]}
-    need_extract = [l for l in live if rd.read_envelope(run, l)[0] is None]
-    pending = {"critics": [lane_meta(e) for e in subs if not has_envelope(run, e["label"])],
-               "extractors": [{"label": l, "promptPath": str(run / "codex" / f"{l}.extract.prompt.md")} for l in need_extract]}
-    for x in pending["extractors"]:
-        if not Path(x["promptPath"]).is_file():
-            rd.write(x["promptPath"], extractor_prompt(str(run), by[x["label"]]))
-    if pending["critics"] or pending["extractors"]:
-        kinds = ["critic"] * len(pending["critics"]) + ["extractor"] * len(pending["extractors"])
-        light_budget(plan, "synthesis fallbacks", [*kinds, "merge", "report"], sp["total"])
-        return rd.emit({"ok": True, "pending": True, "criticsArgs": {"stage": "critics", **pending}, "notes": notes, "spend": spend_brief(sp)})
-
-    planned = [e["label"] for e in plan["run"]] + [e["label"] for e in subs]
-    codex_labels = [e["label"] for e in plan["run"] if e["kind"] == "codex"]
-    rc, chk = sub(rd.cmd_check_envelopes, run=a.run, lanes=",".join(planned), codex=",".join(codex_labels))
-    if chk.get("invalid") or chk.get("unanswered"):
-        return rd.emit({"ok": False, "errors": [f"envelope contract failed: {'; '.join(chk.get('errors', []))}"], "notes": notes}, False)
-    failed = [m.split(":")[0] for m in chk.get("missing", [])]
-    notes += [f"{l}: FAILED (no envelope)" for l in failed]
-    notes += [f"{l}: Codex lane left assigned question(s) unanswered: {', '.join(qs)}" for l, qs in (chk.get("codexUnanswered") or {}).items()]
-    has_sub = any(e["label"] == "critic-frontier" for e in subs)
-    if not st.get("prior") and "codex-frontier" in failed and not has_sub:
-        return rd.emit({"ok": False, "errors": ["Astra frontier lane has no envelope and no substitute"], "notes": notes}, False)
-    ok = [l for l in planned if l not in failed]
-    if not st.get("prior") and "codex-frontier" not in ok and "critic-frontier" not in ok:
-        return rd.emit({"ok": False, "errors": ["no Astra frontier result (lane and critic fallback both failed)"], "notes": notes}, False)
-    st["synth"] = {"ok": ok, "failed": failed, "dead": dead, "subs": [e["label"] for e in subs], "notes": notes}
+    ok = [l for l in planned if l not in why]
+    rc, chk = sub(rd.cmd_check_envelopes, run=a.run, lanes=",".join(ok))
+    gaps = chk.get("unanswered", {})
+    notes += [f"{l}: assigned question(s) left unanswered at the ceiling stop: {', '.join(qs)}" for l, qs in gaps.items() if l in st.get("dropped", [])]
+    broken = chk.get("invalid", []) + [f"{l}: unanswered {qs}" for l, qs in gaps.items() if l not in st.get("dropped", [])]
+    if broken:
+        return rd.emit({"ok": False, "errors": [f"envelope contract failed: {'; '.join(broken)}"], "notes": notes}, False)
+    st["synth"] = {"ok": ok, "failed": list(why), "notes": notes}
     save_state(run, st)
     rc, mc = sub(rd.cmd_merge_check, run=a.run, lanes=",".join(ok))
     if not mc.get("ok"):
         light_budget(plan, "finding merge", ["merge", "report"], sp["total"])
-    out = {"ok": True, "pending": False, "lanesOk": ok, "failedLanes": failed, "notes": notes, "spend": spend_brief(sp), "mergeNeeded": not mc.get("ok"),
+    out = {"ok": True, "lanesOk": ok, "failedLanes": list(why), "notes": notes, "spend": spend_brief(sp), "mergeNeeded": not mc.get("ok"),
            "mergeArgs": {"stage": "merge", "ok": ok, "indexPath": mc.get("indexPath") or str(run / "merge-index.txt"), "totalIds": mc.get("totalIds", 0)}}
     if mc.get("ok"):
         out["notes"].append(f"merge: {mc['totalIds']} CRITICAL/MAJOR ids -> {mc['clusters']} F-N units")
@@ -1089,26 +1019,21 @@ def completion_rules(run, P, st, labels):
 def report_prompt(run, plan, st, sp, a):
     synth = st["synth"]
     P = plan
-    skip_subs = [e for e in P["substitutes"] if e.get("substituteFor") and e["label"] not in synth["subs"]]
     carried = set(st.get("carried", []))
-    gone = set(synth["dead"]) | set(synth["failed"])
+    gone = set(synth["failed"])
     rows = []
     for e in P["run"]:
-        status = ("DEAD: " + (rd.codex_status_rows(run).get(e["label"], {}).get("status", "NO-STATUS")) if e["label"] in synth["dead"]
-                  else "FAILED (no output)" if e["label"] in synth["failed"]
+        status = ("FAILED (no usable result)" if e["label"] in gone
                   else f"carried forward (inputs unchanged; prior run {st['prior']})" if e["label"] in carried else "run")
-        rows.append(f"| {e['label']} | {status} | {e['agentType']}{' / ' + (e.get('model') or 'class ' + e['codexClass'] if e.get('model') or e.get('codexClass') else '')} |")
-    rows += [f"| {l} | run (substitute for {next(x['substituteFor'] for x in P['substitutes'] if x['label'] == l)}) | critic / opus |" for l in synth["subs"]]
+        rows.append(f"| {e['label']} | {status} | {e['agentType']}{' / ' + e['model'] if e.get('model') else ''} |")
     rows += [f"| {s['label']} | SKIPPED ({s['reason']}) | - |" for s in P["skipped"]]
-    rows += [f"| {e['label']} | SKIPPED (gate: {e['substituteFor']} produced its artifact) | - |" for e in skip_subs]
     ran = [e for e in P["run"] if e["label"] not in gone]
-    ran_codex = [e for e in ran if e["kind"] == "codex"]
     mode = P["budget"]["falsifier"]
     labels = [e["label"] for e in ran]
-    spend_line = (f"- spend: {sp['total']} tokens (Claude {sp['claudeTotal']}, Codex {sp['codexTotal']}) = {sp['ratio']}x the {sp['tokenCeiling']} ceiling"
+    spend_line = (f"- spend: {sp['total']} tokens = {sp['ratio']}x the {sp['tokenCeiling']} ceiling"
                   + ("; CEILING REACHED" if sp["warn"] else "") + ("; STOP LAUNCHING NEW LANES (>= 1.5x): not launched: " + (", ".join(rd.read_json(Path(run) / 'lane-spend.json', {}).get('stoppedLanes', [])) or "nothing pending") if sp["stop"] else ""))
     plan_block = [
-        f"### Lane plan: tier {P['tier']} (profile {P['profile']}) — planned {P['planned']} lanes ({P['plannedCodex']} Codex), ran {len(ran)} ({len(ran_codex)} Codex); advisory budget: max {P['budget']['maxLanes']} lanes / {P['budget']['maxCodexLanes']} Codex, token ceiling {P['budget']['tokenCeiling']}, falsifier scope {mode}. Manifest files: {', '.join(P['files'])}.",
+        f"### Lane plan: tier {P['tier']} (profile {P['profile']}) — planned {P['planned']} lanes, ran {len(ran)}; advisory budget: max {P['budget']['maxLanes']} lanes, token ceiling {P['budget']['tokenCeiling']}, falsifier scope {mode}. Manifest files: {', '.join(P['files'])}.",
         *[f"- over budget (advisory): {w}" for w in P["overBudget"]],
         spend_line,
         *[f"- {e['label']}: {P['laneReasons'][e['label']]}" for e in P["run"]],
@@ -1121,20 +1046,20 @@ def report_prompt(run, plan, st, sp, a):
     capped = rd.unfalsified_units(rd.load_units(run))
     aside = " (falsifiers_max 0)" if capped else ""
     fals_line = f"{n} dispatched over {universe} CRITICAL/MAJOR{aside} — {summ['refuted']} REFUTED, {n - summ['refuted']} SURVIVES."
-    manifest_labels = [e["label"] for e in P["run"]] + [s["label"] for s in P["skipped"]] + [e["label"] for e in P["substitutes"] if e.get("substituteFor")]
-    skipped_labels = [s["label"] for s in P["skipped"]] + [e["label"] for e in skip_subs]
+    manifest_labels = [e["label"] for e in P["run"]] + [s["label"] for s in P["skipped"]]
+    skipped_labels = [s["label"] for s in P["skipped"]]
     st["manifestLabels"], st["skippedLabels"] = manifest_labels, skipped_labels
     lines = [
         "ROLE: synthesis-writer",
         f"You write the final spec-review report. Write it to {run}/review-report.md following the template {rd.SKILL_DIR}/report-template.md exactly (section order, one canonical Falsifier wave line, F-N ids assigned once). Do not read the spec's design discussion; read evidence only.",
         f"Spec: {a.spec}. Tier: {P['tier']} (profile {P['profile']}). Run dir: {run}. Investigation brief: {a.investigation or 'none (no investigation Workflow ran)'}.",
-        f"Inputs: every {run}/envelopes/*.json (ids + severities per lane); full findings in {run}/lanes/*.md and {run}/codex/*.out.md; the merged units in {run}/merged.json (use its F-N ids and member lists as the report's F-N ids); falsifier verdicts per F-N in {run}/falsifiers/F-*.json (+ batch-*.md reasoning; a unit's verdict is every member's verdict)"
+        f"Inputs: every {run}/envelopes/*.json (ids + severities per lane); full findings in {run}/lanes/*.md; the merged units in {run}/merged.json (use its F-N ids and member lists as the report's F-N ids); falsifier verdicts per F-N in {run}/falsifiers/F-*.json (+ batch-*.md reasoning; a unit's verdict is every member's verdict)"
         + ("." if sp["stop"] else f"; ground truth in {run}/dossier.md and {run}/decisions.json; LEARNINGS paths (read the parts that apply; never edit): {run}/inputs/learnings.txt lists them."),
         "Cost (every turn re-reads your whole context): Read each input file ONCE with Read, never several files through one Bash cat (an oversized output is persisted and read again). "
         "Do not read this skill's scripts, validators or tests: the hard rules below are the whole contract, and report-check validates the report after you."
         + (" SPEND STOP is in force: read the envelopes, merged.json, falsifier verdicts and lane files only; skip the dossier, decisions and LEARNINGS." if sp["stop"] else ""),
         "Hard rules the pipeline checks mechanically after you finish:",
-        f"- EVERY CRITICAL/MAJOR id in ANY envelope appears in review-report.md, each on a line carrying its verdict word (REFUTED or SURVIVES from its falsifier verdict; SURVIVES-BUT-FIX-REJECTED and NEEDS-LIVE-EVIDENCE count as SURVIVES with the note). Keep each lane's own ids (EC-N, Sec-N, Obs-N, LE-N, DRIFT-N, COMP-N ...). Consensus / Codex-only / Claude-only entries get an F-N id AND list the lane ids they merge.",
+        f"- EVERY CRITICAL/MAJOR id in ANY envelope appears in review-report.md, each on a line carrying its verdict word (REFUTED or SURVIVES from its falsifier verdict; SURVIVES-BUT-FIX-REJECTED and NEEDS-LIVE-EVIDENCE count as SURVIVES with the note). Keep each lane's own ids (EC-N, Sec-N, Obs-N, LE-N, DRIFT-N, COMP-N ...). Consensus and single-lane entries get an F-N id AND list the lane ids they merge.",
         "- Right after the Profile line reproduce this block VERBATIM (it carries the planned-vs-actual lane count, the spend against the ceiling and the per-lane reasons):", *plan_block,
         f"- Falsifier scope at this tier is {mode} ({scope}). A CRITICAL/MAJOR id outside that scope was not falsified: its report line carries the verdict word SURVIVES with the note \"(not falsified at tier {P['tier']}: <corroborated by lane X | outside scope | ceiling stop>)\".",
         f"- The falsifier line is exactly: ### Falsifier wave: {fals_line}",
@@ -1145,7 +1070,7 @@ def report_prompt(run, plan, st, sp, a):
         '- "### Follow-on dispositions" uses | # | Candidate | Class | Evidence | Disposition | with IN, PROBE or NOTED. Use "no candidates: <classes checked>" for an empty census. Record Unknowns and Founder decisions owed using the template.',
         *completion_rules(run, P, st, labels),
         "- Lanes marked 'carried forward' retain their round-1 evidence and verdicts. Preserve the round-1 proof obligations for applied fixes in the final report.",
-        '- The Lane manifest section reproduces this table verbatim (a lane with status FAILED or DEAD keeps that status; verdict lines say "timed-out/<status> -- backfilled by <substitute>" where a substitute ran):',
+        '- The Lane manifest section reproduces this table verbatim (a lane with status FAILED keeps that status, and its verdict line says "FAILED: no result"):',
         "| Lane | Status | Agent / model |", "|---|---|---|", *rows,
     ]
     if capped:
@@ -1218,8 +1143,8 @@ def archive_base():
     return Path(os.environ.get(ARCHIVE_ENV) or Path.home() / ".claude" / "spec-review" / "runs")
 
 
-def latest_spec_review(a):
-    """Find a completed review of this spec so omitting or backdating --prior cannot reset its rounds."""
+def spec_archives(a):
+    """Archived runs of this spec: (usable as a prior round, planned by another lane format)."""
     spec = spec_file(a).resolve()
     archive = archive_base().resolve() / spec.stem
     matches = []
@@ -1228,7 +1153,13 @@ def latest_spec_review(a):
         review = state.get("reviewPath")
         if state.get("specPath") == str(spec) or (review and Path(review).resolve() == spec.with_suffix(".review.md")):
             matches.append(path.parent)
-    return max(matches, key=review_round, default=None)
+    foreign = [m for m in matches if rd.foreign_lanes(rd.read_json(m / "plan.json", {}) or {})]
+    return [m for m in matches if m not in foreign], foreign
+
+
+def latest_spec_review(a):
+    """Find a completed review of this spec so omitting or backdating --prior cannot reset its rounds."""
+    return max(spec_archives(a)[0], key=review_round, default=None)
 
 
 def archive_run(run, review_path):
@@ -1313,8 +1244,6 @@ def main(argv=None):
     add("prepare", cmd_prepare, "spec", "root", "ticket", "track", "sid", "runtime", "skill-dir", "prior", joined=True)
     add("finish-prepare", cmd_finish_prepare, "spec", "wiring-type")
     add("post-review", cmd_post_review, "spec", final=True)
-    add("extract-plan", cmd_extract_plan)
-    add("extract-envelopes", cmd_extract_envelopes)
     add("synth-prep", cmd_synth_prep, "spec")
     add("falsify-prep", cmd_falsify_prep, "spec", "max-batches")
     add("falsify-check", cmd_falsify_check, "spec", "investigation", "review-path")
@@ -1322,7 +1251,6 @@ def main(argv=None):
     add("mark-applied", cmd_mark_applied, "ids", "status")
     add("quota-clear", cmd_quota_clear, "after")
     add("spend", cmd_spend, "checkpoint", "sid", "wf-dirs")
-    add("review-budget", cmd_review_budget)
     a = ap.parse_args(argv)
     if hasattr(a, "status") and not a.status:
         a.status = "true"

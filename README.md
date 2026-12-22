@@ -74,19 +74,19 @@ fully-cited standalone report.
 
 ### 2. Specs — [`spec-review`](.claude/skills/spec-review/)
 
-One model reviewing its own plan is a blind spot, so specs face a **panel of ten
-independent reviewers in parallel**: seven Claude lanes (completeness, codebase
+A session reviewing its own plan is a blind spot, so specs face a **panel of up to
+fifteen independent reviewers in parallel**, each a native Claude agent with a fresh
+context, one job and no sight of the others' findings: completeness, codebase
 grounding, architecture, a provider-fit auditor that runs build-vs-adopt both ways
-— including on the *inherited* architecture a spec extends, an edge-case boundary
-miner, a security miner that audits against *your* policy, and a cross-worktree
-drift scout) plus three web-enabled [Codex](https://openai.com/codex/) GPT-class
-lanes (standard, adversarial, and an industry-research auditor that cites real OSS
-and post-mortems). The elevation lane is grounded by the `investigation` Workflow —
-verified, code-anchored industry evidence, not the model's recollection of it.
+(including on the *inherited* architecture a spec extends), an edge-case boundary
+miner, a security miner that audits against *your* policy, a cross-worktree drift
+scout, adversarial and industry-research lanes that read the live web and cite it,
+and a frontier judge in every tier. The elevation lane is grounded by the
+`investigation` Workflow: verified, code-anchored industry evidence, not the model's
+recollection of it.
 
-When Claude and Codex **disagree** on something that matters, the coordinator
-stages an actual cross-examination — each model gets the other's argument, up to
-two rounds — and brings the disagreement to *you* with both positions instead of
+When lanes **disagree** on something that matters, one more fresh agent weighs both
+positions and the coordinator brings the disagreement to *you* instead of
 silently picking one. It also mines the session that *produced* the spec (via
 [`claude-sessions`](.claude/skills/claude-sessions/)) so reviewers judge the spec
 against your intent, not just its prose. Only genuine design defects get written
@@ -269,7 +269,6 @@ of the skills.
 - **[Claude Code](https://claude.com/claude-code)** — the primary runtime for the skills, hooks, and agents.
 - **`git`, `jq`, `bash`, `python3`** — the workflow tooling and session miners.
 - **`flock`** — for the locks (`brew install flock` on macOS; preinstalled on most Linux).
-- **Optional: [Codex CLI](https://openai.com/codex/)** — enables the 3 multi-model Codex lanes in `spec-review`. Without it, the review runs Claude-only and still works.
 - **Optional: [GitHub CLI](https://cli.github.com/) (`gh`)** — lets the in-flight registry show open PRs.
 
 keel is designed for Claude Code but the skills follow the open

@@ -3,7 +3,8 @@ ROLE: primitive-reuse-auditor
 
 Builds a primitive map: for every capability the spec needs, the EXISTING primitive, feature, module, skill or plane that already provides it, or NEW with a reason. Distinct from the codebase verifier (do the spec's references exist) and the architecture auditor (module shape): this lane asks whether the spec builds on what the repo already owns, or invents a parallel architecture beside it. The failure it exists for: new features kept inventing a second path for a contract the repo already had, and every one of those became a reconciliation bug later.
 
-**Agent type:** `codex-dispatch` (a read-only repo review whose deliverable is a document, so it runs on Codex with the delivery contract)
+**Agent type:** `general-purpose`
+**Model:** `sonnet`
 
 ```
 description: "Map every capability the spec needs to an existing primitive, or justify NEW"

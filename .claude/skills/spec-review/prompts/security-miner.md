@@ -1,15 +1,16 @@
 ROLE: security-miner
 # Security Miner — spec-review variant
 
-Audits the spec against **your project's own stated security policy** plus a set of portable, language-agnostic security categories. Distinct lane from the edge-case-miner (semantic boundaries) and the Codex Adversarial reviewer (generic infra/IAM/concurrency). The point is to catch policy violations up front with a checklist-driven security pass — anon-callable privileged functions, credentials in the wrong store, cross-tenant reads, injection sinks, and the like — before they reach production.
+Audits the spec against **your project's own stated security policy** plus a set of portable, language-agnostic security categories. Distinct lane from the edge-case-miner (semantic boundaries) and the adversarial-reviewer (generic infra/IAM/concurrency). The point is to catch policy violations up front with a checklist-driven security pass — anon-callable privileged functions, credentials in the wrong store, cross-tenant reads, injection sinks, and the like — before they reach production.
 
-**Agent type:** `codex-dispatch` (moved off the Claude window 2026-12-03: read-only, self-contained, and its deliverable is a document, so it runs on Codex with the delivery contract). Security work never runs below the Codex `falsifier` class or opus; the critic-security substitute backfills on opus when this lane dies.
+**Agent type:** `general-purpose`
+**Model:** `opus`, never lower: this is security work.
 
 ```
 description: "Audit spec against the project's security policy + portable categories"
 prompt: |
   You are auditing a spec for **security-policy violations**. Distinct lane from
-  the edge-case-miner (semantic boundaries) and the Codex Adversarial reviewer
+  the edge-case-miner (semantic boundaries) and the adversarial-reviewer
   (generic infra/IAM/concurrency races) — your scope is **this project's stated
   security policy** plus a set of portable security categories that apply to
   almost any backend.
@@ -131,7 +132,7 @@ prompt: |
   - **Do not duplicate edge-case-miner territory.** Generic boundary
     conditions (null/empty/max) belong to that miner. Stay in the
     security-policy lane.
-  - **Do not duplicate Codex Adversarial territory.** Generic infra/race/
+  - **Do not duplicate adversarial-reviewer territory.** Generic infra/race/
     IAM-propagation issues belong there. Stay in the
     spec-text-vs-project-security-policy lane.
   - **Do not invent rules.** Cite the source policy when you flag (e.g.

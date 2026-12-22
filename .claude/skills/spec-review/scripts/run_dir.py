@@ -12,7 +12,6 @@ Run-dir contract (all paths under <run>):
                session-decisions.raw.json (best effort)
   dossier.md questions.json decisions.json   written ONCE by the miners
   prompts/     FILLED prompt copies -- lanes read these, never prompts/<x>.md
-  codex/       <lane>.prompt.md plan.tsv <lane>.out.md status.tsv
   lanes/       <lane>.md          full findings, written by the lane
   envelopes/   <lane>.json        {lane, answered_questions, findings[]}
   falsifiers/  <id>.md <id>.json
@@ -34,7 +33,11 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parents[1]
 LANES_JSON = SKILL_DIR / "lanes.json"
 OVERRIDE_REL = ".claude/spec-review.lanes.json"
-RETUNABLE = ("model", "profiles", "codexClass")
+RETUNABLE = ("model", "profiles")
+LANE_KEYS = {"label", "agentType", "model", "prompt", "brief", "profiles", "gate", "idPrefix", "tags", "floor", "keepFrom", "fallback",
+             "cynapOnly", "severities", "researchHandoffs", "reportEveryFinding"}
+FRONTIER_LANE = "frontier-judge"
+ADVERSARIAL_LANE = "adversarial-reviewer"
 PROMPTS_DIR = SKILL_DIR / "prompts"
 # Depth order for `keepFrom` and the path floor; hotfix sits outside the ladder.
 TIER_ORDER = ("light", "standard", "critical")
@@ -63,8 +66,23 @@ class StageError(Exception):
 def load_manifest(run=None):
     """The run's resolved manifest (written by `plan`), else the shipped default lanes.json."""
     if run and (Path(run) / "manifest.json").is_file():
-        return json.loads((Path(run) / "manifest.json").read_text(encoding="utf-8"))
+        m = json.loads((Path(run) / "manifest.json").read_text(encoding="utf-8"))
+        refuse_foreign(run, m)
+        return m
     return json.loads(LANES_JSON.read_text(encoding="utf-8"))
+
+
+def foreign_lanes(m):
+    """Lanes of a run manifest or plan that carry keys this pipeline does not define: the run was planned by another version."""
+    known = LANE_KEYS | {"fableWhy"}
+    return [e.get("label", "?") for e in m.get("lanes", m.get("run", [])) if set(e) - known]
+
+
+def refuse_foreign(run, m):
+    names = foreign_lanes(m)
+    if names:
+        raise StageError(f"{run} was planned by a different lane format ({', '.join(names[:3])}...): its lane files and envelopes "
+                         "cannot be checked by this pipeline. Start a fresh review of the spec, without --prior")
 
 
 def validate_manifest(m, prompts_dir=PROMPTS_DIR):
@@ -74,11 +92,13 @@ def validate_manifest(m, prompts_dir=PROMPTS_DIR):
     labels = [e.get("label") for e in m.get("lanes", [])]
     if len(labels) != len(set(labels)):
         errors.append("duplicate lane labels")
-    prefixes = [e.get("idPrefix") for e in m.get("lanes", []) if not e.get("substituteFor")]
+    prefixes = [e.get("idPrefix") for e in m.get("lanes", [])]
     for e in m.get("lanes", []):
         who = e.get("label", "?")
-        if e.get("kind") not in ("claude", "codex", "critic"):
-            errors.append(f"{who}: kind must be claude|codex|critic")
+        if set(e) - LANE_KEYS:
+            errors.append(f"{who}: unknown lane key(s) {sorted(set(e) - LANE_KEYS)}")
+        if "security" in e.get("tags", []) and e.get("model") != "opus":
+            errors.append(f"{who}: security work runs on opus, not {e.get('model')}")
         if not e.get("agentType") or not e.get("idPrefix"):
             errors.append(f"{who}: agentType and idPrefix are required")
         if not set(e.get("profiles", [])) <= set(profiles):
@@ -92,10 +112,6 @@ def validate_manifest(m, prompts_dir=PROMPTS_DIR):
                 errors.append(f"{who}: prompt file {e['prompt']} not found")
         elif not e.get("brief"):
             errors.append(f"{who}: needs a prompt file or an inline brief")
-        if e.get("kind") == "claude" and not (e.get("claudeWhy") or "").strip():
-            errors.append(f"{who}: a Claude lane needs claudeWhy: the MCP or harness state a Codex lane cannot reach")
-        if e.get("kind") == "codex" and not e.get("prompt"):
-            errors.append(f"{who}: a Codex lane needs a prompt file")
     if len(prefixes) != len(set(prefixes)):
         errors.append("duplicate idPrefix")
     for name, t in m.get("tiers", {}).items():
@@ -104,7 +120,7 @@ def validate_manifest(m, prompts_dir=PROMPTS_DIR):
         b = t.get("budget", {})
         if b.get("falsifier") not in FALSIFIER_MODES:
             errors.append(f"tier {name}: budget.falsifier must be one of {sorted(FALSIFIER_MODES)}")
-        for k in ("maxLanes", "maxCodexLanes", "tokenCeiling"):
+        for k in ("maxLanes", "tokenCeiling"):
             if not isinstance(b.get(k), int) or b[k] < 0:
                 errors.append(f"tier {name}: budget.{k} must be a non-negative integer")
     for e in (x for x in m.get("lanes", []) if x.get("floor")):
@@ -154,8 +170,8 @@ def merge_override(base, ov):
         e = by.get(label)
         if not e:
             errors.append(f"disable: unknown lane {label}")
-        elif e.get("floor") or e.get("gate") or e.get("substituteFor") or e.get("keepFrom"):
-            errors.append(f"disable: {label} is non-droppable (floor, domain-gate, keepFrom or substitute lane)")
+        elif e.get("floor") or e.get("gate") or e.get("keepFrom"):
+            errors.append(f"disable: {label} is non-droppable (floor, domain-gate or keepFrom lane)")
     m["lanes"] = [e for e in m["lanes"] if e["label"] not in lanes.get("disable", [])]
     for label, changes in lanes.get("retune", {}).items():
         e = by.get(label)
@@ -168,10 +184,10 @@ def merge_override(base, ov):
     for e in lanes.get("add", []):
         if e.get("label") in by:
             errors.append(f"add: lane {e.get('label')} already exists (use retune)")
-        elif e.get("kind") != "claude" or e.get("prompt") or e.get("substituteFor") or e.get("floor"):
-            errors.append(f"add {e.get('label')}: only kind=claude lanes with an inline brief may be added")
+        elif e.get("prompt") or e.get("floor"):
+            errors.append(f"add {e.get('label')}: only non-floor lanes with an inline brief may be added")
         else:
-            m["lanes"].append({"claudeWhy": "added by a per-review override, which admits only Claude lanes", **e})
+            m["lanes"].append(e)
             by[e["label"]] = e
     for name, t in ov.get("tiers", {}).items():
         if name not in m["tiers"] or set(t) - {"budget"}:
@@ -274,10 +290,7 @@ def csv(value):
     return [x for x in (value or "").split(",") if x]
 
 
-def lane_file(manifest, run, label):
-    e = entry_by_label(manifest, label)
-    if e.get("kind") == "codex":
-        return Path(run) / "codex" / f"{label}.out.md"
+def lane_file(run, label):
     return Path(run) / "lanes" / f"{label}.md"
 
 
@@ -354,7 +367,7 @@ def run_contract(run, entry, questions, label=None, ids_note=None):
 # questions
 # --------------------------------------------------------------------------
 def lane_values(run, spec, root):
-    """Placeholder values every lane brief may use, whichever runtime executes it."""
+    """Placeholder values every lane brief may use."""
     return {
         "SPEC_PATH": spec, "PROJECT_ROOT": root,
         "ARCH_LENS_PATH": str(SKILL_DIR.parent / "improve-codebase-architecture" / "SKILL.md"),
@@ -365,27 +378,6 @@ def lane_values(run, spec, root):
         "TARGET_OUTCOME": f"see the Target outcome line of {run}/inputs/context.md",
         "OUT_OF_SCOPE": f"see the Scope boundaries line of {run}/inputs/context.md",
     }
-
-
-def codex_contract(run, entry, questions, spec):
-    """Delivery contract for a brief authored for a Claude lane but executed by Codex: Codex
-    cannot write the run dir, so its final message is the deliverable and an extractor builds
-    the envelope from it."""
-    qlines = "\n".join(f"  - {q['id']}: {q['text']}" for q in questions) or "  (none assigned)"
-    plan = read_json(Path(run) / "plan.json")
-    tier = plan.get("tier") if isinstance(plan, dict) else None
-    cap = LANE_FINDING_CAP.get(tier)
-    cap_line = (f"\n- Tier {tier} findings cap: at most {cap} findings, CRITICAL and MAJOR first, MINOR only if room is left."
-                " This overrides any minimum row count above; skip N/A rows.") if cap else ""
-    return f"""
-## Run contract (added by the pipeline script -- binding; it overrides any delivery or tool instructions above)
-- You run as a Codex lane, read-only. Ignore instructions above about agent types, sub-agents, or writing files: your FINAL MESSAGE is the complete deliverable, in the output format the brief specifies.
-- The spec is {spec} (relative paths resolve from the repository root, your working directory). Read it, the shared dossier {run}/dossier.md and the design decisions {run}/decisions.json (if present). Inspect the repository with shell reads only.
-- Number your findings {entry.get('idPrefix', 'F')}-1, {entry.get('idPrefix', 'F')}-2, ... and give each a severity CRITICAL, MAJOR or MINOR and a file:line citation.
-- Read source files by line range around the lines a finding cites, never a whole file over 300 lines.{cap_line}
-- Assigned review questions -- answer EVERY one, citing its Q-id:
-{qlines}
-"""
 
 
 def load_questions(run):
@@ -416,61 +408,18 @@ def assign_questions(questions, lane_entries):
     return out
 
 
-def focus_text(questions):
-    if not questions:
-        return ""
-    body = " ".join(f"{q['id']}: {q['text']}" for q in questions)
-    return ("Concerns to weigh, each with its id -- answer every one explicitly, beginning its answer with the id: "
-            + body)
-
-
 # --------------------------------------------------------------------------
 # subcommands
 # --------------------------------------------------------------------------
 DOSSIER_QUESTION_TAGS = ("completeness", "codebase", "architecture", "provider-fit", "edge-case", "security",
-                         "observability", "drift", "live-evidence", "codex-adversarial", "system1")
+                         "observability", "drift", "live-evidence", "adversarial", "system1")
 DECISION_KEYS = ("decisions", "rejected_alternatives", "corrections", "scope_boundaries", "open_concerns", "requirements", "gaps")
-QUESTIONS_MARK = "===QUESTIONS_JSON==="
-MIN_CODEX_DOSSIER = 1500
-
-CODEX_DOSSIER_CONTRACT = """
-
-## Run contract (added by the pipeline script -- binding; it overrides any delivery or tool instructions above)
-- You run as a Codex lane, read-only: you cannot write files, and your FINAL MESSAGE is the deliverable. The spec is {spec} (relative paths resolve from the repository root, your working directory). Also read {run}/inputs/prefilter.md (merge-base pin + open PRs) as resolved ground truth.
-- No MCP tools exist for you. Reach the tracker through the shell route docs/agents/issue-tracker.md names (CLI or GraphQL), plus the version-control CLI and gh. If the tracker cannot be reached, write "Tracker lineage: UNREACHABLE (<why>)" in the dossier; never guess a ticket body.
-- FINAL MESSAGE layout: the complete dossier (the "Output format" section above, including its generated questions), then one line containing exactly {mark}, then ONE JSON array of 8-15 objects {{"id": "Q1", "lane": "<tag>", "text": "<question>"}} where <tag> is exactly one of {tags}. Nothing after the JSON array.
-"""
-
-CODEX_DECISIONS_CONTRACT = """
-
-## Run contract (added by the pipeline script -- binding; it overrides any delivery or tool instructions above)
-- You run as a Codex lane, read-only: your FINAL MESSAGE is the deliverable. Read {run}/inputs/session-decisions.raw.json.
-- FINAL MESSAGE: ONE JSON object and nothing else, with array-valued keys decisions, rejected_alternatives, corrections, scope_boundaries, open_concerns, requirements, gaps; each item {{"text": "...", "evidence": "..."}}. This replaces the markdown output format above; the content rules are unchanged.
-"""
+MIN_DOSSIER = 1500
 
 
-def last_json(text, want=dict):
-    """The last parseable JSON value of type `want` in a free-text message (fenced, bare or multi-line)."""
-    t = re.sub(r"```(?:json)?", "", text or "")
-    best, pos = None, 0
-    dec = json.JSONDecoder()
-    while True:
-        m = re.compile(r"[\[{]").search(t, pos)
-        if not m:
-            return best
-        try:
-            v, end = dec.raw_decode(t[m.start():])
-        except ValueError:
-            pos = m.start() + 1
-            continue
-        if isinstance(v, want):
-            best = v
-        pos = m.start() + end
-
-
-def validate_codex_questions(qs):
+def questions_error(qs):
     if not isinstance(qs, list) or not 8 <= len(qs) <= 15:
-        return "questions must be a JSON array of 8-15 objects"
+        return "questions.json must be a JSON array of 8-15 objects"
     seen = set()
     for q in qs:
         if not isinstance(q, dict) or not q.get("id") or not q.get("text") or q.get("lane") not in DOSSIER_QUESTION_TAGS:
@@ -481,57 +430,23 @@ def validate_codex_questions(qs):
     return None
 
 
-def cmd_extract_finish(a):
-    """Parse the Codex dossier + decisions outputs into dossier.md, questions.json, decisions.json.
-    A lane that is not OK by artifact, or whose output fails validation, is listed in `fallback`:
-    those (and only those) rerun as the Claude lane."""
-    run = Path(a.run)
-    status = {}
-    sp = run / "codex" / "extract-status.tsv"
-    if sp.is_file():
-        for line in sp.read_text(encoding="utf-8").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 2:
-                status[parts[0]] = parts[1]
-    wanted = [l for l in ("context-dossier-miner", "design-decisions-extractor")
-              if (run / "codex" / f"{l}.prompt.md").is_file()]
-    fallback, reasons, used = [], {}, []
-    for label in wanted:
-        out = run / "codex" / f"{label}.out.md"
-        why = None
-        if status.get(label) != "OK" or not out.is_file():
-            why = f"codex status {status.get(label, 'NO-STATUS')}"
-        else:
-            text = out.read_text(encoding="utf-8", errors="replace")
-            if label == "context-dossier-miner":
-                head, sep, tail = text.partition(QUESTIONS_MARK)
-                qs = last_json(tail, list) if sep else None
-                why = None if sep else f"no {QUESTIONS_MARK} line"
-                if not why and len(head.strip()) < MIN_CODEX_DOSSIER:
-                    why = f"dossier under {MIN_CODEX_DOSSIER} bytes"
-                if not why:
-                    why = validate_codex_questions(qs)
-                if not why:
-                    write(run / "dossier.md", head.strip() + "\n")
-                    write(run / "questions.json", json.dumps(qs, indent=1))
-            else:
-                obj = last_json(text, dict)
-                if not obj or not any(isinstance(obj.get(k), list) for k in DECISION_KEYS):
-                    why = "no decisions JSON object"
-                else:
-                    write(run / "decisions.json", json.dumps({k: obj.get(k) if isinstance(obj.get(k), list) else [] for k in DECISION_KEYS}, indent=1))
-        if why:
-            fallback.append(label)
-            reasons[label] = why
-        else:
-            used.append(label)
-    return emit({"ok": True, "codex": used, "fallback": fallback, "reasons": reasons})
+def miner_error(run, label):
+    """Why a miner's files cannot feed the review lanes, else None. Graded by the files, never the miner's reply."""
+    run = Path(run)
+    if label == "design-decisions-extractor":
+        obj = read_json(run / "decisions.json")
+        ok = isinstance(obj, dict) and any(isinstance(obj.get(k), list) for k in DECISION_KEYS)
+        return None if ok else "decisions.json is missing or has no decisions array"
+    dossier = run / "dossier.md"
+    if not dossier.is_file() or dossier.stat().st_size < MIN_DOSSIER:
+        return f"dossier.md is missing or under {MIN_DOSSIER} bytes"
+    return questions_error(read_json(run / "questions.json"))
 
 
 def cmd_init(a):
     run = Path(a.run)
     errors = []
-    for d in ("lanes", "prompts", "envelopes", "falsifiers", "codex", "inputs"):
+    for d in ("lanes", "prompts", "envelopes", "falsifiers", "inputs"):
         (run / d).mkdir(parents=True, exist_ok=True)
     ctx = run / "inputs" / "context.md"
     if not ctx.is_file() or not ctx.read_text(encoding="utf-8").strip():
@@ -580,7 +495,6 @@ def cmd_init(a):
     manifest = load_manifest(a.run)
     context = ctx.read_text(encoding="utf-8").strip()
     miners = ["context-dossier-miner"] + (["design-decisions-extractor"] if decisions_ok else [])
-    codex_rows = []
     for label in miners:
         e = entry_by_label(manifest, label)
         tpl = (PROMPTS_DIR / e["prompt"]).read_text(encoding="utf-8")
@@ -595,7 +509,8 @@ def cmd_init(a):
 - Also read {run}/inputs/prefilter.md (merge-base pin + open PRs) and treat it as resolved ground truth.
 - Write your full dossier (the "Output format" section above, including its generated questions) to {run}/dossier.md.
 - Write {run}/questions.json: a JSON array of 8-15 objects {{"id": "Q1", "lane": "<tag>", "text": "<question>"}}, where <tag> is exactly one of
-  completeness, codebase, architecture, provider-fit, edge-case, security, observability, drift, live-evidence, codex-adversarial.
+  {", ".join(DOSSIER_QUESTION_TAGS)}.
+- If the tracker cannot be reached, write "Tracker lineage: UNREACHABLE (<why>)" in the dossier; never guess a ticket body.
 - Final reply: StructuredOutput with ok and the question count. You are a leaf agent -- spawn no sub-agents or Workflows.
 """
         else:
@@ -612,17 +527,8 @@ def cmd_init(a):
         if left:
             errors.append(f"{label}: unfilled placeholders {sorted(set(left))}")
         write(run / "prompts" / f"{label}.md", text)
-        if label == "context-dossier-miner":
-            codex_contract_text = CODEX_DOSSIER_CONTRACT.format(run=run, spec=a.spec, mark=QUESTIONS_MARK, tags=", ".join(DOSSIER_QUESTION_TAGS))
-            codex_class = "verify"
-        else:
-            codex_contract_text = CODEX_DECISIONS_CONTRACT.format(run=run)
-            codex_class = "luna"
-        write(run / "codex" / f"{label}.prompt.md", f"ROLE: {label}\n{body}{codex_contract_text}")
-        codex_rows.append((label, codex_class, run / "codex" / f"{label}.prompt.md", run / "codex" / f"{label}.out.md"))
     if errors:
         return emit({"ok": False, "errors": errors}, False)
-    write(run / "codex" / "extract.tsv", "".join(f"{l}\t{c}\t{pp}\t{o}\n" for l, c, pp, o in codex_rows))
     return emit({"ok": True, "decisions": decisions_ok, "decisionsNote": note, "miners": miners, "learnings": learnings})
 
 
@@ -647,40 +553,20 @@ def cmd_lanes(a):
         questions = load_questions(run)
         labels = csv(a.lanes)
         entries = [entry_by_label(manifest, l) for l in labels]
-        subs = [e for e in entries if e.get("substituteFor")]
-        regular = [e for e in entries if not e.get("substituteFor")]
         assign_path = run / "assignments.json"
         assignments = read_json(assign_path, {}) if assign_path.is_file() else {}
         if (read_json(run / "state.json") or {}).get("prior"):
             assignments.update({e["label"]: [] for e in entries})
-        elif regular:
-            fresh = assign_questions(questions, regular)
+        else:
+            fresh = assign_questions(questions, entries)
             assignments.update({k: [q["id"] for q in v] for k, v in fresh.items()})
-        for e in subs:
-            assignments[e["label"]] = list(assignments.get(e["substituteFor"], []))
         write(assign_path, json.dumps(assignments, indent=1))
         by_id = {q["id"]: q for q in questions}
         root = (run / "inputs" / "root.txt").read_text(encoding="utf-8").strip()
         spec = a.spec
-        spec_rel = os.path.relpath(spec, root) if os.path.isabs(spec) else spec
-        claude, codex_rows = [], []
         for e in entries:
             label = e["label"]
             qs = [by_id[i] for i in assignments.get(label, []) if i in by_id]
-            if e["kind"] == "codex":
-                values = {"SPEC_PATH_REL": spec_rel, "DOSSIER_PATH": str(dossier), "FOCUS_TEXT": focus_text(qs), **lane_values(run, spec, root)}
-                tpl = (PROMPTS_DIR / e["prompt"]).read_text(encoding="utf-8")
-                role_line(tpl, label)
-                text = f"ROLE: {label}\n" + fill(extract_body(tpl), values) + "\n"
-                if e.get("codexContract"):
-                    text += codex_contract(run, e, qs, spec_rel)
-                text += delta_block(run, label)
-                left = find_placeholders(text)
-                if left:
-                    errors.append(f"{label}: unfilled placeholders {sorted(set(left))}")
-                write(run / "codex" / f"{label}.prompt.md", text)
-                codex_rows.append((label, e["codexClass"], run / "codex" / f"{label}.prompt.md", run / "codex" / f"{label}.out.md"))
-                continue
             if e.get("prompt"):
                 tpl = (PROMPTS_DIR / e["prompt"]).read_text(encoding="utf-8")
                 role_line(tpl, label)
@@ -693,15 +579,12 @@ def cmd_lanes(a):
             if left:
                 errors.append(f"{label}: unfilled placeholders {sorted(set(left))}")
             write(run / "prompts" / f"{label}.md", text)
-            claude.append(label)
-        if codex_rows:
-            write(run / "codex" / "plan.tsv", "".join(f"{l}\t{c}\t{p}\t{o}\n" for l, c, p, o in codex_rows))
     except StageError as e:
         errors.append(str(e))
         return emit({"ok": False, "errors": errors}, False)
     if errors:
         return emit({"ok": False, "errors": errors}, False)
-    return emit({"ok": True, "claude": claude, "codex": [r[0] for r in codex_rows],
+    return emit({"ok": True, "lanes": labels,
                  "assignments": {k: v for k, v in assignments.items() if k in labels}})
 
 
@@ -762,8 +645,7 @@ def read_envelope(run, label):
 def cmd_check_envelopes(a):
     run = Path(a.run)
     assignments = read_json(run / "assignments.json", {})
-    codex = set(csv(a.codex))
-    missing, invalid, unanswered, warn, ids = [], [], {}, {}, {}
+    missing, invalid, unanswered, ids = [], [], {}, {}
     findings = {}
     for label in expand_labels(run, csv(a.lanes)):
         env, err = read_envelope(run, label)
@@ -777,23 +659,11 @@ def cmd_check_envelopes(a):
         findings[label] = [{"id": f["id"], "severity": f["severity"]} for f in env["findings"]]
         gap = [q for q in assignments.get(label, []) if q not in env["answered_questions"]]
         if gap:
-            (warn if label in codex else unanswered)[label] = gap
+            unanswered[label] = gap
     ok = not (invalid or unanswered)
     return emit({"ok": ok, "missing": missing, "invalid": invalid, "unanswered": unanswered,
-                 "codexUnanswered": warn, "errors": invalid + [f"{k}: unanswered {v}" for k, v in unanswered.items()],
+                 "errors": invalid + [f"{k}: unanswered {v}" for k, v in unanswered.items()],
                  "criticalMajor": {l: [f["id"] for f in fs if f["severity"] in FALSIFIED] for l, fs in findings.items()}}, ok)
-
-
-def codex_status_rows(run, name="status.tsv"):
-    """{lane: {status, bytes}} from a run-codex-lanes.sh status file (graded by artifact, never exit code)."""
-    rows = {}
-    p = Path(run) / "codex" / name
-    if p.is_file():
-        for line in p.read_text(encoding="utf-8").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3:
-                rows[parts[0]] = {"status": parts[1], "bytes": int(parts[2]) if parts[2].isdigit() else 0}
-    return rows
 
 
 def falsifier_severities(run):
@@ -1027,7 +897,7 @@ def cmd_falsify_plan(a):
         items = []
         for uid in b["ids"]:
             u = by_unit[uid]
-            where = "; ".join(f"{m} in {lane_file(manifest, run, lane_of[m])}" for m in u["members"])
+            where = "; ".join(f"{m} in {lane_file(run, lane_of[m])}" for m in u["members"])
             cites = f" cites: {', '.join(u['cites'])}." if u["cites"] else ""
             items.append(f"    - {uid} [{u['severity']}] {u['title']}  (merges {where}.{cites})")
         values = {"LANE": "several -- see the batch list", "SEVERITY": "per item below",
@@ -1202,9 +1072,8 @@ def cmd_check_report(a):
     for label in csv(a.skipped):
         if not any("SKIPPED (gate:" in l for l in text.splitlines() if label in l):
             errors.append(f"lane manifest: {label} must appear as 'SKIPPED (gate: <reason>)'")
-    frontier = [l for l in ("codex-frontier", "critic-frontier") if (run / "envelopes" / f"{l}.json").is_file()]
-    if rnd == 1 and not frontier:
-        errors.append("Astra frontier lane: neither codex-frontier nor critic-frontier produced an envelope")
+    if rnd == 1 and read_envelope(run, FRONTIER_LANE)[0] is None:
+        errors.append(f"{FRONTIER_LANE} produced no valid envelope")
     universe = all_critical_major(run, labels, scoped=True)
     verdicts, refuted, _ = falsifier_counts(run, falsified_ids(run, labels))
     n, m = len(verdicts), len(universe)
@@ -1224,11 +1093,11 @@ def cmd_check_report(a):
 # --------------------------------------------------------------------------
 # plan: tier + gates + lanePlan -> the one resolved manifest and lane plan
 # --------------------------------------------------------------------------
-SLIM = ("label", "kind", "agentType", "model", "codexClass", "idPrefix", "reportEveryFinding", "substituteFor", "gate", "profiles", "fableWhy", "floor")
+SLIM = ("label", "agentType", "model", "idPrefix", "reportEveryFinding", "gate", "profiles", "fableWhy", "floor", "tags", "keepFrom")
 
 # 2026-11-29 (founder): "fable 5.2 on spec review and in general need a very good reason to activate".
 # A Fable lane is never in a tier's default set: it runs only when lanePlan.add names it at tier
-# critical with a reason of FABLE_WHY_MIN_LEN+ chars that says why Opus 5.6 (beside Astra) is not
+# critical with a reason of FABLE_WHY_MIN_LEN+ chars that says why Opus 5.6 (the frontier judge) is not
 # enough. The reason rides the dispatch as its `Fable-why:` line, which the harness model gate
 # (agent-prompt-normalizer.py, same length and Opus rule) requires on every Fable call.
 FABLE_WHY_MIN_LEN = 80
@@ -1244,7 +1113,7 @@ def fable_add_errors(lanes, tier, add, why):
             errors.append(f"lanePlan: {label} (Fable) runs only at tier critical")
         if len(reason) < FABLE_WHY_MIN_LEN or "opus" not in reason.lower():
             errors.append(f"lanePlan: {label} (Fable) needs a very good reason: lanePlan.reasons.{label} must be "
-                          f"{FABLE_WHY_MIN_LEN}+ chars and say why Opus 5.6 beside the Astra judge cannot settle this spec")
+                          f"{FABLE_WHY_MIN_LEN}+ chars and say why Opus 5.6 as the frontier judge cannot settle this spec")
     return errors
 
 
@@ -1337,7 +1206,7 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
         why = f"gate(s) {floor_gates} fired" if floor_gates else f"floorDomain {scope['floorDomain']}"
         errors.append(f"tier light is below the floor: {why} (a one-way-door ADR, security, cutover, legal surface or floor domain forces standard or critical)")
     add, drop, why = lane_plan.get("add", []), lane_plan.get("drop", []), lane_plan.get("reasons", {})
-    lanes = {e["label"]: e for e in m["lanes"] if not e.get("substituteFor")}
+    lanes = {e["label"]: e for e in m["lanes"]}
     runtime_path = str(scope.get("runtimePath") or "").strip()
     for label in add + drop:
         if label not in lanes:
@@ -1372,20 +1241,17 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
                                                 else f"tier {tier} default set")
         else:
             skipped.append({"label": label, "reason": skip_reason(e, gates, profile, tier)})
-    if not errors and not any(e["label"] == "codex-frontier" for e in run):
-        errors.append("the Astra frontier lane is non-droppable in every tier")
+    if not errors and not any(e["label"] == FRONTIER_LANE for e in run):
+        errors.append(f"{FRONTIER_LANE} is non-droppable in every tier")
     if errors:
         return None, errors
     budget = m["tiers"][tier]["budget"]
-    codex = [e for e in run if e["kind"] == "codex"]
     over = [f"{len(run)} lanes planned over maxLanes {budget['maxLanes']}"] if len(run) > budget["maxLanes"] else []
-    over += [f"{len(codex)} Codex lanes planned over maxCodexLanes {budget['maxCodexLanes']}"] if len(codex) > budget["maxCodexLanes"] else []
     slim = lambda e: {k: e[k] for k in SLIM if k in e}
     run = [{**e, "fableWhy": reasons[e["label"]]} if e.get("model") == "fable" else e for e in run]
     return {"tier": tier, "profile": profile, "gates": gates, "budget": budget, "overBudget": over,
-            "planned": len(run), "plannedCodex": len(codex), "laneReasons": reasons,
-            "run": [slim(e) for e in run], "skipped": skipped,
-            "substitutes": [slim(e) for e in m["lanes"] if e.get("substituteFor")]}, []
+            "planned": len(run), "laneReasons": reasons,
+            "run": [slim(e) for e in run], "skipped": skipped}, []
 
 
 # ---------------------------------------------------------------------------
@@ -1397,10 +1263,8 @@ PRE_CEILING = "plan.pre-ceiling.json"
 
 def _recount(plan):
     run, budget = plan["run"], plan["budget"]
-    codex = [e for e in run if e["kind"] == "codex"]
     over = [f"{len(run)} lanes planned over maxLanes {budget['maxLanes']}"] if len(run) > budget["maxLanes"] else []
-    over += [f"{len(codex)} Codex lanes planned over maxCodexLanes {budget['maxCodexLanes']}"] if len(codex) > budget["maxCodexLanes"] else []
-    return {**plan, "planned": len(run), "plannedCodex": len(codex), "overBudget": over,
+    return {**plan, "planned": len(run), "overBudget": over,
             "laneReasons": {l: r for l, r in plan["laneReasons"].items() if l in {e["label"] for e in run}}}
 
 
@@ -1482,7 +1346,7 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
     rec = {"from_id": from_id, "tier_before": tier, "tier_after": tier, "lanes_before": pre["planned"],
            "lanes_after": pre["planned"], "floor_reason": None, "dropped": []}
     plan = pre
-    m = read_json(run / "manifest.json") or load_manifest()
+    m = load_manifest(run)
     legal = bool(ceiling.get("legal_lane"))
     if tier in TIER_ORDER:
         spec = Path(spec or pre.get("spec") or "")
@@ -1503,8 +1367,8 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
             plan = _require_legal(m, plan, rec, from_id)
         if legal:
             rec["required"] = [LEGAL_LANE]
-        if new == "critical" and any(e["label"] == "codex-adversarial" for e in plan["run"]):
-            rec["required"] = rec.get("required", []) + ["codex-adversarial"]
+        if new == "critical" and any(e["label"] == ADVERSARIAL_LANE for e in plan["run"]):
+            rec["required"] = rec.get("required", []) + [ADVERSARIAL_LANE]
         cap = ceiling.get("lanes_max")
         if cap is not None and plan["planned"] > cap:
             by = {e["label"]: e for e in m["lanes"]}
@@ -1512,7 +1376,7 @@ def apply_ceiling(run, ceiling, spec=None, from_id=None):
 
             def held(label):
                 e = by.get(label, {})
-                return bool(label == "codex-frontier" or label in rec.get("required", ()) or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
+                return bool(label == FRONTIER_LANE or label in rec.get("required", ()) or e.get("floor") or fired_gate(e, gates) or new in kept_tiers(e)
                             or (new == "light" and runtime and e.get("keepFrom")))
             labels = [e["label"] for e in plan["run"]]
             order = list(dict.fromkeys([l for l in reversed(add) if l in labels] + [e["label"] for e in reversed(m["lanes"]) if e["label"] in labels and e["label"] not in add]))
@@ -1599,7 +1463,7 @@ def cmd_plan(a):
     write(run / "plan.json", json.dumps(plan, indent=1))
     (run / PRE_CEILING).unlink(missing_ok=True)  # a fresh plan is the new original; a ceiling re-applies to it
     return emit({"ok": True, "tier": plan["tier"], "profile": plan["profile"], "files": files, "planned": plan["planned"],
-                 "plannedCodex": plan["plannedCodex"], "budget": plan["budget"], "overBudget": plan["overBudget"],
+                 "budget": plan["budget"], "overBudget": plan["overBudget"],
                  "lanes": plan["laneReasons"], "skipped": plan["skipped"]})
 
 
@@ -1617,9 +1481,8 @@ def main(argv=None):
 
     add("plan", cmd_plan, "root", "input", "spec")
     add("init", cmd_init, "spec", "root", "sid", "runtime", "skill-dir")
-    add("extract-finish", cmd_extract_finish)
     add("lanes", cmd_lanes, "spec", "lanes")
-    add("check-envelopes", cmd_check_envelopes, "lanes", "codex")
+    add("check-envelopes", cmd_check_envelopes, "lanes")
     add("drift-briefs", cmd_drift_briefs, "spec")
     add("merge-check", cmd_merge_check, "lanes")
     p = add("falsify-plan", cmd_falsify_plan, "lanes", "spec", "max-batches")
@@ -1631,6 +1494,7 @@ def main(argv=None):
     a.skill_dir = getattr(a, "skill_dir", "") or str(SKILL_DIR)
     a.runtime = getattr(a, "runtime", "") or "claude"
     try:
+        load_manifest(getattr(a, "run", None))  # refuses a run dir planned by another lane format, for every command
         return a.fn(a)
     except StageError as e:
         return emit({"ok": False, "errors": [str(e)]}, False)

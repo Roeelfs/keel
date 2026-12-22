@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for stage.py: the Bash gates the main loop runs between Workflow stages (prepare, Codex
-miner fallback, delta re-review, uncorroborated falsifier scope, spend ceiling, applied flag)."""
+"""Tests for stage.py: the Bash gates the main loop runs between Workflow stages (prepare, miner
+and lane relaunch, delta re-review, uncorroborated falsifier scope, spend ceiling, applied flag)."""
 import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import types
@@ -27,7 +28,7 @@ MANIFEST = run_dir.load_manifest()
 SPEC_V1 = "# Title\n\n## 1. Intro\nintro text\n\n## 2. Design\nthe design\n\n## 3. Rollout\nroll out\n"
 SPEC_V2 = SPEC_V1.replace("the design", "the NEW design")
 QUESTIONS = [{"id": f"Q{i}", "lane": tag, "text": f"question {i}?"} for i, tag in
-             enumerate(["completeness", "codebase", "edge-case", "edge-case", "security", "observability", "architecture", "codex-adversarial"], 1)]
+             enumerate(["completeness", "codebase", "edge-case", "edge-case", "security", "observability", "architecture", "adversarial"], 1)]
 LIVE = {"liveSurface": "edits apps/backend/src/x.ts:12"}
 LIVE_Q = {"id": "Q9", "lane": "live-evidence", "text": "question 9?"}
 SYS1_Q = {"id": "Q10", "lane": "system1", "text": "question 10?"}
@@ -65,7 +66,7 @@ def new_run(tmp, tier="standard", name="run", spec=SPEC_V1, fired=None, repo="cy
     frame.write_text(json.dumps({"repo": repo, **({"floorDomain": "test floor"} if tier == "critical" else {}), **scope, "gates": gates(**(fired or {})), "lanePlan": {"tier": tier, "add": list(add), "drop": [], "reasons": {l: "test fixture adds it" for l in add}}}))
     rc, out = rcall("plan", "--run", str(run), "--root", str(root), "--input", str(frame), "--spec", str(root / "spec.md"))
     assert rc == 0, out
-    for d in ("inputs", "envelopes", "lanes", "codex", "prompts", "falsifiers"):
+    for d in ("inputs", "envelopes", "lanes", "prompts", "falsifiers"):
         (run / d).mkdir(parents=True, exist_ok=True)
     (run / "inputs" / "root.txt").write_text(str(root))
     (run / "inputs" / "context.md").write_text(CONTEXT)
@@ -77,9 +78,12 @@ def prepare(run, root, *extra):
     return scall("prepare", "--run", str(run), "--spec", "spec.md", "--root", str(root), "--sid", "", *extra)
 
 
-def write_codex_miner(run, dossier=GOOD_DOSSIER, questions=QUESTIONS, mark=run_dir.QUESTIONS_MARK, status="OK"):
-    (run / "codex" / "context-dossier-miner.out.md").write_text(dossier + (f"\n{mark}\n```json\n{json.dumps(questions)}\n```\n" if mark else ""))
-    (run / "codex" / "extract-status.tsv").write_text(f"context-dossier-miner\t{status}\t5000\t0\n")
+def write_miner(run, dossier=GOOD_DOSSIER, questions=QUESTIONS, decisions=True):
+    """What the native miners leave on disk: dossier.md + questions.json, and decisions.json."""
+    (run / "dossier.md").write_text(dossier)
+    (run / "questions.json").write_text(json.dumps(questions))
+    if decisions:
+        (run / "decisions.json").write_text(json.dumps({"decisions": []}))
 
 
 def envelope(run, label, findings, answered=(), **extra):
@@ -90,19 +94,17 @@ def envelope(run, label, findings, answered=(), **extra):
 
 def full_prepare(run, root, questions=QUESTIONS):
     prepare(run, root)
-    write_codex_miner(run, questions=questions)
-    rc, out = rcall("extract-finish", "--run", str(run))
-    assert rc == 0 and out["fallback"] == [], out
+    write_miner(run, questions=questions)
     rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
     assert rc == 0, out
     return out
 
 
 def answer_all(run, findings=None):
-    """Write a claude-lane envelope answering every assigned question."""
+    """Write an envelope per lane answering every assigned question."""
     assign = json.loads((run / "assignments.json").read_text())
     st = stage.load_state(run)
-    for label in st["claude"]:
+    for label in st["lanes"]:
         envelope(run, label, (findings or {}).get(label, []), assign.get(label, []))
 
 
@@ -115,29 +117,29 @@ def fake_workflow_dir(tmp, run, tokens):
     return d
 
 
-class ExtractTests(unittest.TestCase):
-    def record_light_ceiling_spend(self, run):
+class PrepareTests(unittest.TestCase):
+    def light_ceiling_spend(self, run):
         ceiling = stage.load_plan(run)["budget"]["tokenCeiling"]
-        (run / "codex" / "context-dossier-miner.log").write_text(f"tokens used: {ceiling}\n")
+        wf = fake_workflow_dir(run.parent, run, ceiling)
+        return mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf])
 
     def test_light_refuses_before_returning_review_launch_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp, tier="light")
             stage.save_state(run, {"prepare": "ok"})
-            self.record_light_ceiling_spend(run)
-            with mock.patch.object(stage, "sub", return_value=(1, {})) as dispatch_plan:
+            write_miner(run)
+            with self.light_ceiling_spend(run), mock.patch.object(stage, "sub", return_value=(1, {})) as dispatch_plan:
                 rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
             self.assertEqual(rc, 1, out)
             self.assertIn("LIGHT BUDGET REFUSED", out["errors"][0])
-            self.assertNotIn("codexCommand", out)
+            self.assertNotIn("reviewLanes", out)
             dispatch_plan.assert_not_called()
 
     def test_light_refuses_before_returning_synthesis_launch_arguments(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp, tier="light")
             stage.save_state(run, {"synth": {"ok": []}})
-            self.record_light_ceiling_spend(run)
-            with mock.patch.object(stage, "sub") as summarize:
+            with self.light_ceiling_spend(run), mock.patch.object(stage, "sub") as summarize:
                 rc, out = scall("falsify-check", "--run", str(run), "--spec", "spec.md")
             self.assertEqual(rc, 1, out)
             self.assertIn("LIGHT BUDGET REFUSED", out["errors"][0])
@@ -152,54 +154,48 @@ class ExtractTests(unittest.TestCase):
         with self.assertRaisesRegex(run_dir.StageError, "missing or invalid"):
             stage.light_budget(plan, "review", ["unknown"])
 
-    def test_prepare_writes_codex_miner_prompts_and_a_dossier_row(self):
+    def test_prepare_returns_the_native_miner_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
             rc, out = prepare(run, root)
-            self.assertEqual((rc, out["next"]), (0, "extract"), out)
-            rows = (run / "codex" / "extract.tsv").read_text().splitlines()
-            self.assertEqual([r.split("\t")[:2] for r in rows], [["context-dossier-miner", "verify"]])
-            text = (run / "codex" / "context-dossier-miner.prompt.md").read_text()
-            self.assertIn(run_dir.QUESTIONS_MARK, text)
-            self.assertIn("No MCP tools exist for you", text)
+            self.assertEqual((rc, out["next"], out["prepareArgs"]["stage"]), (0, "prepare", "prepare"), out)
+            self.assertIn("context-dossier-miner", out["prepareArgs"]["miners"])
+            self.assertEqual(out["prepareArgs"]["turnCaps"], MANIFEST["agentTurnCaps"])
+            text = (run / "prompts" / "context-dossier-miner.md").read_text()
             self.assertEqual(run_dir.find_placeholders(text), [])
-            self.assertTrue((run / "prompts" / "context-dossier-miner.md").is_file(), "the Claude fallback brief stays")
             self.assertEqual((run / "inputs" / "spec.snapshot.md").read_text(), SPEC_V1)
             self.assertTrue(json.loads((run / "inputs" / "gates.json").read_text()), "gates taken from plan.json")
 
-    def test_valid_codex_dossier_is_used_and_no_claude_miner_runs(self):
+    def test_unusable_dossier_or_questions_block_the_review_and_ask_for_a_relaunch(self):
+        bad_tag = [{**q, "lane": "nonsense"} for q in QUESTIONS]
+        for name, dossier, questions in (("short dossier", "too short", QUESTIONS), ("bad tags", GOOD_DOSSIER, bad_tag), ("no questions", GOOD_DOSSIER, [])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                run, root = new_run(tmp)
+                prepare(run, root)
+                write_miner(run, dossier=dossier, questions=questions)
+                rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
+                self.assertEqual((rc, out["ok"]), (1, False), out)
+                self.assertEqual((out["relaunch"]["stage"], out["relaunch"]["miners"]), ("prepare", ["context-dossier-miner"]))
+                self.assertNotIn("reviewLanes", out)
+
+    def test_silent_miner_blocks_the_review(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
             prepare(run, root)
-            write_codex_miner(run)
-            rc, out = rcall("extract-finish", "--run", str(run))
-            self.assertEqual((out["codex"], out["fallback"]), (["context-dossier-miner"], []))
-            self.assertEqual(len(json.loads((run / "questions.json").read_text())), 8)
-            self.assertTrue((run / "dossier.md").read_text().startswith("# Dossier"))
+            rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("dossier.md is missing", out["errors"][0])
 
-    def test_dead_quota_or_invalid_codex_miner_falls_back_to_claude(self):
-        for status, mark, dossier in (("DEAD", run_dir.QUESTIONS_MARK, GOOD_DOSSIER), ("QUOTA", run_dir.QUESTIONS_MARK, GOOD_DOSSIER),
-                                      ("OK", "", GOOD_DOSSIER), ("OK", run_dir.QUESTIONS_MARK, "too short")):
-            with self.subTest(status=status, mark=bool(mark), dossier=dossier[:5]):
-                with tempfile.TemporaryDirectory() as tmp:
-                    run, root = new_run(tmp)
-                    prepare(run, root)
-                    write_codex_miner(run, dossier=dossier, mark=mark, status=status)
-                    rc, out = rcall("extract-finish", "--run", str(run))
-                    self.assertEqual(out["fallback"], ["context-dossier-miner"], out)
-                    self.assertFalse((run / "dossier.md").exists(), "nothing half-written")
-
-    def test_bad_question_tags_are_refused(self):
+    def test_lost_decisions_are_noted_but_do_not_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
             prepare(run, root)
-            write_codex_miner(run, questions=[{**q, "lane": "nonsense"} for q in QUESTIONS])
-            self.assertEqual(rcall("extract-finish", "--run", str(run))[1]["fallback"], ["context-dossier-miner"])
-
-    def test_decisions_json_is_parsed_from_free_text(self):
-        obj = run_dir.last_json('Here you go:\n```json\n{"decisions": [{"text": "a", "evidence": "b"}], "gaps": []}\n```\n', dict)
-        self.assertEqual(obj["decisions"][0]["text"], "a")
-        self.assertIsNone(run_dir.last_json("no json here", dict))
+            st = stage.load_state(run)
+            stage.save_state(run, {**st, "miners": ["context-dossier-miner", "design-decisions-extractor"]})
+            write_miner(run, decisions=False)
+            rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(any("design-decisions-extractor" in n and "decisions.json" in n for n in out["notes"]), out["notes"])
 
 
 class ReviewFlowTests(unittest.TestCase):
@@ -209,19 +205,18 @@ class ReviewFlowTests(unittest.TestCase):
             out = full_prepare(run, root, QUESTIONS + [LIVE_Q])
             labels = {m["label"]: m for m in out["reviewLanes"]}
             self.assertIn("live-evidence-auditor", labels)
-            self.assertNotIn("edge-case-miner", labels, "a Codex lane is never launched as a Claude agent")
+            self.assertEqual(set(labels), {e["label"] for e in stage.load_plan(run)["run"]}, "every planned lane is launched")
+            self.assertEqual(labels["edge-case-miner"]["model"], "opus")
             self.assertEqual(labels["live-evidence-auditor"]["agentType"], "general-purpose")
-            self.assertIn("codebase-verifier", out["codexLanes"])
-            self.assertIn("bash ", out["codexCommand"])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md")
             self.assertFalse(out["ok"], "a lane with no envelope must fail the gate loudly")
             self.assertEqual(rc, 1)
             self.assertIn("live-evidence-auditor", out["failed"])
             self.assertEqual(out["relaunch"]["stage"], "review")
-            self.assertIn("FAILED (no envelope written)", out["errors"][0])
+            self.assertTrue(all(": FAILED (missing or unparsable)" in e for e in out["errors"]), out["errors"])
             # live-evidence-auditor answers nothing -> a repair job is asked for
             assign = json.loads((run / "assignments.json").read_text())
-            for label in stage.load_state(run)["claude"]:
+            for label in stage.load_state(run)["lanes"]:
                 envelope(run, label, [], [] if label == "live-evidence-auditor" else assign[label])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md")
             self.assertTrue(out["needReview2"], out)
@@ -249,7 +244,7 @@ class ReviewFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp, fired=LIVE)
             full_prepare(run, root, QUESTIONS + [LIVE_Q])
-            for label in stage.load_state(run)["claude"]:
+            for label in stage.load_state(run)["lanes"]:
                 envelope(run, label, [], [])
             rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md", "--final")
             self.assertEqual(rc, 1)
@@ -259,11 +254,11 @@ class ReviewFlowTests(unittest.TestCase):
             run, root = new_run(tmp, fired=LIVE, add=["system1-elevation"])
             full_prepare(run, root, QUESTIONS + [LIVE_Q, SYS1_Q])
             assign = json.loads((run / "assignments.json").read_text())
-            claude = stage.load_state(run)["claude"]
-            self.assertLessEqual({"live-evidence-auditor", "system1-elevation"}, set(claude))
-            for label in claude:
+            lanes = stage.load_state(run)["lanes"]
+            self.assertLessEqual({"live-evidence-auditor", "system1-elevation"}, set(lanes))
+            for label in lanes:
                 envelope(run, label, [], [] if label in ("live-evidence-auditor", "system1-elevation") else assign[label])
-            wf = fake_workflow_dir(tmp, run, 40_000_000)
+            wf = fake_workflow_dir(tmp, run, 70_000_000)
             with mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf]):
                 rc, out = scall("post-review", "--run", str(run), "--spec", "spec.md")
             self.assertTrue(out["spend"]["stop"], out)
@@ -274,7 +269,7 @@ class ReviewFlowTests(unittest.TestCase):
             self.assertTrue(any("SPEND STOP" in n for n in out["notes"]))
             sp = json.loads((run / "lane-spend.json").read_text())
             self.assertIn("system1-elevation", sp["stoppedLanes"])
-            self.assertEqual(sp["tokenCeiling"], 22_000_000)
+            self.assertEqual(sp["tokenCeiling"], 40_000_000)
 
 
 class QuotaStopTests(unittest.TestCase):
@@ -301,7 +296,7 @@ class QuotaStopTests(unittest.TestCase):
             self.assertIn("QUOTA STOP", out["stop"])
             self.assertNotIn("relaunch", out)
             self.assertNotIn("review2Args", out)
-            self.assertIn("legal-auditor", out["claude"])
+            self.assertIn("legal-auditor", out["lanes"])
             self.assertTrue(any(n.endswith("not run: quota") for n in out["notRun"]))
             st = stage.load_state(run)
             self.assertIn("message", st["quotaStopped"])
@@ -311,16 +306,16 @@ class QuotaStopTests(unittest.TestCase):
                 rc, out = scall(gate, "--run", str(run), "--spec", "spec.md")
                 self.assertEqual((rc, out.get("quotaStopped")), (1, True), gate)
 
-    def test_codex_blocked_on_quota_counts_and_quota_clear_resumes(self):
+    def test_quota_clear_resumes_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
             full_prepare(run, root)
-            (run / "codex" / "status.tsv").write_text("codex-adversarial\tQUOTA\t0\t1\n")
-            rc, out = scall("synth-prep", "--run", str(run), "--spec", "spec.md")
-            self.assertEqual((rc, out["quotaStopped"], out["codex"]), (1, True, ["codex-adversarial"]))
-            rc, out = scall("quota-clear", "--run", str(run))
-            self.assertEqual(rc, 0)
-            self.assertNotIn("quotaStopped", stage.load_state(run))
+            wf = self.limit_agent(tmp, run)
+            with mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf]):
+                rc, out = scall("synth-prep", "--run", str(run), "--spec", "spec.md")
+                self.assertEqual((rc, out["quotaStopped"], out["lanes"]), (1, True, ["legal-auditor"]))
+                self.assertEqual(scall("quota-clear", "--run", str(run))[0], 0)
+                self.assertNotIn("quotaStopped", stage.load_state(run))
             self.assertIsNone(stage.quota_gate(run, "x", wf_dirs=[]))
 
     def test_old_limit_message_before_the_clear_is_ignored_and_prose_never_matches(self):
@@ -342,25 +337,24 @@ class QuotaStopTests(unittest.TestCase):
 
 
 class SpendTests(unittest.TestCase):
-    def test_run_spend_counts_only_this_runs_agents_and_codex_logs(self):
+    def test_run_spend_counts_only_this_runs_agents(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
-            (run / "codex").mkdir(parents=True)
-            (run / "codex" / "codebase-verifier.out.md.log").write_text("noise\ntokens used\n1,234\n")
+            run.mkdir()
             wf = fake_workflow_dir(tmp, run, 1000)
             other = {"type": "user", "message": {"role": "user", "content": "ROLE: edge-case-miner\n/some/other/run"}}
             (wf / "agent-b.jsonl").write_text(json.dumps(other))
-            sp = lane_spend.run_spend(str(run), "", 2000, wf_dirs=[wf])
-            self.assertEqual((sp["claudeTotal"], sp["codexTotal"], sp["total"]), (1000, 1234, 2234))
+            sp = lane_spend.run_spend(str(run), "", 900, wf_dirs=[wf])
+            self.assertEqual(sp["total"], 1000)
             self.assertTrue(sp["warn"] and not sp["stop"])
-            self.assertTrue(lane_spend.run_spend(str(run), "", 1000, wf_dirs=[wf])["stop"])
+            self.assertTrue(lane_spend.run_spend(str(run), "", 500, wf_dirs=[wf])["stop"])
 
     def test_spend_command_writes_lane_spend_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp, tier="light")
             wf = fake_workflow_dir(tmp, run, 500)
             rc, out = scall("spend", "--run", str(run), "--checkpoint", "t", "--wf-dirs", str(wf))
-            self.assertEqual((rc, out["spend"]["total"], out["spend"]["ceiling"]), (0, 500, 6_000_000))
+            self.assertEqual((rc, out["spend"]["total"], out["spend"]["ceiling"]), (0, 500, 38_000_000))
             self.assertEqual(json.loads((run / "lane-spend.json").read_text())["checkpoints"][0]["at"], "t")
 
 
@@ -395,15 +389,15 @@ class FalsifierScopeTests(unittest.TestCase):
     def test_report_line_counts_dispatched_over_the_whole_universe(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = self.merged_run(tmp)
-            lanes = "edge-case-miner,security-miner,codex-frontier"
-            envelope(run, "codex-frontier", [])
+            lanes = "edge-case-miner,security-miner,frontier-judge"
+            envelope(run, "frontier-judge", [])
             rcall("merge-check", "--run", str(run), "--lanes", lanes)
             (run / "falsifiers").mkdir(exist_ok=True)
             for uid, v in (("F-1", "SURVIVES"), ("F-3", "REFUTED"), ("F-4", "SURVIVES")):
                 (run / "falsifiers" / f"{uid}.json").write_text(json.dumps({"id": uid, "verdict": v, "evidence": "e"}))
             (run / "review-report.md").write_text(
                 "### Falsifier wave: 3 dispatched over 5 CRITICAL/MAJOR — 1 REFUTED, 2 SURVIVES.\n"
-                "EC-1 SURVIVES EC-2 SURVIVES (corroborated) EC-3 REFUTED Sec-1 SURVIVES Sec-2 SURVIVES codex-frontier edge-case-miner security-miner\n" + "x" * 600)
+                "EC-1 SURVIVES EC-2 SURVIVES (corroborated) EC-3 REFUTED Sec-1 SURVIVES Sec-2 SURVIVES frontier-judge edge-case-miner security-miner\n" + "x" * 600)
             rc, out = rcall("check-report", "--run", str(run), "--lanes", lanes, "--manifest", lanes, "--skipped", "")
             self.assertFalse(any("falsifier line" in e for e in out["errors"]), out["errors"])
 
@@ -414,11 +408,11 @@ class FalsifierScopeTests(unittest.TestCase):
     def test_ceiling_stop_skips_major_falsification_but_never_critical(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = self.merged_run(tmp)
-            lanes = ["edge-case-miner", "security-miner", "codex-frontier"]
-            envelope(run, "codex-frontier", [])
-            st = {"synth": {"ok": lanes}, "claude": [], "codex": [], "carried": []}
+            lanes = ["edge-case-miner", "security-miner", "frontier-judge"]
+            envelope(run, "frontier-judge", [])
+            st = {"synth": {"ok": lanes}, "lanes": [], "carried": []}
             stage.save_state(run, st)
-            wf = fake_workflow_dir(tmp, run, 80_000_000)
+            wf = fake_workflow_dir(tmp, run, 120_000_000)
             with mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf]):
                 rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
             self.assertEqual(rc, 0, out)
@@ -431,9 +425,8 @@ class FalsifierScopeTests(unittest.TestCase):
 
     def capped(self, tmp, cap):
         run = self.merged_run(tmp)
-        envelope(run, "codex-frontier", [])
-        stage.save_state(run, {"synth": {"ok": ["edge-case-miner", "security-miner", "codex-frontier"], "subs": [],
-                                         "dead": [], "failed": []}, "claude": [], "codex": [], "carried": []})
+        envelope(run, "frontier-judge", [])
+        stage.save_state(run, {"synth": {"ok": ["edge-case-miner", "security-miner", "frontier-judge"], "failed": []}, "lanes": [], "carried": []})
         run_dir.apply_ceiling(run, {"falsifiers_max": cap}, None, "adm-20261208-aaaaaa")
         rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
         self.assertEqual(rc, 0, out)
@@ -480,7 +473,7 @@ class FalsifierScopeTests(unittest.TestCase):
     def test_check_report_accepts_only_the_prescribed_lines_for_a_capped_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, _, _ = self.capped(tmp, 0)
-            lanes = "edge-case-miner,security-miner,codex-frontier"
+            lanes = "edge-case-miner,security-miner,frontier-judge"
             status, carried = self.capped_body(run)
             errors = lambda body: self.report_errors(run, lanes, 5, body)
             self.assertEqual(errors(status + carried), [])
@@ -497,13 +490,13 @@ class FalsifierScopeTests(unittest.TestCase):
     def test_falsifiers_max_zero_survives_the_spend_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, _ = new_run(tmp, tier="hotfix")
-            lanes = ["edge-case-miner", "codex-frontier"]
+            lanes = ["edge-case-miner", "frontier-judge"]
             envelope(run, "edge-case-miner", [("EC-1", "MAJOR")])
-            envelope(run, "codex-frontier", [])
+            envelope(run, "frontier-judge", [])
             (run / "merged.raw.json").write_text(json.dumps([{"title": "one major", "seam": "a.ts", "members": ["EC-1"]}]))
-            stage.save_state(run, {"synth": {"ok": lanes, "subs": [], "dead": [], "failed": []}, "claude": [], "codex": [], "carried": []})
+            stage.save_state(run, {"synth": {"ok": lanes, "failed": []}, "lanes": [], "carried": []})
             run_dir.apply_ceiling(run, {"falsifiers_max": 0}, None, "adm-20261208-aaaaaa")
-            wf = fake_workflow_dir(tmp, run, 5_000_000)
+            wf = fake_workflow_dir(tmp, run, 60_000_000)
             with mock.patch.object(lane_spend, "workflow_dirs", return_value=[wf]):
                 rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
                 self.assertTrue(out["spend"]["stop"], out)
@@ -597,16 +590,13 @@ class LaneCostTests(unittest.TestCase):
         for tier, capped in (("light", True), ("standard", False)):
             with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
                 run, root = new_run(tmp, tier=tier)
-                if capped:
-                    plan = stage.load_plan(run)
-                    (run / "plan.json").write_text(json.dumps({**plan, "budget": {**plan["budget"], "tokenCeiling": 10_000_000}}))
                 full_prepare(run, root)
-                prompt = (run / "codex" / "edge-case-miner.prompt.md").read_text()
-                self.assertIn("You run as a Codex lane", prompt)
+                prompt = (run / "prompts" / "edge-case-miner.md").read_text()
+                self.assertIn("Write each deliverable file ONCE", prompt)
                 self.assertIn("by line range", prompt)
                 self.assertEqual(f"at most {run_dir.LANE_FINDING_CAP['light']} findings" in prompt, capped)
                 self.assertEqual(run_dir.find_placeholders(prompt), [])
-            with self.subTest(tier="standard, Claude lane"), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(tier="standard, gated lane"), tempfile.TemporaryDirectory() as tmp:
                 run, root = new_run(tmp, fired=LIVE)
                 full_prepare(run, root, QUESTIONS + [LIVE_Q])
                 prompt = (run / "prompts" / "live-evidence-auditor.md").read_text()
@@ -620,12 +610,11 @@ class DeltaReviewTests(unittest.TestCase):
         run, root = new_run(tmp, name="prior")
         full_prepare(run, root)
         assign = json.loads((run / "assignments.json").read_text())
-        for label in stage.load_state(run)["claude"] + stage.load_state(run)["codex"]:
+        for label in stage.load_state(run)["lanes"]:
             envelope(run, label, [], assign[label])
         envelope(run, "edge-case-miner", [("EC-1", "MAJOR"), ("EC-2", "MAJOR"), ("EC-3", "MINOR")], assign["edge-case-miner"])
-        manifest = run_dir.load_manifest(str(run))
-        run_dir.lane_file(manifest, run, "edge-case-miner").write_text("EC-1 concerns the Design section\n")
-        run_dir.lane_file(manifest, run, "completeness-reviewer").write_text("nothing relevant\n")
+        run_dir.lane_file(run, "edge-case-miner").write_text("EC-1 concerns the Design section\n")
+        run_dir.lane_file(run, "completeness-reviewer").write_text("nothing relevant\n")
         (run / "merged.json").write_text(json.dumps({"units": [
             {"id": "F-1", "severity": "MAJOR", "title": "t", "seam": "", "members": ["EC-1"], "lanes": ["edge-case-miner"], "applied": True, "falsify": True},
             {"id": "F-2", "severity": "MAJOR", "title": "t", "seam": "", "members": ["EC-2"], "lanes": ["edge-case-miner"], "applied": None, "falsify": True}]}))
@@ -659,16 +648,13 @@ class DeltaReviewTests(unittest.TestCase):
             self.assertEqual(env["carried_from"], str(prior))
             rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
             self.assertEqual(rc, 0, out)
-            self.assertNotIn("completeness-reviewer", out["codexLanes"])
-            self.assertIn("edge-case-miner", out["codexLanes"])
+            self.assertEqual([m["label"] for m in out["reviewLanes"]], ["edge-case-miner"])
             self.assertEqual(sorted(out["carried"]), sorted(d["carried"]))
-            prompt = (run / "codex" / "edge-case-miner.prompt.md").read_text()
+            prompt = (run / "prompts" / "edge-case-miner.md").read_text()
             self.assertIn("Round 2 fix verification", prompt)
             self.assertIn("Verify only the fixes listed", prompt)
             self.assertIn("EC-1", prompt)
             self.assertTrue((run / "inputs" / "spec.delta.diff").read_text().count("NEW design"))
-            codex_plan = (run / "codex" / "plan.tsv").read_text()
-            self.assertNotIn("codex-standard", codex_plan.replace("\n", " ") if "codex-standard" in d["carried"] else "")
 
     def test_carried_lane_findings_drop_refuted_and_applied(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -713,7 +699,6 @@ class DeltaReviewTests(unittest.TestCase):
             rc, out = scall("finish-prepare", "--run", str(run), "--spec", "spec.md")
             self.assertEqual(rc, 0, out)
             self.assertEqual(out["reviewLanes"], [])
-            self.assertEqual(out["codexLanes"], [])
 
     def test_rereview_counts_rounds_and_refuses_a_third(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -798,6 +783,44 @@ class DeltaReviewTests(unittest.TestCase):
             (old / "state.json").write_text(json.dumps({"prior": "/some/earlier/run"}))
             self.assertEqual(stage.review_round(old), 3)
 
+    def make_foreign(self, run):
+        """Rewrite a run's plan the way an older pipeline version stored it: extra per-lane keys."""
+        plan = json.loads((run / "plan.json").read_text())
+        plan["run"] = [{**e, "kind": "old"} for e in plan["run"]]
+        (run / "plan.json").write_text(json.dumps(plan))
+
+    def test_a_run_planned_by_another_lane_format_is_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.prior_run(tmp)
+            self.make_foreign(prior)
+            run, _ = new_run(tmp, name="again", spec=SPEC_V2)
+            for rc, out in (prepare(run, root, "--prior", str(prior)), scall("synth-prep", "--run", str(prior), "--spec", "spec.md")):
+                self.assertEqual((rc, out["ok"]), (1, False), out)
+                self.assertIn("different lane format", out["errors"][0])
+
+    def test_an_archived_run_of_another_lane_format_is_skipped_with_a_note(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {stage.ARCHIVE_ENV: str(Path(tmp) / "archive")}):
+            prior, root = self.prior_run(tmp)
+            archived = Path(tmp) / "archive" / "spec" / "old"
+            shutil.copytree(prior, archived)
+            run, _ = new_run(tmp, name="again", spec=SPEC_V2)
+            self.assertIn("spec already reviewed", prepare(run, root)[1]["errors"][0], "a native archive still demands --prior")
+            self.make_foreign(archived)
+            rc, out = prepare(run, root)
+            self.assertEqual((rc, out["next"], stage.load_state(run)["round"]), (0, "prepare", 1), out)
+            self.assertTrue(any("another lane format" in n for n in out["notes"]), out["notes"])
+
+    def test_a_lane_lost_in_round_one_reviews_the_whole_spec_in_round_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.prior_run(tmp)
+            lost = next(l for l in stage.load_state(prior)["lanes"] if l != "edge-case-miner")
+            (prior / "envelopes" / f"{lost}.json").unlink(missing_ok=True)
+            run, _ = new_run(tmp, name="again", spec=SPEC_V2)
+            rc, out = prepare(run, root, "--prior", str(prior))
+            self.assertEqual(rc, 0, out)
+            self.assertIn(lost, out["delta"]["rerun"])
+            self.assertIn("run in full", out["delta"]["why"][lost])
+
     def test_unseedable_prior_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, root = new_run(tmp)
@@ -807,64 +830,85 @@ class DeltaReviewTests(unittest.TestCase):
 
 
 class SynthesizeTests(unittest.TestCase):
-    def setup_review(self, tmp, dead=("codex-frontier",)):
-        run, root = new_run(tmp)
+    def setup_review(self, tmp, lost=(), **kw):
+        run, root = new_run(tmp, **kw)
         full_prepare(run, root)
-        assign = json.loads((run / "assignments.json").read_text())
-        for label in stage.load_state(run)["claude"]:
-            envelope(run, label, [], assign[label])
-        st = stage.load_state(run)
-        rows = []
-        for label in st["codex"]:
-            rows.append(f"{label}\t{'DEAD' if label in dead else 'OK'}\t{0 if label in dead else 5000}\t0")
-        (run / "codex" / "status.tsv").write_text("\n".join(rows) + "\n")
+        answer_all(run, {"codebase-verifier": [("CB-1", "CRITICAL")]})
+        for label in lost:
+            (run / "envelopes" / f"{label}.json").unlink()
         return run, root
 
-    def test_dead_astra_lane_gets_a_critic_and_pending_agents_block_the_merge(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run, root = self.setup_review(tmp)
-            rc, out = scall("synth-prep", "--run", str(run), "--spec", "spec.md")
-            self.assertTrue(out["pending"], out)
-            self.assertEqual([c["label"] for c in out["criticsArgs"]["critics"]], ["critic-frontier"])
-            self.assertEqual(sorted(e["label"] for e in out["criticsArgs"]["extractors"]), ["codebase-verifier", "completeness-reviewer", "constraint-reconciler", "edge-case-miner", "primitive-reuse-auditor"],
-                             "codex lane without an envelope falls back to a Claude extractor")
-            self.assertTrue(any("timed-out/DEAD" in n for n in out["notes"]))
-            self.assertTrue((run / "prompts" / "critic-frontier.md").is_file())
+    def post(self, run):
+        return scall("post-review", "--run", str(run), "--spec", "spec.md")
 
-    def test_codex_envelope_extraction_is_validated_and_written(self):
+    def synth(self, run):
+        return scall("synth-prep", "--run", str(run), "--spec", "spec.md")
+
+    def test_a_lost_required_lane_keeps_blocking_every_gate(self):
+        """Floors, the frontier judge and every security-tagged lane: a review without one never reads as complete."""
+        cases = [("standard", "frontier-judge"), ("standard", "completeness-reviewer"), ("critical", "security-miner"),
+                 ("critical", "adversarial-reviewer")]
+        for tier, label in cases:
+            with self.subTest(tier=tier, lane=label), tempfile.TemporaryDirectory() as tmp:
+                run, _ = self.setup_review(tmp, lost=[label], tier=tier)
+                for _ in range(3):
+                    rc, out = self.post(run)
+                    self.assertEqual((rc, out["failed"]), (1, [label]), out)
+                    self.assertEqual([l["label"] for l in out["relaunch"]["lanes"]], [label])
+                rc, out = self.synth(run)
+                self.assertEqual((rc, out["failed"]), (1, [label]), out)
+                self.assertIn("review is incomplete", out["errors"][0])
+                self.assertNotIn("synth", stage.load_state(run))
+
+    def test_malformed_envelope_is_treated_as_a_lost_lane(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, root = self.setup_review(tmp, dead=())
-            rc, out = scall("extract-plan", "--run", str(run))
-            self.assertIn("codebase-verifier", out["lanes"])
-            tsv = (run / "codex" / "extract-env.tsv").read_text()
-            self.assertIn("\tluna\t", tsv, "extraction runs on the cheap Codex class")
-            prompt = (run / "codex" / "codebase-verifier.extract.prompt.md").read_text()
-            self.assertIn("medium -> MAJOR if user-facing", prompt)
-            (run / "codex" / "codebase-verifier.extract.out.md").write_text(
-                'Here:\n{"lane": "codebase-verifier", "verdict": "", "answered_questions": [], "findings": [{"id": "CB-1", "severity": "MAJOR", "title": "t"}]}')
-            (run / "codex" / "codex-frontier.extract.out.md").write_text('{"lane": "codex-frontier", "findings": "bad"}')
-            rc, out = scall("extract-envelopes", "--run", str(run))
-            self.assertIn("codebase-verifier", out["written"])
-            self.assertIn("codex-frontier", out["failed"])
-            self.assertEqual(run_dir.read_envelope(run, "codebase-verifier")[0]["findings"][0]["id"], "CB-1")
+            run, _ = self.setup_review(tmp)
+            for text in ("not json", json.dumps({"lane": "frontier-judge", "findings": "bad"})):
+                (run / "envelopes" / "frontier-judge.json").write_text(text)
+                self.assertEqual(self.post(run)[1]["failed"], ["frontier-judge"])
+                self.assertEqual(self.synth(run)[1]["failed"], ["frontier-judge"])
+
+    def test_an_optional_lane_gets_one_relaunch_then_is_reported_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, root = new_run(tmp)
+            optional = next(e["label"] for e in stage.load_plan(run)["run"] if not stage.required(e, stage.load_plan(run)))
+            full_prepare(run, root)
+            answer_all(run)
+            (run / "envelopes" / f"{optional}.json").unlink()
+            rc, out = self.post(run)
+            self.assertEqual((rc, out["failed"]), (1, [optional]), out)
+            rc, out = self.post(run)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(any(n.startswith(f"{optional}: FAILED after a relaunch") for n in out["notes"]), out["notes"])
+            rc, out = self.synth(run)
+            self.assertEqual((rc, out["failedLanes"]), (0, [optional]), out)
+            self.assertNotIn(optional, out["lanesOk"])
+
+    def test_unanswered_questions_stop_synthesis_unless_dropped_at_the_ceiling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.setup_review(tmp)
+            envelope(run, "edge-case-miner", [], [])
+            rc, out = self.synth(run)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("edge-case-miner: unanswered", out["errors"][0])
+            stage.save_state(run, {**stage.load_state(run), "dropped": ["edge-case-miner"]})
+            rc, out = self.synth(run)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(any("left unanswered at the ceiling stop" in n for n in out["notes"]))
 
     def test_all_good_goes_straight_to_the_merge_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, root = self.setup_review(tmp, dead=())
-            for label in stage.load_state(run)["codex"]:
-                envelope(run, label, [("CB-1", "CRITICAL")] if label == "codebase-verifier" else [], [])
-            rc, out = scall("synth-prep", "--run", str(run), "--spec", "spec.md")
-            self.assertFalse(out["pending"], out)
-            self.assertIn("codex-frontier", out["lanesOk"])
+            run, _ = self.setup_review(tmp)
+            rc, out = self.synth(run)
+            self.assertEqual((rc, out["failedLanes"]), (0, []), out)
+            self.assertIn("frontier-judge", out["lanesOk"])
             self.assertTrue(out["mergeNeeded"])
             self.assertEqual(out["mergeArgs"]["stage"], "merge")
 
     def test_full_synthesis_path_writes_brief_checks_report_and_lane_spend(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, root = self.setup_review(tmp, dead=())
-            for label in stage.load_state(run)["codex"]:
-                envelope(run, label, [("CB-1", "CRITICAL")] if label == "codebase-verifier" else [], [])
-            self.assertFalse(scall("synth-prep", "--run", str(run), "--spec", "spec.md")[1]["pending"])
+            run, root = self.setup_review(tmp)
+            self.assertEqual(self.synth(run)[0], 0)
             (run / "merged.raw.json").write_text(json.dumps([{"title": "bad", "seam": "x.ts", "members": ["CB-1"]}]))
             rc, out = scall("falsify-prep", "--run", str(run), "--spec", "spec.md")
             self.assertEqual((rc, out["falsifyNeeded"]), (0, True), out)
@@ -880,7 +924,7 @@ class SynthesizeTests(unittest.TestCase):
             self.assertEqual((rc, out["redo"]), (0, False), out)
             brief = Path(out["reportArgs"]["briefPath"]).read_text()
             self.assertIn("### Falsifier wave: 1 dispatched over 1 CRITICAL/MAJOR — 0 REFUTED, 1 SURVIVES.", brief)
-            self.assertIn("token ceiling 22000000", brief)
+            self.assertIn("token ceiling 40000000", brief)
             self.assertIn("| codebase-verifier | run |", brief)
             self.assertEqual(run_dir.find_placeholders(brief), [])
             self.assertIn("Do not read this skill's scripts", brief)
@@ -888,7 +932,7 @@ class SynthesizeTests(unittest.TestCase):
             for line in ("### Done scenario: `pytest tests/e2e/test_f.py` on the test org", "### Review round: 1", '"### Cut from this spec"', "at most 5 distinct must-fix finding ids", "| Scope | Proof | Repro |"):
                 self.assertIn(line, brief)
             self.assertNotIn("### Spec delta:", brief, "round 1 has no delta")
-            stop = {"total": 3, "claudeTotal": 3, "codexTotal": 0, "ratio": 1.9, "tokenCeiling": 2, "warn": True, "stop": True}
+            stop = {"total": 3, "ratio": 1.9, "tokenCeiling": 2, "warn": True, "stop": True}
             lean, _ = stage.report_prompt(run, stage.load_plan(run), stage.load_state(run), stop,
                                           types.SimpleNamespace(spec="spec.md", investigation=""))
             self.assertIn("SPEND STOP is in force", lean)
@@ -1058,7 +1102,7 @@ class WhyGateTests(unittest.TestCase):
                    {"type": "assistant", "message": {"id": "m1", "role": "assistant", "usage": {"output_tokens": 1234}}}]
             (d / "agent-w.jsonl").write_text("\n".join(json.dumps(r) for r in rec))
             sp = lane_spend.run_spend(str(run), "sid", stage.load_plan(run)["budget"]["tokenCeiling"], wf_dirs=[d])
-            self.assertEqual((sp["roles"]["why-gate"]["total"], sp["total"], sp["tokenCeiling"]), (1234, 1234, 22_000_000))
+            self.assertEqual((sp["roles"]["why-gate"]["total"], sp["total"], sp["tokenCeiling"]), (1234, 1234, 40_000_000))
 
 
 if __name__ == "__main__":

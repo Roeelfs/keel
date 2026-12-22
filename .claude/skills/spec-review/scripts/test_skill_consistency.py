@@ -61,7 +61,7 @@ MANIFEST = run_dir.load_manifest()
 MAX_SKILL_BYTES = 17850
 
 # Lanes that are gated supplements / substitutes, not part of the "15 reviewers".
-SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "critic-adversarial", "critic-frontier", "dependency-currency", "fable-frontier-judge", "critic-security"}
+SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "dependency-currency", "fable-frontier-judge"}
 
 
 def declared(text, key):
@@ -105,47 +105,43 @@ class ManifestTests(unittest.TestCase):
 
     def test_reviewer_count_is_15(self):
         reviewers = [e for e in MANIFEST["lanes"] if e["label"] not in SUPPLEMENTS]
-        claude = [e for e in reviewers if e["kind"] == "claude"]
-        codex = [e for e in reviewers if e["kind"] == "codex"]
-        self.assertEqual((len(claude), len(codex), len(reviewers)), (1, 14, 15))
+        self.assertEqual(len(reviewers), 15)
         self.assertIn("15 parallel reviewers", SKILL.split("---", 2)[1])
 
-    def test_every_claude_lane_states_why_it_cannot_run_on_codex(self):
-        # Codex is the default runner; a Claude lane must name the MCP or harness state it needs.
+    def test_every_lane_is_a_native_agent_with_no_second_runner(self):
+        retired = {"kind", "claudeWhy", "codexClass", "codexContract", "substituteFor"}
         for e in MANIFEST["lanes"]:
-            if e["kind"] == "claude":
-                self.assertTrue((e.get("claudeWhy") or "").strip(), f"{e['label']} is pinned to Claude with no claudeWhy")
+            self.assertFalse(retired & set(e), f"{e['label']} carries a retired runner field")
+            self.assertNotEqual(e["agentType"], "codex-dispatch", e["label"])
+        self.assertFalse([p.name for p in HERE.glob("*.sh")], "no shell runner beside the workflow")
+        for tier in MANIFEST["tiers"].values():
+            self.assertNotIn("maxCodexLanes", tier["budget"])
         m = json.loads(json.dumps(MANIFEST))
-        next(e for e in m["lanes"] if e["kind"] == "claude").pop("claudeWhy")
-        self.assertTrue(any("needs claudeWhy" in err for err in run_dir.validate_manifest(m)))
+        m["lanes"][0]["codexClass"] = "verify"
+        self.assertTrue(any("unknown lane key" in err for err in run_dir.validate_manifest(m)))
 
-    def test_security_lanes_never_run_below_sol_or_opus(self):
-        # A Codex lane routes by codexClass (the headroom gate owns the model), a Claude lane by model.
-        checked = 0
-        for e in MANIFEST["lanes"]:
-            if "security" in e.get("tags", []) or "security" in e["label"]:
-                if e["kind"] == "codex":
-                    self.assertIn(e.get("codexClass"), {"verify", "falsifier", "frontier"}, e["label"])
-                else:
-                    self.assertEqual(e.get("model"), "opus", e["label"])
-                checked += 1
-        self.assertGreaterEqual(checked, 2)
-        sub = next(e for e in MANIFEST["lanes"] if e.get("substituteFor") == "security-miner")
-        self.assertEqual(sub["model"], "opus")
+    def test_security_lanes_never_run_below_opus(self):
+        security = [e for e in MANIFEST["lanes"] if "security" in e.get("tags", []) or "security" in e["label"]]
+        self.assertEqual({e["label"] for e in security}, {"security-miner", "critic-hotfix"})
+        for e in security:
+            self.assertEqual(e["model"], "opus", e["label"])
+        for lower in ("sonnet", None):
+            m = json.loads(json.dumps(MANIFEST))
+            next(e for e in m["lanes"] if e["label"] == "security-miner")["model"] = lower
+            self.assertTrue(any("security work runs on opus" in err for err in run_dir.validate_manifest(m)), lower)
 
-    def test_no_codex_lane_or_prompt_pins_a_gpt_model(self):
-        # Codex routing ignores `model`; a gpt- id in the manifest or a prompt is a stale, unchecked claim.
-        codex = [e for e in MANIFEST["lanes"] if e["kind"] == "codex"]
-        self.assertGreaterEqual(len(codex), 12)
-        for e in codex:
-            self.assertNotIn("model", e, f"{e['label']}: codex lanes route by codexClass, not model")
-            self.assertTrue(e.get("codexClass"), f"{e['label']}: codex lane needs a codexClass")
-        for path in sorted(PROMPTS_DIR.glob("*.md")) + [SKILL_DIR / "reference.md", SKILL_PATH]:
-            self.assertNotRegex(path.read_text(), r"(?i)gpt-\d", f"{path.name} names a gpt- model id")
+    def test_judgment_lanes_run_on_opus(self):
+        models = {e["label"]: e["model"] for e in MANIFEST["lanes"]}
+        for label in ("architecture-auditor", "edge-case-miner", "adversarial-reviewer", "frontier-judge", "critic-hotfix"):
+            self.assertEqual(models[label], "opus", label)
 
-    def test_report_provenance_prints_the_codex_class(self):
-        self.assertIn("codexClass", run_dir.SLIM, "plan.json must carry codexClass for the report's provenance row")
-        self.assertIn("codexClass", (HERE / "stage.py").read_text().split("def report_prompt", 1)[1].split("\ndef ", 1)[0])
+    def test_no_prompt_or_doc_names_a_gpt_model(self):
+        for path in sorted(PROMPTS_DIR.glob("*.md")) + [SKILL_DIR / "reference.md", SKILL_DIR / "report-template.md", SKILL_PATH]:
+            self.assertNotRegex(path.read_text(), r"(?i)gpt-\d|\b(astra|luna|sol)\b", f"{path.name} names a retired model")
+
+    def test_report_provenance_prints_the_lane_model(self):
+        self.assertIn("model", run_dir.SLIM, "plan.json must carry the model for the report's provenance row")
+        self.assertRegex((HERE / "stage.py").read_text().split("def report_prompt", 1)[1].split("\ndef ", 1)[0], r"\bmodel\b")
 
     def test_synthesis_writer_agent_matches_workflow_and_has_an_agent_file(self):
         support = next(e for e in MANIFEST["support"] if e["label"] == "synthesis-writer")
@@ -159,26 +155,24 @@ class ManifestTests(unittest.TestCase):
         self.assertRegex(front, r"(?m)^model: opus$")
         self.assertRegex(front, r"(?m)^tools: Read, Write, Edit, Bash, Grep, Glob$")
 
-    def test_astra_runs_in_every_profile_and_hotfix_shape(self):
-        frontier = next(e for e in MANIFEST["lanes"] if e["label"] == "codex-frontier")
+    def test_frontier_judge_runs_in_every_profile_and_hotfix_shape(self):
+        frontier = next(e for e in MANIFEST["lanes"] if e["label"] == "frontier-judge")
         self.assertEqual(sorted(frontier["profiles"]), sorted(MANIFEST["profiles"]))
         self.assertTrue(frontier.get("fallback"))
-        for sub in ("critic-frontier", "critic-adversarial"):
-            e = next(x for x in MANIFEST["lanes"] if x["label"] == sub)
-            self.assertEqual((e["agentType"], e["model"]), ("critic", "opus"))
+        self.assertTrue(frontier["floor"])
         hotfix = {e["label"] for e in MANIFEST["lanes"] if "hotfix" in e["profiles"]}
         # 2026-10-22 (founder): module shape is checked even in a hotfix. 2026-11-04: dependency/CVE
         # currency runs in a hotfix only when the dependencyChange gate fired.
-        self.assertEqual(hotfix, {"codebase-verifier", "critic-hotfix", "codex-frontier", "architecture-auditor"})
+        self.assertEqual(hotfix, {"codebase-verifier", "critic-hotfix", "frontier-judge", "architecture-auditor"})
 
-    def test_fable_judge_is_opt_in_only_beside_astra(self):
+    def test_fable_judge_is_opt_in_only_beside_the_opus_judge(self):
         # 2026-11-29: Fable is in no tier's default set; lanePlan.add at critical with a strong reason only.
         fable = [e for e in run_dir.all_entries(MANIFEST) if e.get("model") == "fable"]
         self.assertEqual([e["label"] for e in fable], ["fable-frontier-judge"])
         e = fable[0]
-        self.assertEqual((e["kind"], e["agentType"], e["profiles"], e["gate"]), ("critic", "critic", [], None))
+        self.assertEqual((e["agentType"], e["profiles"], e["gate"]), ("critic", [], None))
         self.assertEqual(MANIFEST["tiers"]["critical"]["profile"], "full")
-        self.assertIn("full", next(x for x in MANIFEST["lanes"] if x["label"] == "codex-frontier")["profiles"])
+        self.assertIn("full", next(x for x in MANIFEST["lanes"] if x["label"] == "frontier-judge")["profiles"])
 
     def test_gated_lanes_use_declared_gates(self):
         for e in MANIFEST["lanes"]:
@@ -204,15 +198,14 @@ class ManifestTests(unittest.TestCase):
         tpl = (SKILL_DIR / "report-template.md").read_text()
         self.assertIn("| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |", tpl)
 
-    def test_codex_lanes_have_class_and_prompts(self):
-        for e in MANIFEST["lanes"]:
-            if e["kind"] == "codex":
-                self.assertIn(e["codexClass"], {"verify", "falsifier", "research", "frontier"})
-                self.assertEqual(e["agentType"], "codex-dispatch")
+    def test_general_lanes_have_prompts(self):
+        for label in ("standard-reviewer", "adversarial-reviewer", "research-auditor", "frontier-judge"):
+            e = next(x for x in MANIFEST["lanes"] if x["label"] == label)
+            self.assertEqual(e["prompt"], f"{label}.md")
 
     def test_performance_architect_is_a_live_surface_supplement_with_a_real_lens(self):
         e = next(x for x in MANIFEST["lanes"] if x["label"] == "performance-architect")
-        self.assertEqual((e["kind"], e["gate"], e["profiles"]), ("claude", "liveSurface", []))
+        self.assertEqual((e["model"], e["gate"], e["profiles"]), ("sonnet", "liveSurface", []))
         self.assertTrue((SKILL_DIR.parent / "improve-codebase-architecture" / "SKILL.md").is_file(),
                         "the lane reads the improve-codebase-architecture skill as its lens")
 
@@ -226,14 +219,14 @@ class ManifestTests(unittest.TestCase):
 
     def test_legal_auditor_runs_in_every_full_review_and_by_gate_elsewhere(self):
         e = next(x for x in MANIFEST["lanes"] if x["label"] == "legal-auditor")
-        self.assertEqual((e["kind"], e["agentType"], e["gate"], e["profiles"]), ("claude", "legal-auditor", "legalSurface", ["full"]))
+        self.assertEqual((e["agentType"], e["gate"], e["profiles"]), ("legal-auditor", "legalSurface", ["full"]))
         for field in ("register_found", "sources_read", "legal_commitment_breach", "founder_approval_marker_present"):
             self.assertIn(field, e["brief"], f"the brief must ask for envelope field {field}")
             self.assertIn(field + ":", WORKFLOW_JS.read_text(), f"the ENVELOPE schema must carry {field}")
 
     def test_every_named_agent_lane_has_an_agent_file_with_a_model(self):
         agents_dir = SKILL_DIR.parents[1] / "agents"
-        generic = {"general-purpose", "codex-dispatch"}
+        generic = {"general-purpose"}
         named = sorted({e["agentType"] for e in MANIFEST["lanes"] if e["agentType"] not in generic})
         self.assertIn("legal-auditor", named)
         for name in named:
@@ -243,14 +236,14 @@ class ManifestTests(unittest.TestCase):
 
     def test_operator_plane_architect_owns_the_operator_surface_gate(self):
         e = next(x for x in MANIFEST["lanes"] if x["label"] == "operator-plane-architect")
-        self.assertEqual((e["kind"], e["gate"], e["profiles"], e["model"]), ("claude", "operatorSurface", [], "sonnet"))
+        self.assertEqual((e["gate"], e["profiles"], e["model"]), ("operatorSurface", [], "sonnet"))
         text = (SKILL_DIR / "prompts" / e["prompt"]).read_text(encoding="utf-8")
         self.assertIn("Read-only:** strictly", text)
         self.assertIn("{{ARCH_LENS_PATH}}", text)
 
     def test_system1_elevation_owns_the_decision_surface_gate_and_reports_everything(self):
         e = next(x for x in MANIFEST["lanes"] if x["label"] == "system1-elevation")
-        self.assertEqual((e["kind"], e["gate"], e["profiles"], e["model"], e["idPrefix"]), ("claude", "decisionSurface", [], "opus", "S1"))
+        self.assertEqual((e["gate"], e["profiles"], e["model"], e["idPrefix"]), ("decisionSurface", [], "opus", "S1"))
         self.assertTrue(e["reportEveryFinding"] and e["researchHandoffs"])
         self.assertIn("ELEVATE", e["severities"].split("|"))
         self.assertIn("system1", e["tags"])
@@ -266,8 +259,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual({t: v["profile"] for t, v in MANIFEST["tiers"].items()},
                          {"critical": "full", "standard": "standard", "light": "light", "hotfix": "hotfix"})
         by = lambda p: {e["label"] for e in MANIFEST["lanes"] if p in e["profiles"]}
-        self.assertEqual(by("standard"), {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "codex-frontier", "constraint-reconciler", "primitive-reuse-auditor"})
-        self.assertEqual(by("light"), {"codebase-verifier", "edge-case-miner", "codex-frontier", "primitive-reuse-auditor", "adr-auditor"})
+        self.assertEqual(by("standard"), {"completeness-reviewer", "codebase-verifier", "edge-case-miner", "frontier-judge", "constraint-reconciler", "primitive-reuse-auditor"})
+        self.assertEqual(by("light"), {"codebase-verifier", "edge-case-miner", "frontier-judge", "primitive-reuse-auditor", "adr-auditor"})
         self.assertEqual({t: v["budget"]["falsifier"] for t, v in MANIFEST["tiers"].items()},
                          {"critical": "uncorroborated", "standard": "critical", "light": "off", "hotfix": "all"})
 
@@ -282,10 +275,19 @@ class ManifestTests(unittest.TestCase):
 
     def test_ceilings_are_calibrated_and_enforced(self):
         ceilings = {t: v["budget"]["tokenCeiling"] for t, v in MANIFEST["tiers"].items()}
-        self.assertEqual(ceilings, {"critical": 45_000_000, "standard": 22_000_000, "light": 6_000_000, "hotfix": 3_000_000})
+        self.assertEqual(ceilings, {"critical": 70_000_000, "standard": 40_000_000, "light": 38_000_000, "hotfix": 35_000_000})
         stage = (HERE / "stage.py").read_text()
         self.assertIn("lane_spend.STOP_RATIO", stage)
         self.assertEqual(__import__("lane_spend").STOP_RATIO, 1.5)
+
+    def test_light_ceiling_fits_its_own_default_lanes(self):
+        """Light refuses to launch past its ceiling, so the ceiling must hold its lanes, the merge, the report and
+        the p90 of the stages before the wave (12M over the archived runs)."""
+        res, budget = MANIFEST["lightTokenReservations"], MANIFEST["tiers"]["light"]["budget"]
+        lanes = [e for e in MANIFEST["lanes"] if "light" in e["profiles"]]
+        self.assertLessEqual(len(lanes), budget["maxLanes"])
+        reserved = sum(res[e["model"] or "agentDefault"] for e in lanes) + res["merge"] + res["report"]
+        self.assertLessEqual(reserved + 12_000_000, budget["tokenCeiling"])
 
     def test_why_gate_is_one_support_lane_with_its_own_workflow_stage(self):
         e = next(x for x in MANIFEST["support"] if x["label"] == "why-gate")
@@ -314,23 +316,15 @@ class ScriptSyntaxTests(unittest.TestCase):
         r = subprocess.run([node, "--check", str(tmp)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_codex_envelope_extraction_is_codex_first_with_claude_fallback_only(self):
-        src = WORKFLOW_JS.read_text()
-        self.assertEqual(src.count("ROLE: codex-envelope-extractor"), 1, "one fallback prompt, in the critics stage")
-        self.assertIn("Fallback only", src)
-        sh = (HERE / "run-codex-lanes.sh").read_text()
-        for needle in ("extract-plan", "extract-envelopes", "extract-finish", "extract.tsv"):
-            self.assertIn(needle, sh)
-        self.assertIn('"luna"', (HERE / "stage.py").read_text())
-
-    def test_shell_wrapper_parses(self):
-        r = subprocess.run(["bash", "-n", str(HERE / "run-codex-lanes.sh")], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+    def test_no_lane_is_dispatched_twice_or_by_an_extractor(self):
+        src = WORKFLOW_JS.read_text() + (HERE / "stage.py").read_text()
+        for gone in ("envelope-extractor", "criticsArgs", "extract-plan", "codex"):
+            self.assertNotIn(gone, src.lower() if gone == "codex" else src)
 
     def test_stage_cli_parses_every_gate(self):
         import stage
         for gate in ("prepare", "finish-prepare", "post-review", "synth-prep", "falsify-prep", "falsify-check", "report-check",
-                     "mark-applied", "extract-plan", "extract-envelopes", "spend"):
+                     "mark-applied", "spend", "quota-clear"):
             self.assertIn(f"  {gate}", stage.__doc__, f"{gate} is undocumented in stage.py")
 
 
@@ -383,7 +377,7 @@ class SkillMdTests(unittest.TestCase):
             self.assertIn(needle, SKILL)
 
     def test_launcher_states_opt_in_and_contract(self):
-        for needle in ("opt-in", "spec-review.workflow.js", "run-codex-lanes.sh", "report-template.md",
+        for needle in ("opt-in", "spec-review.workflow.js", "stage.py", "report-template.md",
                        "stage", "runDir", "gates", "Session-Id"):
             self.assertIn(needle, SKILL)
 

@@ -26,7 +26,7 @@ The core review ends at Step 5c. Alignment investigation is an **optional deep a
 
 Even when requested, skip if: the spec is trivial (<50 lines), no prior specs exist in `docs/specs/`, or no session decisions were mined in Step 2b.
 
-If the user explicitly wants it and it's not skippable, the Alignment Investigator (agent #12) runs as follows:
+If the user explicitly wants it and it's not skippable, the Alignment Investigator runs as follows:
 
 This step is intentionally narrower than the Spec Drift Scout. Step 4 checks
 other worktrees/specs/recent changes for parallel drift. Step 6 checks whether
@@ -40,26 +40,12 @@ review synthesis.
    ```bash
    ls ~/.claude/projects/*/memory/*intentional*.md 2>/dev/null || true
    ```
-4. **Build a focused prompt with INLINE content.** Codex wastes its entire budget reading codebase files if you tell it to "explore." Instead:
-   - **Inline the spec content** directly in the prompt (or the key sections)
-   - **Inline the synthesis summary** from Step 5c
-   - **List specific files to check** (from the codebase verifier's findings) — don't say "explore the codebase"
-   - Include acknowledged divergences as "known intentional — do not re-flag"
-   - Keep the prompt under ~50 lines. Plain language, no XML blocks, no JSON templates.
-5. Dispatch via the wrapper with `run_in_background: true` (no `&`):
-   ```bash
-   S=/tmp/alignment-$$; mkdir -p "$S"
-   cat > "$S/alignment.md" <<'PROMPT'
-Check if the following spec claims match reality in the codebase. <INLINE SPEC KEY CLAIMS>. Check these specific files: <LIST 5-10 FILES FROM CODEBASE VERIFIER>. For each claim that doesn't match, state: what the spec says, what the code does, which file:line, and severity. Do NOT read files beyond the ones listed.
-PROMPT
-   CODEX_SERVICE_TIER=fast \
-     ~/.claude/scripts/codex-dispatch.sh verify "$S/alignment.md" "$S/alignment.out.md" <PROJECT_ROOT>
-   ```
-   Network is on by default for every Codex lane; this one checks the local codebase, so it may set `CODEX_NETWORK=0`.
-
-**CRITICAL: Do NOT tell Codex to "explore the codebase" or "investigate drift."** That causes it to read every file it can find until budget exhaustion with zero synthesis. Give it specific claims to verify against specific files.
-
-When notified of completion, read the output file with Read tool.
+4. **Build a focused prompt with INLINE content.** An open-ended "explore the codebase" or "investigate drift" makes the agent read until its context is spent, with no synthesis. Instead:
+   - **Inline the spec's key claims** and the **synthesis summary** from Step 5c
+   - **List 5-10 files to check** (from the codebase verifier's findings), and say to read no others
+   - Include acknowledged divergences as "known intentional, do not re-flag"
+   - Ask, for each claim that does not match: what the spec says, what the code does, file:line, severity
+5. Dispatch it as one native `Agent` (`general-purpose`, `sonnet`) with that prompt.
 
 ### Step 7: Present Alignment Findings
 
@@ -68,16 +54,15 @@ When the investigation completes, read the output file and extract findings your
 4. Present ALL hypotheses to user in single-pass format:
 
 > **Misalignment detected:** [dimension]
-> **What Codex found:** [evidence with file:line]
+> **What the check found:** [evidence with file:line]
 > **What was expected:** [from spec/decisions]
 > **The gap:** [divergence description]
 > **Confidence:** [high/medium/low]
 > **Your call:** intentional / problem / investigate later
 
 5. If user requests deeper investigation on any finding ("dig deeper"), escalate to adaptive interview:
-   - Capture the Codex thread ID from the dispatch output
-   - Feed user context via `resume <THREAD_ID>`
-   - Max 5 resume rounds
+   - Send the user's context to the same agent and ask the one open question
+   - Max 5 rounds
 6. Collect all user decisions
 
 ### Step 8: Apply Alignment Fixes
@@ -86,7 +71,7 @@ When the investigation completes, read the output file and extract findings your
 
 ```markdown
 ### Alignment Findings
-**Codex class:** `verify` | **Mode:** single-pass [or adaptive]
+**Mode:** single-pass [or adaptive]
 
 #### Confirmed Misalignments
 - [severity] <description> — Evidence: <files/lines>. Action: <fix>
@@ -144,7 +129,7 @@ This is the coexistence the delete-legacy gate above cannot see: that gate asks 
 
 **Why a separate lane.** Measured 2026-09-21→29: one shared-code secret read was wired into 1 of the 4 functions that execute it; every conversational bot failed for 8 days. Every other lane missed it because no line in the diff was wrong — the defect was an ABSENT line in a stack file the change never touched. A stack-side review cannot see an absence; only a walk from the consumer can.
 
-Rows classify with the defects in Step 5 (like 3c), no Codex peer. Wired into fewer functions than execute it = **CRITICAL**.
+Rows classify with the defects in Step 5 (like 3c). Wired into fewer functions than execute it = **CRITICAL**.
 
 ## Why This Exists — full 10-point rationale (moved detail)
 
@@ -152,13 +137,13 @@ A spec written in a long session accumulates blind spots. This skill breaks that
 1. **Session decision-mining** — recovers the design decisions, rejected alternatives, and user corrections from the session so reviewers judge against intent, not just the prose. Runs as a direct agent dispatch — **no compaction, no hooks, no resume dance.**
 
 > **"No compaction" describes this skill's MECHANISM, not the session it runs in** — auto-compaction still happens mid-wave. Append each lane's findings to the report file as its notification arrives and assemble the Final Report by reading that file back, never from memory of the wave. Incident rationale: see [`reference.md`](reference.md#why-no-compaction-means-append-as-you-go-incident-rationale).
-2. **11 parallel reviewers** — each with a focused prompt and one job
-3. **Multi-model** — Claude (Opus/Sonnet) + 3x Codex lanes (standard + adversarial + industry research)
-4. **Web-enabled research** — all Codex agents run with network access so findings are grounded in real public implementations, CVEs, post-mortems, and RFCs — not just training-data recall
+2. **15 parallel reviewers** — each with a focused prompt, one job, a fresh context and no sight of the others' findings
+3. **Independent general readers** — beside the specialist lanes, a standard reviewer, an adversarial reviewer, an industry-research auditor and a frontier judge each read the whole spec
+4. **Web-enabled research** — the research, adversarial and dependency lanes read the live web so findings are grounded in real public implementations, CVEs, post-mortems, and RFCs — not just training-data recall
 5. **Semantic boundary mining** — the edge-case miner enumerates entity/state/value boundaries the spec is silent on (cardinality, lifecycle, tenancy, encoding, time, concurrency, permission, resource, schema-evolution, forbidden-but-syntactically-valid)
 6. **Project-policy security mining** — the security miner reads `docs/security-policy.md` (filled by the user from `templates/security-policy.example.md`) plus the project root `CLAUDE.md`/`AGENTS.md`, and audits the spec against your project's stated rules plus portable security categories (authN/authZ, secret/credential storage, tenant/org isolation, input validation & injection, data-boundary separation, privilege escalation, allowlist/denylist gaps, output sanitization). Cites the project's own policy in every finding — no inventing rules
 7. **Cross-worktree drift scouting** — the spec drift scout checks recently pushed changes, dirty worktrees, architecture changes, sibling specs, and in-progress parallel work across the same project scope, then dispatches narrow follow-up investigators only when material drift is found
-8. **Code-grounded industry elevation** — the **investigation skill** runs as a dynamic Workflow over the spec's core themes: it frames them against THIS codebase first (every claim cites a real `file:line`), fans out across primary sources, adversarially cross-verifies each load-bearing claim *in code* (refuted/unchecked claims are partitioned out before synthesis), and returns a verified industry-standard + best-in-class elevation brief. This **deepens the elevation lane** — it is the evidence-and-industry backbone that the Codex Industry Research Auditor's single-model external scan gets cross-checked against, so an ELEVATE suggestion two independent lanes agree on lands at high confidence, and an unverified one is flagged as such
+8. **Code-grounded industry elevation** — the **investigation skill** runs as a dynamic Workflow over the spec's core themes: it frames them against THIS codebase first (every claim cites a real `file:line`), fans out across primary sources, adversarially cross-verifies each load-bearing claim *in code* (refuted/unchecked claims are partitioned out before synthesis), and returns a verified industry-standard + best-in-class elevation brief. This **deepens the elevation lane** — it is the evidence-and-industry backbone that the Industry Research Auditor's external scan gets cross-checked against, so an ELEVATE suggestion two independent lanes agree on lands at high confidence, and an unverified one is flagged as such
 9. **Provider-fit auditing** — the **Provider-Fit Auditor** runs the **Provider ⋈ Technical-Architecture Alignment** check: does the spec hand-build an architecture a provider/platform-class already owns (an access-pattern↔class mismatch that ships as compensating glue — tomorrow's incident), *or* adopt a vendor where keeping it owned is the honest answer (adoption would flatten a data/compliance boundary, duplicate a live owned subsystem, or route regulated data upstream of redaction)? Balanced both ways — it flags hand-building-what-a-class-owns AND adopting-what-should-stay-owned, so the "should we build this at all?" question is answered *before* the design ships. And it fires on **inherited** architecture too (PF-7): when the spec extends an existing vendor-adjacent subsystem, it audits whether that subsystem exists only to *accommodate a provider mismatch* — tripwires: fix-cluster history ≥3, management-to-workload LOC ratio, invented vocabulary absent from the vendor's docs, premise numbers that trace to constants/models instead of measurements/invoices, and the vendor's canonical primitive defined with zero call sites
 10. **Observability & traceability auditing** — the **Observability & Traceability Auditor** audits whether the spec ships its own telemetry: named structured events with a request-threading correlation id + a release/version stamp, an **authoritative terminal status** for async work (never inferred from a dispatch/`202` ack), metrics emitted at a granularity their alarms can actually see, a stable PII-free error fingerprint, observable fail-open branches, and a nameable log/telemetry destination. Its premise: a change that ships without its instrumentation is a future RCA run blind — the false-positive, wrong-source, and "we can't tell what failed" incidents all trace back to a spec that never said how the thing would be seen. Distinct lane from the security miner (policy) and edge-case miner (semantic boundaries)
 
@@ -187,77 +172,40 @@ A spec written in a long session accumulates blind spots. This skill breaks that
 - `mark-intentional` entries go into the report and, if confirmed by the user, into project memory as an acknowledged divergence
 - False positives go under Resolved with the scout/investigator evidence
 
-## Step 5b — Cross-Examination Debate Protocol (moved detail)
+## Step 5b — Cross-Examination
 
-### Step 5b: Cross-Examination — Claude vs Codex Debate
+For a CRITICAL or MAJOR finding where lanes genuinely disagree on a judgment, get one independent answer before
+the user decides. A split on a repo fact is not a judgment: the falsifier that read the seam settles it.
 
-For any MAJOR+ finding where Claude and Codex disagree, run an iterative debate so the user can see both perspectives and decide.
+**What triggers it:**
+- One lane raises a CRITICAL or MAJOR that two or more other lanes covering the same axis called safe
+- Two lanes propose **conflicting fixes** for the same issue
+- The adversarial reviewer flags a risk the architecture auditor explicitly called safe
+- **The frontier judge rules `redesign`, or names a wrong decision no other lane flagged**: always cross-examined, never silently downgraded
 
-**What triggers cross-examination:**
-- Codex flags something MAJOR+ that all 3 defect-hunting Claude agents (completeness, codebase, architecture) missed or dismissed (the Edge-Case Miner, Security Miner, and Drift lane do not participate in cross-examination — their findings have their own sections)
-- Claude agents (2+) flag something MAJOR+ that Codex approved
-- Claude and Codex propose **conflicting fixes** for the same issue
-- Codex adversarial flags a risk that Claude architecture agent explicitly called safe
-- **Codex Frontier (Astra) rules `redesign`, or names a wrong decision that no Claude lane flagged** — always cross-examined, never silently downgraded
+The Edge-Case Miner, Security Miner and Drift lane do not take part; their findings have their own sections.
 
 **How it works:**
 
-1. **Present the disagreement to the user** in a structured format:
-
-```markdown
-### Disagreement #N: <topic>
-
-**Codex says:** <summary of Codex position + severity + confidence>
-**Claude says:** <summary of Claude position + which agents>
-
-**Key question:** <the specific architectural/design question at the heart of the disagreement>
-```
-
-2. **Prompt Codex with Claude's counter-argument** via Bash (resume the session):
-
-```bash
-echo "This is Claude (Opus) following up on your review. Re: your finding about <TOPIC>.
-
-Our architecture auditor disagrees because: <CLAUDE_REASONING>
-Our codebase verifier found: <EVIDENCE_FROM_CODEBASE>
-
-Specific question: <TARGETED_QUESTION>
-
-Do you still hold your position? If so, what specific evidence would change your mind?" \
-  | CODEX_HOME="$HOME/.codex-lean" codex exec --skip-git-repo-check resume --last 2>/dev/null
-```
-
-**`CODEX_HOME` is load-bearing here, and this is the one lane that stays raw.** The wrapper has no
-resume mode — it always opens a fresh thread — so this follow-up calls the CLI directly. But the
-lanes it is resuming ran under the wrapper's lean profile, so a resume from the default profile
-finds the wrong thread or none at all and reads as "Codex declined to answer". If the CLI cannot be
-reached here at all (shim rc=126/127), skip the debate and record it as unavailable in the report
-rather than treating silence as a concession.
-
-3. **Evaluate Codex's response.** If Codex:
-   - **Concedes** → note as resolved, move on
-   - **Doubles down with new evidence** → present both positions to user with your assessment
-   - **Raises a point Claude missed** → investigate the new claim, update your position
-
-4. **Present the final positions to the user** and ask them to decide:
+1. Dispatch one fresh `Agent` (`general-purpose`, `opus`) that ran no lane of this review. Give it the spec path, both
+   positions with their evidence, unlabelled by lane, and the one question at the heart of the split. Ask which position holds, on what
+   evidence, and what would change that answer.
+2. If it returns nothing, record the debate as unavailable in the report; silence is never a concession.
+3. Present the split and ask the user to decide:
 
 ```markdown
 ### Decision needed: <topic>
 
-**Codex position:** <updated position after debate>
-**Claude position:** <updated position after debate>
-**My recommendation:** <which side you lean toward and why>
-
-Should I apply Codex's recommendation, Claude's recommendation, or something else?
+**Position A:** <summary, severity, which lanes, evidence>
+**Position B:** <summary, severity, which lanes, evidence>
+**Independent answer:** <which holds and why>
+**My recommendation:** <which side and why>
 ```
 
-**Rules for cross-examination:**
-- Max **2 rounds** per disagreement (initial + one follow-up) — don't let it spiral
-- Only for MAJOR+ disagreements — MINOR disagreements go to the report as-is
-- Always identify yourself as Claude when prompting Codex — it's a peer AI discussion
-- If Codex raises a genuinely new concern during debate, add it to the findings
-- If both models converge after discussion, note it as "resolved via cross-examination"
-- **Never auto-resolve a disagreement without user input** on CRITICAL issues
+**Rules:**
+- One independent answer per disagreement, and only for CRITICAL or MAJOR; a MINOR split goes to the report as-is
+- A genuinely new concern it raises joins the findings
+- **Never auto-resolve a CRITICAL disagreement without user input**
 
 ## Tiers, lane plan, per-repo lanes and budgets
 
@@ -267,15 +215,15 @@ when its `profiles` list holds the tier's profile OR its domain gate fired OR th
 
 | tier | profile | default lanes (plus every gate-fired lane) | falsifier |
 |---|---|---|---|
-| critical | `full` | the full 15-lane set (incl. legal, provider-fit, observability, drift, constraint-reconciler, primitive-reuse-auditor, 3 extra Codex) | every CRITICAL, plus each MAJOR only one lane raised (`uncorroborated`) |
-| standard | `standard` | completeness, codebase-verifier, edge-case, constraint-reconciler, primitive-reuse-auditor, codex-frontier | CRITICAL only |
-| light | `light` | codebase-verifier, edge-case, primitive-reuse-auditor, codex-frontier (plus completeness when `frame.runtimePath` is set); refused if any gate fired | off |
-| hotfix | `hotfix` | codebase-verifier, architecture, critic-hotfix, codex-frontier | every CRITICAL/MAJOR (`all`) |
+| critical | `full` | the full 15-lane set (incl. legal, provider-fit, observability, drift, constraint-reconciler, primitive-reuse-auditor, and the standard, adversarial and research readers) | every CRITICAL, plus each MAJOR only one lane raised (`uncorroborated`) |
+| standard | `standard` | completeness, codebase-verifier, edge-case, constraint-reconciler, primitive-reuse-auditor, frontier-judge | CRITICAL only |
+| light | `light` | codebase-verifier, edge-case, primitive-reuse-auditor, frontier-judge (plus completeness when `frame.runtimePath` is set); refused if any gate fired | off |
+| hotfix | `hotfix` | codebase-verifier, architecture, critic-hotfix, frontier-judge | every CRITICAL/MAJOR (`all`) |
 
 Findings outside the falsifier scope still appear in the report (verdict word SURVIVES with a
 "not falsified at tier" note naming why: corroborated by a second lane, outside the tier scope or ceiling stop); only the falsifier dispatch is narrowed (`run_dir.py` `FALSIFIER_MODES`). An admission's `falsifiers_max` caps the batch count: units are packed into that many batches, and at 0 every unit in scope, including one the spend stop skipped, is named `UNFALSIFIED` in the stage output and the report; `check-report` refuses any line naming its ids other than the prescribed status line and its Carried obligations row. CRITICAL units lead every batch. `uncorroborated` is decided per merged unit after the merge: a MAJOR unit whose members come from two or more distinct lanes skips the falsifier; any unit with a CRITICAL member is always falsified.
-`fable-frontier-judge` (Fable 5.2, alias `fable`) is in no tier's default set (founder 2026-11-29: Fable needs a very good reason to activate). It runs only when `lanePlan.add` names it at tier critical with a reason of 80+ chars that says why Opus 5.6 beside the Astra judge cannot settle this spec (`run_dir.py` `fable_add_errors`); it runs beside Astra, never instead of it. The plan stores that reason as the lane's `fableWhy`, and the workflow sends it as the dispatch's `Fable-why:` line, which the harness model gate (`agent-prompt-normalizer.py`) requires on every Fable call.
-`floor` lanes (codex-frontier, codebase-verifier, primitive-reuse-auditor) are non-droppable and must run in every
+`fable-frontier-judge` (Fable 5.2, alias `fable`) is in no tier's default set (founder 2026-11-29: Fable needs a very good reason to activate). It runs only when `lanePlan.add` names it at tier critical with a reason of 80+ chars that says why Opus 5.6 beside the frontier judge cannot settle this spec (`run_dir.py` `fable_add_errors`); it runs beside the Opus judge, never instead of it. The plan stores that reason as the lane's `fableWhy`, and the workflow sends it as the dispatch's `Fable-why:` line, which the harness model gate (`agent-prompt-normalizer.py`) requires on every Fable call.
+`floor` lanes (frontier-judge, codebase-verifier, primitive-reuse-auditor) are non-droppable and must run in every
 non-hotfix profile (`validate_manifest`), as is any lane whose gate fired. A lane's `gate`
 may be a list (live-evidence-auditor: `liveSurface` or `externalShape`); any one fired runs it. A `keepFrom` lane
 (completeness-reviewer, `keepFrom: standard`) cannot be dropped, disabled or retuned out of its profiles at that tier
@@ -289,52 +237,59 @@ a `pathFloors` hit below critical with no naming reason, missing reason: all err
 validated by the same `validate_manifest`; both file paths are logged in the plan and the report:
 
 ```json
-{"lanes": {"add": [{"label": "pii-check", "kind": "claude", "agentType": "general-purpose", "model": "sonnet",
+{"lanes": {"add": [{"label": "pii-check", "agentType": "general-purpose", "model": "sonnet",
                     "prompt": null, "brief": "...{{SPEC_PATH}} ... {{PROJECT_ROOT}}", "profiles": ["full"], "gate": null,
                     "idPrefix": "PII", "tags": []}],
-           "disable": ["codex-research"],
+           "disable": ["research-auditor"],
            "retune": {"edge-case-miner": {"model": "sonnet", "profiles": ["full", "standard"]}}},
  "tiers": {"standard": {"budget": {"maxLanes": 9}}}}
 ```
 
-Added lanes are `kind: claude` with an inline brief. Retunable fields: `model`, `profiles`, `codexClass`.
-Floor, gate, `keepFrom` and substitute lanes cannot be disabled.
+Added lanes carry an inline brief. Retunable fields: `model`, `profiles`. An unknown lane key is refused.
+Floor, gate and `keepFrom` lanes cannot be disabled.
 
-**Codex is the default runner.** A reviewer lane runs on Codex when its prompt is self-contained, its
-deliverable is a document and it is read-only. A `kind: claude` lane must carry a `claudeWhy` naming the MCP
-or harness state Codex cannot reach; `validate_manifest` rejects one without it. Security lanes stay on
-the Codex `verify`, `falsifier` or `frontier` class (Codex lanes route by `codexClass`; the headroom gate owns the model) or `opus`; `critic-security` backfills `security-miner` on opus.
+**Lane models.** Every lane is a native Claude agent. `opus` runs the lanes whose output is a judgment: architecture,
+edge cases, security, dependency advisories, live evidence, System 1 elevation, the adversarial reviewer, the hotfix
+critic and the frontier judge. `sonnet` runs coverage and verification. A lane tagged `security` must be `opus`
+(`validate_manifest` refuses anything else). `model: null` means the named agent's own file decides.
 
-**Budget dials**: `maxLanes`, `maxCodexLanes` (advisory: the plan warns and the report prints planned vs ran),
+**A lost lane.** A lane counts only when its envelope exists and parses. `finish-prepare`, `post-review` and
+`synth-prep` return `ok:false` with a `relaunch` for one that does not. A required lane (floor, gate-fired, security,
+frontier judge, `keepFrom` at this tier, adversarial at `critical`) blocks every later gate until it produces a
+result. Any other lane is relaunched once, then reported `FAILED`.
+
+**Budget dials**: `maxLanes` (advisory: the plan warns and the report prints planned vs ran),
 `falsifier` (`all|uncorroborated|critical|off`) and `tokenCeiling`, which is calibrated and ENFORCED.
 
-**Token ceilings.** Calibrated at about 0.7x the measured means (64.6M critical, 32.3M standard):
-critical 45,000,000, standard 22,000,000, light 6,000,000, hotfix 3,000,000. Spend is Claude lane tokens
-(`lane_spend.py`: input + cache + output per `ROLE:` lane, counting only agents whose prompt names this run dir)
-plus the `tokens used` of this run's Codex dispatches. Every gate in `stage.py` re-measures it into
-`<run>/lane-spend.json` (the per-lane spend log of every run; `report-check` writes the final one
-automatically). At 1.0x of the ceiling the gate prints `SPEND WARNING` (also in the report's Lane plan block).
+**Token ceilings.** critical 70,000,000, standard 40,000,000, light 38,000,000, hotfix 35,000,000, in context
+tokens (`lane_spend.py`: input + cache + output per `ROLE:` lane, counting only agents whose prompt names this run
+dir). They rest on 265 archived runs (2026-12-22): the p90 of the lanes that were already native (critical 48.1M over
+195 runs, standard 26.1M over 58), plus the measured native cost of the lanes that joined them (roughly 18M and 12M).
+Light is the sum of its reservations (20.1M) and the p90 of the stages before the wave (about 12M: why gate, dossier,
+decisions), with room for one added lane. Hotfix has no archived run; its figure is an estimate from the same lane
+costs. Recalibrate light and hotfix from their first `lane-spend.json` files.
+Every gate in `stage.py` re-measures spend into `<run>/lane-spend.json` (the per-lane spend log of every run;
+`report-check` writes the final one automatically). At 1.0x of the ceiling the gate prints `SPEND WARNING` (also in
+the report's Lane plan block).
 Light uses pre-launch admission. The gate adds measured spend to the reservations in `lanes.json`
-for the whole reviewer wave (including Codex envelope extraction), finding merge and report writer.
-It refuses the run before returning launch arguments if the sum exceeds the ceiling or a reservation
-is missing. The current default light plan reserves 3.7M tokens against the 6M ceiling.
-Reservations round up the observed costs in four archived light runs, including cache reads.
+(`lightTokenReservations`, by lane model: opus 3.0M, sonnet 4.0M, agent default 3.0M) for the whole reviewer wave,
+finding merge (1.0M) and report writer (2.1M). It refuses the run before returning launch arguments if the sum exceeds
+the ceiling or a reservation is missing.
 Follow-up review and synthesis launches are checked again with measured spend. Rerun
-`falsify-check` before retrying or repairing a light report. The Workflow and Codex dispatches
-can exceed a reservation while running, so final spend is recorded separately.
+`falsify-check` before retrying or repairing a light report. A Workflow lane
+can exceed its reservation while running, so final spend is recorded separately.
 
 For other tiers, at 1.5x the gate prints `SPEND STOP`: no NEW optional work is launched, and the report names what ran and what did not
 (`stoppedLanes` in `lane-spend.json`). Never dropped by the stop: the mandatory review itself, tier-floor
-(`floor`) lanes, fired-gate lanes, codebase-verifier, the Astra frontier judge (and its critic), the coverage
+(`floor`) lanes, fired-gate lanes, codebase-verifier, the other required lanes, the coverage
 repair of a floor or fired-gate lane, and the falsification of every CRITICAL unit. Droppable at the stop: the
-second-wave drift investigators, the coverage repair of other lanes, the critic substitute for a dead
-adversarial lane, and the falsification of MAJOR units. Wave 1 (the reviewer lanes) is one concurrent fan-out
+second-wave drift investigators, the coverage repair of other lanes, and the falsification of MAJOR units. Wave 1 (the reviewer lanes) is one concurrent fan-out
 launched before any spend is known, so the stop governs only the later waves; no lane is demoted by it. A lane
 already running cannot be stopped either: one lane can cross 1.5x on its own, and the synthesis report still runs
 (the review is mandatory). At the stop its brief is lean: envelopes, merged units, verdicts and lane files only.
 
-**Quota stop and dead-agent cap.** The first session/weekly limit message in any of this run's Claude
-agents (a synthetic `rate_limit` assistant message, `quota_hits` in `lane_spend.py`) or a Codex lane graded QUOTA
+**Quota stop and dead-agent cap.** The first session/weekly limit message in any of this run's
+agents (a synthetic `rate_limit` assistant message, `quota_hits` in `lane_spend.py`)
 sets a sticky `quotaStopped` in `state.json` and `lane-spend.json`; `post-review`, `synth-prep`, `falsify-prep` and
 `falsify-check` then refuse (exit 1, `quotaStopped:true`, one `QUOTA STOP` line) and launch nothing, so a limit is
 never followed by relaunches (the audit's wf_d570cfb2 re-ran 17 lanes into the wall: 43M tokens). Lanes that
@@ -379,7 +334,7 @@ Rules: `sessions-to-chips/specs/2026-11-30-spec-review-admission-check.md`.
 
 | Answer | The review |
 |--------|------------|
-| admitted, amended, or a standing founder ruling (admit/amend, incl. a census row) | Proceeds. `run_dir.apply_ceiling` applies the ceiling. `review_tier` and `lanes_max` lower the plan, never below the floor (fired gate: `standard`; unwaived path floor: `critical`), and the cut keeps `codex-adversarial` at `critical`. `legal_lane: true` adds `legal-auditor` and protects it from the cut. `falsifiers_max` caps the falsifier batches. `hotfix` is never clamped in tier or lane count; `legal_lane` and `falsifiers_max` still apply. An amend's `changes` print with "apply these to the spec before the review lanes run" |
+| admitted, amended, or a standing founder ruling (admit/amend, incl. a census row) | Proceeds. `run_dir.apply_ceiling` applies the ceiling. `review_tier` and `lanes_max` lower the plan, never below the floor (fired gate: `standard`; unwaived path floor: `critical`), and the cut keeps `adversarial-reviewer` at `critical`. `legal_lane: true` adds `legal-auditor` and protects it from the cut. `falsifiers_max` caps the falsifier batches. `hotfix` is never clamped in tier or lane count; `legal_lane` and `falsifiers_max` still apply. An amend's `changes` print with "apply these to the spec before the review lanes run" |
 | no answer | `gate` files the review's request under the ledger lock and the review stops as pending: send the printed payload (or note `ledger-only`), rerun when the verdict lands |
 | pending, timed-out | Stops; a caller not yet on the id is joined to it. A timed-out id is the founder's |
 | parked, killed (an Overseer verdict) | Stops with the reason and `revisit_when`, plus the appeal command for a requester |
@@ -408,17 +363,18 @@ archived; its durable record is the ledger.
 
 ## Run costs (what this skill spends)
 
-The measured study found Claude lanes carry 99.6% of spec-review tokens and cache reads dominate, so
+Cache reads dominate spec-review tokens, so
 cost follows turns x context. The levers, all in this skill: no LLM agent runs a command (every Bash step is a
-`stage.py` gate the main loop runs); the dossier and decisions miners and the Codex envelope extraction run on
-Codex (`verify` / `luna` / `luna`), with the Claude lane as the fallback only when the Codex lane is DEAD,
-BLOCKED-ON-QUOTA or fails validation (graded by artifact); a re-review reuses the prior dossier and re-runs only
+`stage.py` gate the main loop runs); coverage and verification lanes run on
+`sonnet` and the decisions miner on `haiku`; each lane writes its own envelope, so nothing re-reads its output to
+extract one; a re-review reuses the prior dossier and re-runs only
 the lanes verifying the applied fixes; the falsifier skips corroborated MAJOR; ceilings are enforced.
 
 **Fix verification.** See SKILL.md Step 2. The script supplies the prior dossier, the applied finding ids
 and the spec diff (`inputs/spec.delta.diff`). Other available lane results are carried after removing
 refuted findings. `report-check` archives the run under `$SPEC_REVIEW_ARCHIVE/<spec stem>/<run name>`
-(default `~/.claude/spec-review/runs`) and prints its `archivePath`. `mark-applied` also updates the archive.
+(default `~/.claude/spec-review/runs`) and prints its `archivePath`. A run dir planned by another lane format cannot
+seed this: naming it with `--prior` is refused, and an auto-discovered one is skipped with a note and a full round 1. `mark-applied` also updates the archive.
 
 **Tier rules (R2-R4)**, enforced by `run_dir.py plan` from `frame.json` (`repo`, `harnessOnly`, `floorDomain`):
 `critical` is refused unless the repo is in `lanes.json` `cynapRepos`, the spec is not tooling/harness-only, and a
@@ -497,7 +453,7 @@ one after another. Four report tables move that discovery to review time and tur
   the dispositions in the report template. Use `no candidates: <classes checked>` as the empty receipt.
 - **Unknowns (F3).** Probe unproven claims that could affect Step 5c. Use read-only, time-boxed checks with
   a named deliverable. Group probes by seam, at most 3 unless the report names a `probe cap override: <reason>`.
-  Use Codex `luna` first, then Sonnet or Haiku when Codex is unavailable. Run probes in parallel before the
+  Use Haiku or Sonnet agents, never Opus. Run probes in parallel before the
   build of any ship they block. Apply probe results to the spec before fix verification.
 
 - **Founder decisions owed (F7).** Every open default, ruling, signature and ADR status change the ships need, each

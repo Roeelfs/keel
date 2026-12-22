@@ -40,9 +40,9 @@ class LaneSpendTests(unittest.TestCase):
 
     def test_main_writes_file(self):
         with tempfile.TemporaryDirectory() as d:
-            write_agent(d, "a", "ROLE: codex-envelope-extractor\n", [("m", {"input_tokens": 4, "output_tokens": 1})])
+            write_agent(d, "a", "ROLE: some-lane\n", [("m", {"input_tokens": 4, "output_tokens": 1})])
             self.assertEqual(lane_spend.main(["x", d]), 0)
-            self.assertEqual(json.loads((Path(d) / "lane-spend.json").read_text())["codex-envelope-extractor"]["total"], 5)
+            self.assertEqual(json.loads((Path(d) / "lane-spend.json").read_text())["some-lane"]["total"], 5)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
 export const meta = {
   name: 'spec-review',
-  description: 'Spec review agent stages, one per call (args.stage): why (pre-flight Why gate) -> prepare (Claude miner fallback) -> review -> review2 -> critics -> merge -> falsify -> report. Pure agent work: every command, file check and plan is a Bash gate (scripts/stage.py) the main loop runs between stages. Returns labels only.',
+  description: 'Spec review agent stages, one per call (args.stage): why (pre-flight Why gate) -> prepare (context miners) -> review -> review2 -> merge -> falsify -> report. Pure agent work: every command, file check and plan is a Bash gate (scripts/stage.py) the main loop runs between stages. Returns labels only.',
   whenToUse: 'Launched by the spec-review skill; never call directly with a missing stage.',
   phases: [
-    { title: 'Prepare', detail: 'Claude miners, only for a Codex miner that died or failed validation' },
-    { title: 'Review', detail: 'Claude lanes in parallel, then drift investigators and coverage repair' },
-    { title: 'Synthesize', detail: 'substitute critics, extractor fallback, merger, falsifier wave, report' },
+    { title: 'Prepare', detail: 'why gate, then the dossier and decisions miners' },
+    { title: 'Review', detail: 'reviewer lanes in parallel, then drift investigators and coverage repair' },
+    { title: 'Synthesize', detail: 'merger, falsifier wave, report' },
   ],
 }
 
@@ -15,7 +15,7 @@ export const meta = {
 const A = typeof args === 'string' ? (() => { try { return JSON.parse(args) } catch { return {} } })() : (args || {})
 const need = (k) => { if (A[k] === undefined || A[k] === null || A[k] === '') throw new Error(`spec-review: args.${k} is required`); return A[k] }
 const STAGE = need('stage')
-const STAGES = ['why', 'prepare', 'review', 'review2', 'critics', 'merge', 'falsify', 'report']
+const STAGES = ['why', 'prepare', 'review', 'review2', 'merge', 'falsify', 'report']
 if (!STAGES.includes(STAGE)) throw new Error(`spec-review: unknown stage ${STAGE}`)
 const RUN = need('runDir')
 if (!RUN.startsWith('/')) throw new Error('spec-review: args.runDir must be an absolute path')
@@ -54,11 +54,11 @@ const SYNTH = { type: 'object', properties: { report_path: { type: 'string' } },
 // Dead-agent cap (TKT-3231): mirrors lanes.json agentTurnCaps (test_skill_consistency pins the equality). A Workflow
 // agent() has no turn option, so the cap is a brief rule; an agent with no result is DEAD, retried once, then failed.
 const TURN_CAPS = A.turnCaps || { 'synthesis-writer': 40, 'context-dossier-miner': 80 }
-const capRule = (role) => `\nTURN CAP: at most ${TURN_CAPS[role]} turns. By turn ${TURN_CAPS[role] - 5} stop reading and write your deliverable, then reply via StructuredOutput; a run with no result by the cap is declared dead and discarded.`
+const capRule = (role) => !TURN_CAPS[role] ? '' : `\nTURN CAP: at most ${TURN_CAPS[role]} turns. By turn ${TURN_CAPS[role] - 5} stop reading and write your deliverable, then reply via StructuredOutput; a run with no result by the cap is declared dead and discarded.`
 async function withDeadRetry(role, run) {
   const first = await run('')
   if (first) return first
-  log(`${role}: DEAD (no result within ${TURN_CAPS[role]} turns); one retry`)
+  log(`${role}: DEAD (no result); one retry`)
   return await run('\nA previous attempt died without a result: write the deliverable file early and keep reads minimal.')
 }
 
@@ -71,8 +71,8 @@ const gateLog = []
 const note = (s) => { gateLog.push(s); log(s) }
 const labelsOf = (arr) => (arr || []).map((e) => e.label)
 
-function laneAgent(e, phaseName) {
-  const opts = { label: e.label, phase: phaseName || 'Review', agentType: e.agentType, schema: ENVELOPE }
+function laneAgent(e) {
+  const opts = { label: e.label, phase: 'Review', agentType: e.agentType, schema: ENVELOPE }
   if (e.model) opts.model = e.model
   return opts
 }
@@ -92,14 +92,14 @@ async function why() {
 }
 
 // ---------------------------------------------------------------------------
-// prepare: a Claude miner runs ONLY when its Codex miner was DEAD / BLOCKED-ON-QUOTA / invalid
+// prepare: the context miners stage.py asked for (finish-prepare grades their files)
 // ---------------------------------------------------------------------------
 async function prepare() {
   phase('Prepare')
-  const fb = need('fallback')
+  const miners = need('miners')
   const jobs = []
-  if (fb.includes('context-dossier-miner')) jobs.push(['context-dossier-miner', 'opus'])
-  if (fb.includes('design-decisions-extractor')) jobs.push(['design-decisions-extractor', 'haiku'])
+  if (miners.includes('context-dossier-miner')) jobs.push(['context-dossier-miner', 'opus'])
+  if (miners.includes('design-decisions-extractor')) jobs.push(['design-decisions-extractor', 'haiku'])
   const done = await parallel(jobs.map(([label, model]) => () => withDeadRetry(label, (extra) => dispatch(`ROLE: ${label}\n${laneBrief(RUN + '/prompts/' + label + '.md')}${capRule(label)}${extra}`,
     { label, phase: 'Prepare', agentType: 'general-purpose', model, schema: MINER }))))
   jobs.forEach(([label], i) => {
@@ -111,7 +111,7 @@ async function prepare() {
 }
 
 // ---------------------------------------------------------------------------
-// review (Claude lanes) and review2 (drift investigators + coverage repair)
+// review (every reviewer lane) and review2 (drift investigators + coverage repair)
 // ---------------------------------------------------------------------------
 async function review() {
   phase('Review')
@@ -137,23 +137,6 @@ async function review2() {
 // ---------------------------------------------------------------------------
 // synthesize stages
 // ---------------------------------------------------------------------------
-async function critics() {
-  phase('Synthesize')
-  const cr = A.critics || []
-  const ex = A.extractors || []
-  const jobs = [
-    ...cr.map((e) => () => dispatch(`${roleHead(e)}${laneBrief(RUN + '/prompts/' + e.label + '.md')}`, laneAgent(e, 'Synthesize'))),
-    // Fallback only: the Codex (luna) extraction of this lane's prose failed validation. Same prompt, run by a Claude lane.
-    ...ex.map((e) => () => dispatch(
-      `ROLE: codex-envelope-extractor\nYour complete brief is the file ${e.promptPath}; read it and follow it, with ONE change: ALSO write the envelope object to ${RUN}/envelopes/${e.label}.json (the file is the deliverable the pipeline checks) and reply with it via StructuredOutput.`,
-      { label: e.label + ':extract', phase: 'Synthesize', agentType: 'general-purpose', model: 'sonnet', schema: ENVELOPE })),
-  ]
-  const got = await parallel(jobs)
-  const labels = [...cr.map((e) => e.label), ...ex.map((e) => e.label)]
-  labels.forEach((l, i) => { if (!got[i]) note(`${l}: FAILED (critic/extractor returned nothing)`) })
-  return { stage: 'critics', runDir: RUN, gateLog }
-}
-
 async function merge() {
   phase('Synthesize')
   const ok = need('ok')
@@ -162,7 +145,7 @@ async function merge() {
   const prompt = [
     'ROLE: finding-merger',
     `Cluster the ${total} CRITICAL/MAJOR findings listed in ${A.indexPath || RUN + '/merge-index.txt'} (one line per id: id, lane, severity, title; Read it) into units, one unit per distinct underlying defect. Findings from different lanes that describe the same mechanism, boundary or missing guarantee belong together even when worded differently; findings that merely touch the same file but describe different defects stay apart. A single-member unit is fine.`,
-    `Read the full findings where a title is ambiguous: Claude lanes in ${RUN}/lanes/<lane>.md, Codex lanes in ${RUN}/codex/<lane>.out.md (find each by its id). Do not judge whether a finding is true; that is the falsifiers' job.`,
+    `Read the full findings where a title is ambiguous: ${RUN}/lanes/<lane>.md (find each by its id). Do not judge whether a finding is true; that is the falsifiers' job.`,
     `Write ${RUN}/merged.raw.json: a JSON list of {"title": "<one line naming the defect>", "seam": "<the component/file/contract it lives in>", "members": [<original ids>], "cites": ["<path:line>", ...]}. EVERY id in that file must appear in exactly one unit's members.`,
     `Then validate it yourself with Bash: python3 ${SKILL}/scripts/run_dir.py merge-check --run ${RUN} --lanes ${ok.join(',')} ; if it prints ok:false, fix merged.raw.json as its errors say and rerun until ok:true. Reply via StructuredOutput with the number of units.`,
     'You are a leaf agent: spawn no sub-agents or Workflows.',
@@ -193,5 +176,5 @@ async function report() {
   return { stage: 'report', runDir: RUN, reportPath: RUN + '/review-report.md', gateLog }
 }
 
-const RUNNERS = { why, prepare, review, review2, critics, merge, falsify, report }
+const RUNNERS = { why, prepare, review, review2, merge, falsify, report }
 return await RUNNERS[STAGE]()
