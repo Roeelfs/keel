@@ -71,7 +71,9 @@ class RuntimeTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def spawn(self, cwd, *extra):
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", STUB_OUT=str(self.out),
+        # The caller's own ANTHROPIC_* (a desktop session sets ANTHROPIC_BASE_URL) is not the lane's.
+        inherited = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+        env = dict(inherited, PATH=f"{self.bin}:{os.environ['PATH']}", STUB_OUT=str(self.out),
                    HOME=str(self.home),
                    STUB_GATE_ARGS=str(self.root / "gate-args.txt"),
                    STUB_GATE_LOG_ENV=str(self.root / "gate-log-env.txt"),
