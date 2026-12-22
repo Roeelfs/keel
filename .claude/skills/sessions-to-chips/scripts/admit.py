@@ -7,10 +7,10 @@ Owner of: the only writer of the admission ledger (`<programs>/admissions.jsonl`
 (`<programs>/overseer.week.json`), the verbs and their transport, the one-time seed migration, the CLI, and
 `gate_view` (the `gate` verb spec-review's admission check runs as a subprocess, reading one JSON object; rules:
 ../specs/2026-11-30-spec-review-admission-check.md). The gate's id selection lives in admit_selection.py.
-The row and week schemas, derived state, pool membership and
-evidence live in admit_schema.py; the read-only views (the pool, the role-load block, the index page model) live in
-admit_views.py (both split for the 800-line cap). The pool's writes (../specs/2026-12-01-parked-work-pool.md §5, §7,
-§9): `join` (a `decide` verb, and `ruling --verdict join`), fused starts that name a resolved owner and a cut
+The row and week schemas, derived state, pool membership and evidence live in admit_schema.py; the read-only views
+(the pool, the role-load block, the index page model) in admit_views.py; the founder's standing admission file in
+admit_standing.py (all split for the 800-line cap). The pool's writes (../specs/2026-12-01-parked-work-pool.md §5,
+§7, §9): `join` (a `decide` verb, and `ruling --verdict join`), fused starts that name a resolved owner and a cut
 ticket, `--customer` and `--skip-pool`; delivery resolves destinations first, then deduplicates. It reuses
 jsonl_ledger (lock and line handling), coordinate.World (contact identity and fold owners) and work_state_store
 (key checks, timestamps).
@@ -36,6 +36,7 @@ from admit_schema import (  # noqa: E402
 import admit_pool as ap  # noqa: E402
 from admit_pool import QuietParser  # noqa: E402
 from admit_selection import _answer, _pick  # noqa: E402
+import admit_standing as sa  # noqa: E402
 import admit_views as av  # noqa: E402
 
 VERDICTS = ("admit", "amend", "park", "kill", "join")  # the Overseer's five answers; a ruling's verdicts
@@ -134,6 +135,18 @@ def _doorbell_overseer(world, aid, who, s, what):
     return _payload(target, msg)
 
 
+def _answer_or_ring(now, session, program, world, aid, s, what, programs, wrote=False):
+    """An open id's next step, inside the caller's lock: a valid standing admission admits it as filed, else the
+    Overseer's doorbell. `wrote`: the caller appended a row, so the index is due. -> output lines."""
+    standing, warning = sa.read(programs)
+    if not standing:
+        return ([warning] if warning else []) + [_doorbell_overseer(world, aid, program or session, s, what)] \
+            + ([write_index(now, programs)] if wrote else [])
+    r = {"ts": st.now_iso(now.timestamp()), "id": aid, "verb": "admit", "session": session or "",
+         "decided_by": OVERSEER, "reason": f"standing admission since {standing['since']}, founder: \"{standing['quote']}\""}
+    return _commit(now, world, aid, r, programs, filer=(program, session)) + [f"next: start; {r['reason']}"]
+
+
 def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, program=None,
           track_step=None, blocks=(), programs=None, rows=None, customer=None, *, join_id=None):
     """Write one request (or join the open id) and print prior verdicts, never applying them.
@@ -144,7 +157,6 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
         raise Refused(f"kind: one of {KINDS}")
     if not program and not session:
         raise Refused("no requester identity: pass --program or --session")
-    who = program or session
     with _lock(programs):  # manifests and the goal page are read inside the lock that covers the append
         world = _world(now, programs, rows)
         if program and program not in world.manifests:
@@ -160,8 +172,7 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
         if open_ and _same_requester(open_[1], program, session, world):
             aid, rs = open_
             out.append(f"id {aid} already open; no new row")
-            out.append(_doorbell_overseer(world, aid, who, subject(rs), what))
-            return aid, None, out
+            return aid, None, out + _answer_or_ring(now, session, program, world, aid, subject(rs), what, programs)
         aid = open_[0] if open_ else _new_id(led, now)
         first = next((r for r in open_[1] if r["verb"] == "request"), None) if open_ else None
         deadline = first["deadline"] if first else st.now_iso(now.timestamp() + window_h(programs) * 3600)
@@ -178,8 +189,7 @@ def _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_la
                        + (f"; track differs: {subject(open_[1])['track']}" if subject(open_[1])["track"] != track else ""))
         else:
             out.append(f"id {aid}")
-        out.append(_doorbell_overseer(world, aid, who, r, what))
-        out.append(write_index(now, programs))
+        out += _answer_or_ring(now, session, program, world, aid, r, what, programs, wrote=True)
     return aid, "joined" if open_ else "new", out
 
 
@@ -194,22 +204,6 @@ class GateRefused(Refused):
     def __init__(self, source, text):
         super().__init__(text)
         self.source = source
-
-
-def _joined(led, into, by, now, world):
-    """The gate's `joined` key (pool spec §6): the target's label and counts, and who started it, if started."""
-    ps = led.ids.get(into)
-    if not ps:
-        return {"into": into, "by": by, "state": "unknown", "label": "unknown id", "ticket": None, "reasons": None,
-                "tracks": None, "customers": None, "started": False, "decided_by": None,
-                "owner": None, "cut_ticket": None}
-    d = last_decision(ps) or {}
-    ev = evidence(led, world, into) if is_pool_item(ps) else None
-    started = effective(d) in STARTS and state(ps, now) in ("admitted", "amended", "ruled")
-    return {"into": into, "by": by, "state": state(ps, now), "label": label(ps, now), "ticket": subject(ps)["ticket"],
-            "reasons": ev and ev["reasons"], "tracks": ev and ev["tracks"], "customers": ev and ev["customers"],
-            "started": started, "decided_by": d.get("decided_by"),
-            "owner": d.get("owner"), "cut_ticket": d.get("cut_ticket")}
 
 
 def _view(aid, rs, rule, now, session, world, led=None):
@@ -230,15 +224,16 @@ def _view(aid, rs, rule, now, session, world, led=None):
              ruling_cmd=f"{CMD} ruling --id {aid} --verdict admit|amend|park|kill|join --quote \"<founder's words>\" "
                         "--reason \"…\"")
     if v["state"] == "joined" and led is not None:
-        v["joined"] = _joined(led, d["into"], controller(rs), now, world)
+        v["joined"] = av.joined_view(led, d["into"], controller(rs), now, world)
     return v
 
 
 def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes, programs=None, rows=None,
               file=True):
     """One locked operation: read what the ledger says about (ticket, kind); file the request when it says nothing,
-    join a pending or timed-out id the caller is not yet on, and write nothing otherwise. `file=False` (the
-    override's read) never writes. Raises GateRefused (no row written) on every source problem. -> the view dict."""
+    join a pending or timed-out id the caller is not yet on, admit it under a standing admission, and write nothing
+    otherwise. `file=False` (the override's read) never writes. Raises GateRefused (no row written) on every source
+    problem. -> the view dict."""
     d = programs_dir(programs)
     base = {"source": "ok", "programs_dir": d, "ledger_rows": 0, "bad_rows": 0, "filed": None, "doorbell": None}
     ticket = (ticket or "").strip()
@@ -248,6 +243,10 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
     if not has_ledger:
         raise GateRefused("ledger_missing", "ledger missing while the overseer program exists")
     world = _world(now, programs, rows)
+
+    def view(led):
+        base["ledger_rows"] = led.rows
+        return _view(*_answer(led, ticket, kind, now), now, session, world, led)
     with _lock(programs):
         led = Ledger(programs)
         if led.error:
@@ -258,8 +257,7 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
             raise GateRefused("malformed_rows", f"{led.bad} malformed ledger rows")
         if not session:
             raise GateRefused("no_identity", "no requester identity")
-        base.update(ledger_rows=led.rows)
-        v = _view(*_answer(led, ticket, kind, now), now, session, world, led)
+        v = view(led)
         if file and v["state"] in ("none", "pending", "timed-out"):
             filed = None
             if v["state"] == "none" or not v["requester"]:
@@ -267,9 +265,12 @@ def gate_view(now, session, ticket, track, kind, what, why_now, smallest_cut, es
                 _, filed, _ = _file(now, session, ticket, track, kind, what, why_now, smallest_cut, est_lanes,
                                     programs=programs, rows=rows, join_id=join_id)
                 led = Ledger(programs)
-                base.update(ledger_rows=led.rows)
-                v = _view(*_answer(led, ticket, kind, now), now, session, world, led)
-            v.update(filed=filed, doorbell=_doorbell_overseer(world, v["id"], session, subject(led.ids[v["id"]]), what))
+                v = view(led)
+            if v["state"] in ("pending", "timed-out"):  # not admitted by the filing itself
+                lines = _answer_or_ring(now, session, None, world, v["id"], subject(led.ids[v["id"]]), what, programs)
+                v = view(Ledger(programs))
+                v["doorbell"] = "\n".join(lines) if v["state"] in ("pending", "timed-out") else None
+            v["filed"] = filed
     return dict(base, **v)
 
 
@@ -306,11 +307,12 @@ def _binders(world, ticket):
                     for b in (world.manifests.get(x) or {}).get("bindings") or [])]
 
 
-def _deliver(world, led, aid, d, now):
+def _deliver(world, led, aid, d, now, filer=None):
     """One payload or ledger-only line per destination (pool spec §7). Every requester of the id, and on a fused
     start every requester of each fused request still not withdrawn, resolves to a destination first; then
     destinations dedupe and each message lists the ids it covers. An id with no request goes to the programs whose
-    bindings hold its ticket. `led` already holds the row `d`."""
+    bindings hold its ticket. `filer`, the (program, session) reading this output now, gets no message. `led` already
+    holds the row `d`."""
     rows, verdict = led.ids[aid], effective(d)
     groups = [(aid, requesters(rows) or _binders(world, subject(rows)["ticket"]))]
     groups += [(x, requesters(led.ids[x])) for x in d.get("fused") or []
@@ -323,6 +325,8 @@ def _deliver(world, led, aid, d, now):
             dests[key] = (target, line, ids + ([x] if x not in ids else []))
     if not dests:
         return ["ledger-only: no requester and no program binds this ticket"]
+    if filer:
+        dests.pop(_destination(world, *filer)[0], None)
     if verdict == "join":
         text = ap.join_text(led, aid, d, evidence(led, world, d["into"]), now)
     elif d.get("fused"):
@@ -346,6 +350,13 @@ def _append(programs, r):
     except st.SchemaError as exc:
         raise Refused(str(exc))
     return Ledger(programs)
+
+
+def _commit(now, world, aid, r, programs, filer=None):
+    """Append one decision row and tell everyone it concerns: the one path of a verdict, a ruling and a standing
+    admission. Caller holds the lock. -> output lines."""
+    led = _append(programs, r)
+    return [_receipt(led, world, aid, r, now)] + _deliver(world, led, aid, r, now, filer) + [write_index(now, programs)]
 
 
 def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=None, rank=None, supersede=None,
@@ -388,8 +399,7 @@ def decide(now, session, verb, program, aid, reason, changes=None, revisit_when=
             return [f"{aid} already {label(rs, now)}: identical verdict, no new row"] + _deliver(world, led, aid, d, now)
         if d is not None and not supersede:
             raise Refused(f"{aid} already answered ({label(rs, now)}); pass --supersede \"<why>\" to decide again")
-        led = _append(programs, r)
-        return [_receipt(led, world, aid, r, now)] + _deliver(world, led, aid, r, now) + [write_index(now, programs)]
+        return _commit(now, world, aid, r, programs)
 
 
 def _receipt(led, world, aid, r, now):
@@ -489,8 +499,7 @@ def ruling(now, session, verdict, quote, reason, aid=None, new=None, changes=Non
         if verdict == "join":
             ap.check_join(led, aid, into, now)
         r = ap.start_keys(led, aid, r, lambda p: _owner(world, p), owner, cut_ticket)
-        led = _append(programs, r)
-        return [_receipt(led, world, aid, r, now)] + _deliver(world, led, aid, r, now) + [write_index(now, programs)]
+        return _commit(now, world, aid, r, programs)
 
 
 # ---------- the one-time seed migration ----------
@@ -639,7 +648,7 @@ def show(now, aid, programs=None):
 def queue(now, programs=None):
     led = _readable(programs)
     lines = [id_line(aid, led.ids[aid], now, f" [{state(led.ids[aid], now)}]") for aid in av.queue_ids(led, now)]
-    return [f"queue ({len(lines)}):"] + (lines or ["- empty"]) + _skipped(led)
+    return sa.note(programs) + [f"queue ({len(lines)}):"] + (lines or ["- empty"]) + _skipped(led)
 
 
 def rulings(now, rank=None, programs=None):
@@ -717,6 +726,7 @@ def _parser():
     cmd("show", id=req)
     cmd("pool", all={"action": "store_true", "dest": "all_"})
     cmd("queue")
+    cmd("standing", program={}, set={"action": "store_true", "dest": "set_"}, clear={"action": "store_true"}, quote={})
     cmd("rulings", rank={"choices": RANKS})
     cmd("week", set={"dest": "draft"}, show={"action": "store_true"})
     cmd("migrate-seed", apply={"action": "store_true"})
@@ -749,6 +759,8 @@ def _run(a, now):
         if not a.program and not a.session:
             raise Refused("mine needs --program or --session")
         return mine(now, a.program, None if a.program else a.session, a.all_)
+    if a.cmd == "standing":
+        return sa.run(now, a.program, a.set_, a.clear, a.quote)
     if a.cmd == "week":
         if bool(a.draft) == a.show:
             raise Refused("week takes exactly one of --set <draft.json> or --show")

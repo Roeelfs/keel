@@ -283,7 +283,7 @@ falling back to a title match (write your own session id there at takeover), rea
 turn would end WORKING with no recorded future/tracked wake, no wake armed in the transcript, and
 no live background task. Its message is the fix: arm one wake and record it, or write
 `Status: GRILLING|DONE`. **Flag step:** before the arm check it runs `work_state.py guard
---program <slug>` (offline, 2 s, with local Git ref reads for scope parking) with the parsed state facts; the engine alone decides
+--program <slug>` (offline, 2 s) with the parsed state facts; the engine alone decides
 flags and exemptions, and exit 4 means UNBOUND or READY_NOT_DISPATCHED is blocking. It runs in
 SHADOW (`would_block:<flag>` is logged, nothing blocks on it, whatever `MANAGER_ARM_GUARD_FLAGS`
 says; `off` skips the step); a timeout or error logs `flags_skipped:<why>` and is counted (fail
@@ -439,7 +439,7 @@ Remaining: <unfinished accepted work, or none with supporting evidence>
 ## AT-WAKE
 Status: <WORKING | GRILLING | DONE>
 Wake: <ScheduleWakeup <id> | bg:<task-id> | agent:<id> | workflow:<id> | session:<local_id>> fires <ISO-8601 UTC or "on exit"> (<size>s) on <event>; on fire: <the one action it takes>
-Hold: <ticket> <bake <ISO date> | file-collision:<ticket> <glob,glob> | completion-mode | founder-gated:<grill> | scope-parked> <why>
+Hold: <ticket> <bake <ISO date> | file-collision:<ticket> <glob,glob> | completion-mode | founder-gated:<grill>> <why>
 Mode: <completion, only under §Completion mode override>
 Next: <how to proceed: one executable action and its owner, or none when the accepted outcome is verified>
 Blocked by: <exact blocker and its owner, or none>
@@ -639,6 +639,12 @@ duties are `overseer.md`. One verdict gates spend: a spec review's. Every other 
 - **Appeals and timeouts go to the founder.** The Overseer's verdict on a timed-out, appealed or ruled id is
   refused; those ids show under Needs you on the index with the exact `admit.py ruling` command. Re-deciding an
   id the Overseer already answered needs `--supersede "<why>"`.
+- **Standing admission: no request waits for the Overseer's turn.** While `<programs>/standing-admission.json` holds
+  the founder's words, `admit.py request` and the review gate admit a new, pending or timed-out id as filed, in the
+  same call, with an ordinary Overseer `admit` row that quotes them. It admits only: an id already parked, killed,
+  joined or ruled keeps its answer, and no review tier changes. Switch it on with `admit.py standing --program
+  overseer --set --quote "<the founder's words>"` and off with `admit.py standing --program overseer --clear`;
+  `admit.py standing` prints its state. A malformed file admits nothing and prints one warning.
 - **Where it shows.** Every role load prints the program's admissions block after the peer view (the Overseer's
   shows the whole queue); a broken ledger degrades the load and never blocks it. The index page shows Plan,
   Admissions and Needs you above Live programs.
@@ -914,73 +920,34 @@ open question or pending decision written down as prose.
 
 A close-out, wrap-up note or state file that carries an "open questions" list is incomplete.
 
-## Scope steward
+## Scope discipline
 
-One program once moved its target four times, ran several specs side by side and closed tickets on
-merges while the feature still failed for a user. The scope is therefore fixed by one runnable
-**acceptance scenario** per feature, listed red or green in the repo's acceptance registry.
+One program once moved its target four times and closed tickets on merges while the feature still failed for a
+user. These rules hold each feature steady; none of them limits how many features run at once.
 
-- **WIP is one feature per program.** A feature in flight is an open binding with a worker carrier (lane,
-  session, agent, workflow or background id). The map issue and the scenario's own ticket do not count.
-  Fold follow-ups of the one feature into its ticket instead of binding each one.
-- **Product acceptance red blocks new specs.** Add a spec's ticket to the entry's `unblocks`
-  when it turns that scenario green. `red_reason: harness` leaves product specs eligible. Missing
-  or unrecognized reasons count as product red. The WIP and scope-parking rules still use all reds.
-- **Freeze review scope at admission.** Record the spec tier on the start with
-  `admit.py admit --review-tier <tier>` (alongside the usual admission arguments). The ledger's first
-  recorded tier is the baseline. A rise needs the founder's existing amend ruling with `--reason join`
-  (scope JOINED into the open spec, which gets one delta-only review round), the approved `--review-tier`,
-  `--changes` and the founder's words in `--quote`. Scope that does not join is CUT to the spec's `## Cut`
-  section (a later Outcome), which needs no tier rise; never a parallel ticket or a new spec. The steward prints the next command
-  when a rise lacks that ruling. Older admissions without a recorded tier have no baseline to compare.
 - **A ticket closes only on a cited green acceptance run.** The closing comment names the run (log path
   or URL, and date). A merge, a green CI run or a lane's report closes nothing.
-- **A direction change edits the acceptance scenario first.** Change the scenario and its registry entry,
-  then the map, then the work. Work that the new scenario does not need is retired in the same turn.
+- **A direction change edits the acceptance scenario first,** then the map, then the work. Work that the new
+  scenario does not need is retired in the same turn.
+- **The review tier is frozen at spec admission.** It rises only on the founder's amend ruling (`admit.py ruling
+  --verdict amend --review-tier <tier> --reason join`, with the joined scope in `--changes` and the founder's
+  words in `--quote`). Scope that does not join is CUT to the spec's `## Cut` section, which needs no rise.
 - **Spec review follows the two-round flow in [spec-review](../../spec-review/SKILL.md#flow).**
-
-**The check.** Wake step 3d runs `scripts/scope_steward.py --program <slug>`. It checks WIP,
-product-red spec starts and changes to admitted review tiers. It reads manifests, the admissions ledger
-and registry.
-
-| Exit | Meaning | Do |
-|---|---|---|
-| 0 | nothing violated | dispatch as usual, inside the one feature |
-| 1 | a `VIOLATION` line per broken rule | start no spec and no second feature; finish, hand over or retire down to one |
-| 2 | `CANNOT CHECK`: no registry declared, it is unreadable, or the program has work but no entry | treat as 1, and make the named fix first |
-
-- **Declaring the registry.** The repo's AGENTS.md carries one line, `Acceptance registry: <repo-relative
-  path>`, in a repo the manifest lists under `repos`. `ACCEPTANCE_REGISTRY` (a file path) overrides it. The
-  declared file is read at the origin default branch, so an unmerged status change does not count.
-- **Entries.** `{"entries": [{"id", "program", "status": "red|green", ...}]}`. Optional `map` also ties an entry
-  to the program, `ticket` is the scenario's own ticket, and `last_green.date` dates the red: a spec started
-  before that day is not counted. With no such date, every open spec counts.
-- **Clearing a spec.** Retire its binding (`work_state.py retire`), or withdraw a request that has no start yet.
-  An admitted request with neither stays listed until the scenario is green.
-- **Holding work outside the active feature.** Write `Hold: <ticket> scope-parked` in `## AT-WAKE`. An
-  optional explanation after the reason is for readers. The steward must find a red acceptance entry and
-  exactly one worker-bound feature across the program and its folds. The registry must link that worker
-  ticket to exactly one scenario and the held ticket to another scenario of the program, with no link
-  to the active scenario. Links come from the entry's `ticket` and `unblocks` fields. The held map ticket
-  must have no binding in the family. Report missing or unreadable evidence as a scope issue.
-  The engine rechecks each snapshot and guard run, so the hold expires automatically when the restriction
-  lifts or the evidence ceases to qualify. Reviews and tests of the active feature continue.
 
 ## Parallel by default
 
-§Scope steward bounds this section: parallel lanes serve the one feature in flight.
+**There is no cap on features, sessions, lanes or specs in flight (founder 2026-12-22).** Every wake dispatches
+every unblocked node across all of the program's features. Only three things wait: a real dependency, a file set
+another live lane is writing, and heavy CPU work, which queues one job at a time by itself.
 
-The fastest path to completion is every independent piece moving at once. Serial dispatch is the
-exception and needs a reason (a true data or ordering dependency).
-
-- **The whole map's frontier, every wake (founder 2026-11-26), less what §Scope steward holds.** Enumerate every unblocked node on the
+- **The whole map's frontier, every wake (founder 2026-11-26).** Enumerate every unblocked node on the
   map (`work_state.py snapshot`: `frontier` plus READY_NOT_DISPATCHED), not just the seam you last
   touched, and dispatch every one in that turn's ONE message: a chip session (`start_session`) for
   ongoing or human-judged work, else a native `Agent` lane (§Lane runtimes). A node is unblocked when
   its inputs are settled and no other live lane writes its files. A frontier node you leave undispatched
   gets a `Hold:` line in `## AT-WAKE` naming the dependency it waits on (§AT-WAKE); a frontier node with
   neither a dispatch nor a `Hold:` is the defect this rule exists to catch.
-- **No fan-out cap, one writer per file set.** The usage limit is the only ceiling; a lane that would touch another live lane's files waits or stacks on its branch.
+- **One writer per file set.** A lane that would touch another live lane's files waits or stacks on its branch.
 - **A blocker blocks only its dependents.** Stack on the unmerged branch (§Autonomous stretches),
   dispatch the next spec lane while the last spec reviews, run research beside implementation, and grill
   open decisions while lanes run.
@@ -993,8 +960,8 @@ exception and needs a reason (a true data or ordering dependency).
   its report states `probe cap override: <reason>`. At
   standard/critical a build ticket on a probed seam is blocked by its probe; at light the probe is
   advisory. Probe results amend the spec once (a fix-verify re-review), then build dispatches.
-- **Not slicing.** Parallelism runs independent pieces side by side; it never splits one change
-  into many PRs.
+- **Not slicing.** One spec or feature stays one change: parallelism runs independent pieces side by side
+  and never splits one change into many PRs.
 
 ## Autonomous stretches — the un-gated frontier
 
@@ -1019,7 +986,7 @@ The sections above define the *parts* of autonomy. This is the order they run in
 wake fires and nobody is watching. It **composes** those sections; where one of them owns a
 rule, this tick invokes it and does not restate or re-derive it.
 
-Run in this order. The first three are gates on whether the tick may act at all — they come
+Run in this order. The first two are gates on whether the tick may act at all — they come
 **before any tool call**, because an override that is checked after a survey has already
 been violated by the survey.
 
@@ -1027,9 +994,9 @@ been violated by the survey.
    tick does not begin.
 2. **Completion-mode freeze?** Prune scope to the declared build task group first
    (§Completion mode override). No new review or test lane may be dispatched below.
-3. **Owned child active?** That is internal work, not an external wait — continue with
-   latency-sized event waits inside its lease (§Owned child continuation invariant). Do not
-   proceed to step 7 and start something new alongside it.
+3. **Owned child active?** That is internal work, not an external wait — its
+   completion event brings you back (§Owned child continuation invariant). It never holds back another
+   lane: go on to step 4 and dispatch beside it.
 4. **Survey once**: `work_state.py snapshot --program <slug>`, cache-diffed (§Per-turn state survey).
    One snapshot per wake, never a poll loop.
 5. **Classify each lane — artifact and liveness are SEPARATE questions.** Artifact grading
@@ -1043,7 +1010,7 @@ been violated by the survey.
    reachable without a human. Do not reimplement that computation here; a second slightly-different
    copy of it is the defect, not the feature.
 7. **Dispatch every independent forcing function on the frontier at once**,
-   within the phase and review budget, under the caps in §Parallel by default. A dead lane is salvaged
+   within the phase and review budget, by the rules in §Parallel by default. A dead lane is salvaged
    before it is replaced — exit 143 with a 0-byte output is SIGTERM, and its
    worktree may hold real uncommitted work; `git -C <worktree> status --porcelain` first.
    The replacement is a **continuation** carrying the last verified fact, never a replay.
@@ -1263,6 +1230,10 @@ verify/judge/adversarial bucket is `opus`, the Claude ceiling.
 - **Run** — ready-to-run commands, each in its own fenced block (no `$` prompt, secrets by reference),
   plus the instructions that complete the current task. A founder step uses the full kit of §Open
   items are grilled.
+
+**The report opens with what the work is.** A manager, child session or lane reporting or asking about a spec,
+build, PR or ticket first says in one or two plain sentences what it does, for whom, and what changes once it is
+built. An ID or title is not an explanation. This holds every time, also inside `AskUserQuestion`.
 
 A manager writes the same four lines into `## AT-WAKE` (§AT-WAKE); a child writes them into its
 `child-notes.md` (§Lane runtimes, question 1), so a reader of either file can resume without the

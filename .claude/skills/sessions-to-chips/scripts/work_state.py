@@ -35,7 +35,6 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import program_family as pf  # noqa: E402
-from scope_steward import PARKED_HOLD  # noqa: E402
 import work_state_store as st  # noqa: E402
 import work_state_sources as src  # noqa: E402
 import work_state_waiters as waiters  # noqa: E402
@@ -251,15 +250,6 @@ def validate_hold(h, ctx, kids, by_ticket, live_of):
         if str(ctx["state"].get("mode") or "").lower() != "completion":
             return "completion-mode: the last AT-WAKE carries no `Mode: completion`"
         return None if t not in by_ticket else "completion-mode: the held ticket is bound (inside the build group)"
-    if base == PARKED_HOLD:
-        if reason.lower() != base:
-            return f"{PARKED_HOLD}: the rule takes no suffix"
-        if t in by_ticket:
-            return f"{PARKED_HOLD}: the held ticket is bound"
-        candidates, error = ctx.get("scope_parking", (set(), "scope evidence unavailable"))
-        if error:
-            return f"{PARKED_HOLD}: {error}"
-        return None if t in candidates else f"{PARKED_HOLD}: {t} is not proven unbound and outside the active feature"
     if base == "founder-gated":
         g = kids.get(target)
         if not g or (g.get("state") or {}).get("type") in CLOSED:

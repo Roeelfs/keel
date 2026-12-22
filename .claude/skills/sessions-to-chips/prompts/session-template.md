@@ -37,7 +37,7 @@ Constraints:
 - Do not poll CI/deploy or repeat a third identical failure.
 - An unknown is a research lane you dispatch now (a native `Agent`, in the background), never a stop; a blocker you cannot clear is named with its owner.
 - Keep ~/.claude/sessions-to-chips/relay/<slug>/child-notes.md current every turn: done, decisions, paths, then Next, Blocked by, Research, Run.
-- Final reply: phase, branch HEAD, artifacts, obligations, checks, changed seams, last verified fact, then four labelled fields: Next (how to proceed), Blocked by (exact blocker + owner, or none), Research (lanes dispatched for the unknowns, and when/how each reports back, or none), Run (ready-to-run commands, each in its own fenced block, plus the instructions that finish this task).
+- Final reply: first, in one or two plain sentences, what this work does, for whom, and what changes once it is built (an ID or title is not an explanation); then phase, branch HEAD, artifacts, obligations, checks, changed seams, last verified fact, then four labelled fields: Next (how to proceed), Blocked by (exact blocker + owner, or none), Research (lanes dispatched for the unknowns, and when/how each reports back, or none), Run (ready-to-run commands, each in its own fenced block, plus the instructions that finish this task).
 
 After accepting this mission, complete the bounded phase under its continuation contract.
 ```

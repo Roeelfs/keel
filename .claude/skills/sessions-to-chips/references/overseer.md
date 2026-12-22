@@ -40,6 +40,10 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
   message listing every id it covers. A founder-controlled item (every census park) goes to the founder with its
   counts; relay a yes as `ruling --verdict admit --owner … --cut-ticket … --cut …`. The owner then runs
   `stage.py why-gate --ticket <cut ticket>`, which files the review request you decide.
+- **Standing admission.** When the founder says to admit everything, run `admit.py standing --program overseer --set
+  --quote "<the founder's words>"`: each request is then admitted as filed when it is made, and the queue shows one
+  note while it is on. Decide what was already queued yourself. It never re-decides an answered id. When the founder
+  takes it back, run `admit.py standing --program overseer --clear`.
 - **Decide review requests first.** A `review` id has a session stopped on it, waiting; decide those before the
   rest of the queue. An `amend` ceiling (`--review-tier`, `--lanes-max`) lowers the review, never below its floor; `--legal-lane yes` keeps the legal auditor and `--falsifiers-max` caps the falsifier batches.
 - **Admit every review, re-review and fix round on its own request, with a lane cap.** A build verdict covers no
@@ -82,3 +86,4 @@ block); the review gate is `2026-11-30-spec-review-admission-check.md`; the pool
 - 2026-11-29 | Pool ship 2: classify urgency first and admit customer-broken work and money errors with `--skip-pool` (the hand-admit bullet is gone); join a request that repeats pool work (`admit.py join`); start items on evidence with `--owner`, `--cut-ticket` and `--cut`, and put founder-controlled items to the founder with their counts; the weekly report counts joins, fused starts and both skip classes.
 - 2026-11-30 | Reviews, re-reviews and fix rounds each need their own admitted request with a lane cap (a build verdict covers neither; fix rounds file `--kind fix`); never raise a review's tier or lane count unless the request quotes a floor domain, recorded in the reason.
 - 2026-11-30 | Bound every review's depth: a re-review is admitted only with `--prior` (fix-verify or delta), and every review verdict states a falsifier cap and the total lane count (founder 2026-11-30).
+- 2026-12-22 | Standing admission: `admit.py standing --set --quote` admits every new request as filed until `--clear` (founder "we need to admit everything, no gating anything for now").

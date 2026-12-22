@@ -686,43 +686,13 @@ class CacheAndCommands(unittest.TestCase):
         self.assertIn("T-6", flagged(snapshot, "READY_NOT_DISPATCHED"))
         self.assertTrue(snapshot["holds"][0]["valid"])
 
-    def test_scope_parked_guard_rechecks_restriction_and_membership(self):
-        active = binding("T-4", [carrier("session", "worker")])
-        current = {"id": "current", "program": self.slug, "status": "red", "unblocks": ["T-4", "T-2"]}
-        parked = {"id": "parked", "program": self.slug, "status": "green", "ticket": "T-6"}
-        write_manifest(self.slug, bindings=[active])
+    def test_retired_scope_parked_hold_reads_as_an_unknown_reason_and_the_ticket_stays_ready(self):
         ws.run_snapshot(self.slug, runner=FakeRunner(), now=NOW)
-        facts = {"state_facts": {"holds": [
-            {"ticket": ticket, "reason": "scope-parked", "args": ["explanation"]}
-            for ticket in ("T-6", "T-2", "T-3", "T-4")
-        ]}}
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "acceptance.json")
-            with mock.patch.dict(os.environ, {"ACCEPTANCE_REGISTRY": path}):
-                for entries, bindings, valid in (
-                    ([current, parked], [active], True),
-                    ([dict(current, status="green"), parked], [active], False),
-                    ([current, parked], [], False),
-                    ([dict(current, unblocks=["T-2"]), parked], [active], False),
-                    ([dict(current, unblocks=["T-4", "T-6"]), parked], [active], False),
-                    ([current, dict(parked, unblocks="T-6")], [active], False),
-                    ([current, parked], [active, binding("T-3", [carrier("lane", "other")])], False),
-                    ([current, parked], [active, binding("T-6", [carrier("founder", iso(-10))])], False),
-                    (None, [active], False),
-                ):
-                    with self.subTest(entries=entries, bindings=bindings):
-                        write_manifest(self.slug, bindings=bindings)
-                        if entries is None:
-                            os.unlink(path)
-                        else:
-                            with open(path, "w", encoding="utf-8") as fh:
-                                json.dump({"entries": entries}, fh)
-                        snapshot, _ = ws.run_snapshot(self.slug, mode="guard", runner=FakeRunner(), now=NOW,
-                                                       stdin_facts=facts)
-                        holds = {h["ticket"]: h["valid"] for h in snapshot["holds"]}
-                        self.assertEqual(holds, {"T-6": valid, "T-2": False, "T-3": False, "T-4": False})
-                        if not any(b["ticket"] == "T-6" for b in bindings):
-                            self.assertEqual("T-6" in flagged(snapshot, "READY_NOT_DISPATCHED"), not valid)
+        facts = {"state_facts": {"holds": [{"ticket": "T-6", "reason": "scope-parked", "args": ["old line"]}]}}
+        snapshot, _ = ws.run_snapshot(self.slug, mode="guard", runner=FakeRunner(), now=NOW, stdin_facts=facts)
+        self.assertFalse(snapshot["holds"][0]["valid"])
+        self.assertIn("hold_invalid:T-6:unknown hold reason 'scope-parked'", snapshot["notes"])
+        self.assertIn("T-6", flagged(snapshot, "READY_NOT_DISPATCHED"))
 
     def test_guard_reads_admission_hold_and_releases_it_on_admit(self):
         ws.run_snapshot(self.slug, runner=FakeRunner(), now=NOW)

@@ -15,6 +15,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+import admit_standing as sa  # noqa: E402
 import work_state_store as st  # noqa: E402
 from admit_schema import (  # noqa: E402
     BLOCK_BUDGET, CAP_DECIDED, CAP_NOW, CAP_PARKED, CMD, DECISIONS, DEFAULT_WINDOW_H, GOAL, KINDS, LEDGER, Ledger,
@@ -244,6 +245,7 @@ def admissions_block(slug, session, now, programs=None):
     items = pool_items(led, view_world(now, programs, manifests))
     head = "Admissions (spec reviews gated; the rest advisory)" + (f"; {led.bad} unreadable rows skipped" if led.bad else "")
     out = [head] + ([f"- {NOT_MIGRATED}"] if led.legacy else [])
+    out += sa.note(programs) if slug == OVERSEER else []
     out += _overseer_lines(led, w, now, items) if slug == OVERSEER else _manager_lines(led, slug, now, items, manifests, session)
     out += _now_lines(w, problem, now)
     out.append(f"Request before a new spec or build: {CMD} request --program {slug} --ticket <id> --track "
@@ -252,6 +254,22 @@ def admissions_block(slug, session, now, programs=None):
     text = "\n".join(out)
     size = len(text.encode("utf-8"))
     return text + (f"\nover budget: {size}" if size > BLOCK_BUDGET else "")
+
+
+def joined_view(led, into, by, now, world):
+    """The gate's `joined` key (pool spec §6): the target's label and counts, and who started it, if started."""
+    ps = led.ids.get(into)
+    if not ps:
+        return {"into": into, "by": by, "state": "unknown", "label": "unknown id", "ticket": None, "reasons": None,
+                "tracks": None, "customers": None, "started": False, "decided_by": None,
+                "owner": None, "cut_ticket": None}
+    d = last_decision(ps) or {}
+    ev = evidence(led, world, into) if is_pool_item(ps) else None
+    started = effective(d) in STARTS and state(ps, now) in ("admitted", "amended", "ruled")
+    return {"into": into, "by": by, "state": state(ps, now), "label": label(ps, now), "ticket": subject(ps)["ticket"],
+            "reasons": ev and ev["reasons"], "tracks": ev and ev["tracks"], "customers": ev and ev["customers"],
+            "started": started, "decided_by": d.get("decided_by"),
+            "owner": d.get("owner"), "cut_ticket": d.get("cut_ticket")}
 
 
 # ---------- the page model ----------

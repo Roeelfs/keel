@@ -206,9 +206,8 @@ def resolve_program(row, manifests, chain_stems=()):
     return manifest_for(instance_ids(row, chain_stems), manifests) if row else None
 
 
-def load_manifests(programs_dir=None, *, strict=False):
-    """Rows of every program manifest. A JSON file that is not one is skipped. `strict` raises on a file that
-    cannot be read or parsed: nobody can say whose fold it is."""
+def load_manifests(programs_dir=None):
+    """Rows of every program manifest. A JSON file that is not one is skipped."""
     out = []
     for f in glob.glob(os.path.join(programs_dir or os.path.join(HOME, "orchestrator/programs"), "*.json")):
         if "." in os.path.basename(f)[:-5]:
@@ -217,8 +216,6 @@ def load_manifests(programs_dir=None, *, strict=False):
             with open(f) as fh:
                 d = json.load(fh)
         except (OSError, ValueError):
-            if strict:
-                raise
             continue
         if not isinstance(d, dict) or not d.get("program"):
             continue
