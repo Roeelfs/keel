@@ -12,7 +12,7 @@ import sys
 try:
     from heavy_command import (background_required, classify, inspect_words, may_change_cwd,
                                 segments as hc_segments, unparsed_heavy_token, unparsed_rule_name,
-                                without_prefixes)
+                                vitest_update_swallows, without_prefixes)
 except ImportError:
     print('Resource guard installation is incomplete; command refused. Reinstall resource hooks.', file=sys.stderr)
     raise SystemExit(2)
@@ -322,6 +322,10 @@ def main(arguments):
         print('Resource guard could not read resource command rules: ' + str(error), file=sys.stderr)
         return 2
     try:
+        swallowed = vitest_update_swallows(command)
+        if swallowed:
+            return deny('vitest reads `' + swallowed + '` as the value of -u/--update, not as a file filter, so '
+                        'this can run the whole suite. Put -u last.\nnext: vitest run <file> -u')
         kind = classify(command, rules, cwd)
         slow = background_required(command, background) if runtime and not kind else None
     except ValueError as error:

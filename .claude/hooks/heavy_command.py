@@ -8,6 +8,8 @@ from pathlib import Path, PurePosixPath
 PACKAGE_MANAGERS = frozenset({'pnpm', 'npm', 'npx', 'yarn', 'bun', 'bunx', 'corepack'})
 PACKAGE_VERBS = frozenset({'test', 'build', 'install', 'ci', 'i', 'typecheck', 'lint'})
 TEST_RUNNERS = frozenset({'vitest', 'vitest.mjs', 'vitest.js', 'jest', 'jest.js'})
+VITEST = frozenset({'vitest', 'vitest.mjs', 'vitest.js'})
+VITEST_UPDATE_VALUES = frozenset({'true', 'false', 'new', 'all', 'none'})
 # A whole-program typecheck is as heavy as a test run. Matched as the command word, after
 # `node` (by basename, so `node .../tsc7/bin/tsc` matches) and through npx / pnpm exec.
 PYTHON = re.compile(r'python(\d(\.\d+)?)?$')
@@ -296,6 +298,42 @@ def verbs_match(verbs, args):
         if excluded and args[:len(excluded)] == excluded:
             return False
     return '*' in verbs or bool(args and args[0] in verbs)
+
+
+def vitest_update_swallows(command):
+    """Return the word vitest's `-u`/`--update [type]` would take as its value, or None.
+
+    `vitest run -u a.test.ts` parses as update="a.test.ts" with no file filter, so it runs the whole
+    suite. Looks through with-heavy-lock and `sh -c`, which the heavy classification does not need to.
+    """
+    # shlex drops a trailing comment together with its newline, which would join the next line's words on.
+    text = re.sub(r'''(?m)[ \t]#[^'"\n]*$''', '', command.replace('\\\n', ' '))
+    for segment in segments(text):
+        words = list(segment)
+        names = [PurePosixPath(word).name for word in words]
+        while 'with-heavy-lock' in names:
+            lock = names.index('with-heavy-lock')
+            end = lock + 1
+            while names[end:end + 1] in (['--hold'], ['--']):
+                end += 1
+            del words[lock:end], names[lock:end]
+        at = next((i for i, name in enumerate(names) if name in VITEST), None)
+        if at is None:
+            if {'bash', 'zsh', 'sh'} & set(names):
+                for flag, script in zip(words, words[1:]):
+                    found = vitest_update_swallows(script) if flag in {'-c', '-lc', '-ic'} else None
+                    if found:
+                        return found
+            continue
+        if inspect_words(words, {}) != 'unit-tests':
+            continue
+        for flag, value in zip(words[at + 1:], words[at + 2:]):
+            if flag == '--':
+                break
+            if (flag in {'-u', '--update'} and value not in VITEST_UPDATE_VALUES
+                    and not re.match(r'-|\d*[<>]', value)):
+                return value
+    return None
 
 
 def background_required(command, rules):

@@ -121,6 +121,37 @@ class QuotedDataVsExecution(unittest.TestCase):
         self.assertEqual(run_hook("eval 'pnpm test'").returncode, 2)
 
 
+class VitestUpdateSwallowsPath(unittest.TestCase):
+    """vitest declares `-u, --update [type]`, so a path right after it is the value and the whole suite runs."""
+
+    NEXT = "next: vitest run <file> -u"
+
+    def test_update_flag_before_a_path_is_refused_with_the_fix(self):
+        for command in ("vitest run -u src/a.test.ts", "vitest run --update src/a.test.ts", "vitest -u run a.test.ts",
+                        "npx vitest run -u a.test.ts", "pnpm exec vitest run -u a.test.ts b.test.ts",
+                        "pnpm --filter @acme/backend exec vitest run --update a.test.ts 2>&1 | tail -8",
+                        "node node_modules/vitest/vitest.mjs run -u a.test.ts",
+                        "cd /x && CI=true npx vitest run \\\n  -u \\\n  a.test.ts",
+                        "with-heavy-lock pnpm exec vitest run -u a.test.ts",
+                        "timeout 600 /x/with-heavy-lock --hold -- npx vitest run -u a.test.ts",
+                        "bash -c 'with-heavy-lock npx vitest run -u a.test.ts'",
+                        "bash -c 'ls' && npx vitest run -u a.test.ts"):
+            for runtime in ("claude", "codex"):
+                with self.subTest(command=command, runtime=runtime):
+                    result = run_hook(command, arguments=("--runtime", runtime))
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(self.NEXT, result.stderr)
+
+    def test_forms_that_keep_the_file_filter_are_not_refused(self):
+        for command in ("vitest run a.test.ts -u", "npx vitest run a.test.ts --update", "vitest run --update=true a.test.ts",
+                        "vitest run -u=true a.test.ts", "vitest run -u new a.test.ts", "vitest run -u --coverage a.test.ts",
+                        "pnpm exec vitest run a.test.ts -u 2>&1 | tail -8", "vitest run a.test.ts -u > out.log",
+                        "vitest run a.test.ts -u && git diff", "vitest run a.test.ts -u  # refresh\nls", "npx jest -u a.test.ts",
+                        "echo vitest run -u a.test.ts", "git commit -m 'vitest run -u a.test.ts'"):
+            with self.subTest(command=command):
+                self.assertNotIn(self.NEXT, run_hook(command, arguments=("--runtime", "claude")).stderr)
+
+
 class UnparseableCommand(unittest.TestCase):
     def test_light_command_with_unbalanced_quoting_is_allowed(self):
         for command in ('grep -n "could not parse .claude/hooks/serialize-heavy-ops.py',
