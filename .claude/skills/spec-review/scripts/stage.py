@@ -1044,8 +1044,7 @@ def report_prompt(run, plan, st, sp, a):
     universe = len(rd.all_critical_major(run, rd.expand_labels(run, synth["ok"]), scoped=True))
     n = summ["falsifierDispatched"]
     capped = rd.unfalsified_units(rd.load_units(run))
-    aside = " (falsifiers_max 0)" if capped else ""
-    fals_line = f"{n} dispatched over {universe} CRITICAL/MAJOR{aside} — {summ['refuted']} REFUTED, {n - summ['refuted']} SURVIVES."
+    fals_line = rd.falsifier_line(run, n, universe, summ["refuted"])
     manifest_labels = [e["label"] for e in P["run"]] + [s["label"] for s in P["skipped"]]
     skipped_labels = [s["label"] for s in P["skipped"]]
     st["manifestLabels"], st["skippedLabels"] = manifest_labels, skipped_labels

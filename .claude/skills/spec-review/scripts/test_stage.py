@@ -401,6 +401,49 @@ class FalsifierScopeTests(unittest.TestCase):
             rc, out = rcall("check-report", "--run", str(run), "--lanes", lanes, "--manifest", lanes, "--skipped", "")
             self.assertFalse(any("falsifier line" in e for e in out["errors"]), out["errors"])
 
+    def nothing_owed(self, tmp, tier, second_lane=True):
+        """A run whose only MAJOR is outside the tier's falsifier scope; returns it with the brief's falsifier line."""
+        run, _ = new_run(tmp, tier=tier)
+        lanes = ["edge-case-miner", "security-miner", "frontier-judge"]
+        envelope(run, "edge-case-miner", [("EC-1", "MAJOR")])
+        envelope(run, "security-miner", [("Sec-1", "MAJOR")] if second_lane else [])
+        envelope(run, "frontier-judge", [])
+        (run / "merged.raw.json").write_text(json.dumps([{"title": "one major", "seam": "a.ts", "members": ["EC-1", "Sec-1"] if second_lane else ["EC-1"]}]))
+        stage.save_state(run, {"synth": {"ok": lanes, "failed": []}, "lanes": [], "carried": []})
+        rc, out = scall("falsify-prep", "--run", str(run), "--spec", "s.md")
+        self.assertEqual((rc, out["falsifyArgs"]["batches"]), (0, []), out)
+        rc, chk = scall("falsify-check", "--run", str(run), "--spec", "s.md")
+        self.assertEqual(rc, 0, chk)
+        brief = Path(chk["reportArgs"]["briefPath"]).read_text()
+        [line] = [l.split("exactly: ", 1)[1] for l in brief.splitlines() if "The falsifier line is exactly: " in l]
+        return run, line
+
+    def wave_errors(self, run, line):
+        lanes = "edge-case-miner,security-miner,frontier-judge"
+        (run / "review-report.md").write_text(f"{line}\n[F-1] [MAJOR] EC-1 Sec-1 SURVIVES\n{lanes.replace(',', ' ')}\n" + "x" * 600)
+        _, out = rcall("check-report", "--run", str(run), "--lanes", lanes, "--manifest", lanes, "--skipped", "")
+        return out, [e for e in out["errors"] if "alsifier" in e]
+
+    def test_a_report_with_the_briefed_line_passes_when_no_falsifier_was_owed(self):
+        for tier, second_lane in (("critical", True), ("standard", False), ("light", False)):
+            with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
+                run, line = self.nothing_owed(tmp, tier, second_lane)
+                out, errors = self.wave_errors(run, line)
+                self.assertEqual(errors, [])
+                self.assertEqual("### Falsifier wave: " + out["falsifierLine"], line)
+
+    def test_check_report_refuses_a_skipped_falsifier_that_was_owed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, line = self.nothing_owed(tmp, "critical")
+            merged = json.loads((run / "merged.json").read_text())
+            for change in ({"lanes": ["edge-case-miner"]}, {"severity": "CRITICAL"}, {"severity": "CRITICAL", "stopSkipped": True}):
+                (run / "merged.json").write_text(json.dumps({"units": [{**merged["units"][0], **change}]}))
+                self.assertTrue(any("F-1" in e and "owed" in e for e in self.wave_errors(run, line)[1]), change)
+            (run / "merged.json").write_text(json.dumps({"units": [{**merged["units"][0], "falsify": True}]}))
+            self.assertTrue(self.wave_errors(run, line)[1], "a unit planned for the falsifier has no verdict")
+            (run / "merged.json").write_text(json.dumps({"units": [{**merged["units"][0], "capSkipped": True}]}))
+            self.assertTrue(any("declares (0 owed)" in e for e in self.wave_errors(run, line)[1]), "a capped run owed a verdict")
+
     def test_standard_stays_critical_only_and_hotfix_all(self):
         self.assertEqual({t: v["budget"]["falsifier"] for t, v in MANIFEST["tiers"].items()},
                          {"critical": "uncorroborated", "standard": "critical", "light": "off", "hotfix": "all"})

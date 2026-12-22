@@ -821,6 +821,22 @@ def unfalsified_units(units):
     return sorted((u for u in units or [] if u.get("capSkipped")), key=lambda u: -SEV_RANK[u["severity"]])
 
 
+def owed_unfalsified(run, labels):
+    """Ids of units the tier's falsifier scope covers that no falsifier was planned for, with no recorded
+    reason: the cap, or the spend stop (which never exempts a CRITICAL)."""
+    mode = falsifier_mode(run)
+    fresh = {f["id"] for f in all_critical_major(run, labels, scoped=True)}
+    return [u["id"] for u in load_units(run) or []
+            if not u.get("falsify", True) and unit_falsify(u, mode) and not fresh.isdisjoint(u["members"])
+            and not u.get("capSkipped") and not (u.get("stopSkipped") and u["severity"] != "CRITICAL")]
+
+
+def falsifier_line(run, dispatched, universe, refuted):
+    """The text after '### Falsifier wave: ', with the aside that says why nothing was dispatched."""
+    aside = " (falsifiers_max 0)" if unfalsified_units(load_units(run)) else " (0 owed)" if universe and not dispatched else ""
+    return f"{dispatched} dispatched over {universe} CRITICAL/MAJOR{aside} — {refuted} REFUTED, {dispatched - refuted} SURVIVES."
+
+
 def _one_line(title):
     """A unit title as it can sit in a report line or table cell."""
     return " ".join(str(title).replace("|", "/").split())
@@ -1079,7 +1095,12 @@ def cmd_check_report(a):
     n, m = len(verdicts), len(universe)
     line = f"{n} dispatched over {m} CRITICAL/MAJOR"
     if not re.search(re.escape(line) + r"[^\n]*?\b" + str(refuted) + r"\s+REFUTED,\s*" + str(n - refuted) + r"\s+SURVIVES", text, re.I):
-        errors.append(f"falsifier line must read '{line} — {refuted} REFUTED, {n - refuted} SURVIVES.'")
+        errors.append(f"falsifier line must read '{falsifier_line(run, n, m, refuted)}'")
+    if "(0 owed)" in text and "(0 owed)" not in falsifier_line(run, n, m, refuted):
+        errors.append("falsifier line declares (0 owed) but the run owed falsifier verdicts")
+    owed = owed_unfalsified(run, labels)
+    if owed:
+        errors.append(f"falsifier owed but never planned for {', '.join(owed)} (scope {falsifier_mode(run)}): run falsify-prep again")
     capped = unfalsified_units(load_units(run))
     if "(falsifiers_max 0)" in text and (read_json(run / "plan.json") or {}).get("budget", {}).get("falsifiersMax") != 0:
         errors.append("falsifier line declares (falsifiers_max 0) but the run's plan has no such cap")
@@ -1087,7 +1108,7 @@ def cmd_check_report(a):
     miss = [i for i, v in verdicts.items() if v == "MISSING"]
     if miss:
         errors.append(f"falsifier verdict files missing for {miss}")
-    return emit({"ok": not errors, "errors": errors, "falsifierLine": f"{n} dispatched over {m} CRITICAL/MAJOR — {refuted} REFUTED, {n - refuted} SURVIVES."}, not errors)
+    return emit({"ok": not errors, "errors": errors, "falsifierLine": falsifier_line(run, n, m, refuted)}, not errors)
 
 
 # --------------------------------------------------------------------------

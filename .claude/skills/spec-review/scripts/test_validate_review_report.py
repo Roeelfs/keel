@@ -352,6 +352,21 @@ class CompletionRuleTests(unittest.TestCase):
         self.assertIsNotNone(vrr.section_block(template.read_text(encoding="utf-8"), "Primitive map"))
 
 
+class ChangesAppliedTests(unittest.TestCase):
+    FINDINGS = ("### Security Findings (from Security Miner)\n| Sec-ID | Violation | Severity |\n|---|---|---|\n"
+                "| Sec-2 | staging not named | MINOR |\n| Sec-3 | open endpoint | MAJOR |\n\n")
+    CHANGES = ("### Changes Applied\n| Round-1 topic | Round-1 severity | Result | Where |\n|---|---|---|---|\n"
+               "| Staging missing from the pre-reads | MAJOR | Fixed | Sec-2 |\n| Open endpoint | CRITICAL | Fixed | Sec-3 |\n\n")
+
+    def test_a_round_1_severity_is_never_read_as_the_severity_of_a_round_2_id(self):
+        for text in (self.FINDINGS + self.CHANGES, self.CHANGES + self.FINDINGS):
+            self.assertEqual(vrr.find_critical_major_ids(text), {"Sec-3": "MAJOR"})
+
+    def test_a_real_major_still_needs_a_verdict_beside_a_changes_applied_row(self):
+        [missing] = [f for f in vrr.validate(self.FINDINGS + self.CHANGES)[1] if "with no verdict" in f]
+        self.assertTrue(missing.endswith(": Sec-3"), missing)
+
+
 class FalsifierCapTests(unittest.TestCase):
     def failures(self, aside):
         line = f"### Falsifier wave: 0 dispatched over 3 CRITICAL/MAJOR{aside} — 0 REFUTED, 0 SURVIVES.\n"
@@ -360,6 +375,10 @@ class FalsifierCapTests(unittest.TestCase):
     def test_zero_dispatch_passes_only_when_the_line_declares_the_cap(self):
         self.assertEqual(self.failures(" (falsifiers_max 0)"), [])
         self.assertTrue(self.failures(""))
+
+    def test_zero_dispatch_passes_when_the_line_declares_nothing_was_owed(self):
+        self.assertEqual(self.failures(" (0 owed)"), [])
+        self.assertTrue(self.failures(" (2 corroborated)"))
 
     def test_unfalsified_is_a_verdict_that_still_counts_as_surviving(self):
         self.assertTrue(vrr.id_has_verdict_elsewhere("F-1", "[F-1] [CRITICAL] UNFALSIFIED"))

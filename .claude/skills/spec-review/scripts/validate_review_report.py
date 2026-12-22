@@ -41,10 +41,12 @@ SEVERITY_CELL_RE = re.compile(r"^(CRITICAL|MAJOR|MINOR)$", re.IGNORECASE)
 
 def find_critical_major_ids(text):
     """Return {family_id_string: severity} for every EC-/Sec-/Obs-/LE-/F- row
-    that carries an exact CRITICAL or MAJOR severity somewhere in its row."""
+    that carries an exact CRITICAL or MAJOR severity somewhere in its row. A Changes Applied row is no
+    finding: it pairs an earlier round's severity with this round's ids."""
     out = {}
+    changes = section_block(text, "Changes Applied")
 
-    for line in text.splitlines():
+    for line in (text.replace(changes, "\n", 1) if changes else text).splitlines():
         if not line.strip().startswith("|"):
             continue
         ids_in_row = TABLE_ROW_ID_RE.findall(line)
@@ -414,8 +416,9 @@ def validate(text, final=False):
         n = m_val = None
     else:
         n, m_val = int(m.group("n")), int(m.group("m"))
-        # An admission's falsifier cap of 0 is declared on the line itself; check-report verifies it against the plan.
-        if n == 0 and m_val > 0 and "(falsifiers_max 0)" not in m.group(0):
+        # A falsifier cap of 0, or a wave that owed no unit, is declared on the line itself; check-report verifies
+        # it against the plan and the merged units.
+        if n == 0 and m_val > 0 and not any(aside in m.group(0) for aside in ("(falsifiers_max 0)", "(0 owed)")):
             failures.append(
                 f"Falsifier wave dispatched N=0 while M={m_val} CRITICAL/MAJOR "
                 "findings exist -- the wave was skipped (the synthesize stage "
