@@ -28,6 +28,14 @@ call on the machine, so wiring one is a deliberate act (read it, link it, regist
 `session-start.sh`, `session-end.sh`, `heartbeat-reaper.sh` and `serialize-heavy-ops.sh`
 are starter hooks for a new machine; nothing here requires them.
 
+## One process for the Bash guards
+
+`bash-guards.py` runs every PreToolUse(Bash) guard from one process and gives the merged answer. It owns no
+rule: each guard file stays the owner of its own. The machine-only table `~/.claude/hooks/bash-guards.json`
+names the guards and, for each, a shortcut that is pinned to the guard's exact text. After editing a guard,
+run `bash-guards.py --stale`: a listed guard still runs in full, but as a slow separate process until its
+shortcut is re-checked and re-pinned.
+
 ## Before changing a hook
 
 A hook can block a tool call. Replay it against the **actual transcripts** that motivated

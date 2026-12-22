@@ -23,6 +23,7 @@ GOVERNOR_MODULES = tuple(
 RUNTIME_FILES = ("with-heavy-lock", "heavy_resources.py", "heavy_runner.py", "heavy_node.cjs",
                   "heavy_child.py", "queue_wait.py", "keel_test_tmpdir.py", *GOVERNOR_MODULES)
 RESOURCE_SCRIPT = "serialize-heavy-ops.py"
+DISPATCHER = "bash-guards.py"  # runs the resource guard with every other Bash guard, in one process
 LAUNCHER = "with-heavy-lock"
 
 def load_json(path, default):
@@ -71,6 +72,12 @@ def applicable_resource_handlers(groups):
         for handler in group.get("hooks", []) if isinstance(group.get("hooks"), list) else []:
             if resource_handler(handler): yield group, handler
 
+def dispatched(groups):
+    """True when Claude's Bash guards run through the dispatcher: registering the resource guard too would run it twice."""
+    return any(DISPATCHER in str(handler.get("command", "")) for group in groups
+               if isinstance(group, dict) and matcher_applies_to_bash(group.get("matcher"))
+               for handler in group.get("hooks") or [] if isinstance(handler, dict))
+
 def mutate_codex(config, command, rewrite=False):
     hooks = config.setdefault("hooks", {})
     if not isinstance(hooks, dict): raise ValueError("Codex hooks must be an object")
@@ -91,6 +98,7 @@ def mutate_claude(config, command):
     if not isinstance(hooks, dict): raise ValueError("Claude hooks must be an object")
     groups = hooks.setdefault("PreToolUse", [])
     if not isinstance(groups, list): raise ValueError("Claude hooks.PreToolUse must be an array")
+    if dispatched(groups): return False
     existing = next(applicable_resource_handlers(groups), None)
     if existing:
         _, handler = existing

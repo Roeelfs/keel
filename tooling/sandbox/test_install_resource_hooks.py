@@ -70,6 +70,14 @@ class InstallerTests(unittest.TestCase):
             self.assertIn('resource-hook', handlers[0]['command'])
             self.assertTrue(handlers[1]['command'].startswith('echo'))
 
+    def test_a_dispatcher_registration_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp); path = home / ".claude" / "settings.json"
+            self.write_json(home / ".codex" / "hooks.json", {"hooks": {}})
+            self.write_json(path, {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 bash-guards.py"}]}]}})
+            before = path.read_bytes()
+            self.assertFalse(installer.install(home, True)["claude_changed"]); self.assertEqual(path.read_bytes(), before)
+
     def test_missing_executable_mode_is_reported_and_repaired(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
