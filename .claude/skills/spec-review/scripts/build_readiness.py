@@ -2,7 +2,7 @@
 """Build readiness: the executable implementation review that runs before any build dispatch.
 
 Usage:
-    python3 build_readiness.py <spec.md> [--root <repo root>]
+    python3 build_readiness.py <spec.md> [--root <repo root>] [--ship <name>]
 
 Reads the `## Build readiness` section of the spec, else of its `<spec-without-.md>.review.md`:
 
@@ -29,6 +29,12 @@ Environment need is `missing` (Lifetimes and Environment accept a `none: <why>` 
 table); Order puts the end-to-end path first.
 Exit 0 prints `[]`. Exit 1 prints a JSON list of blockers, each `{check, problem, next}`; `next` is
 the command or step that clears it.
+
+The three tables may carry a `Ship` column (comma-separated ship names; empty, `-` or `all` means every
+ship). `--ship X` skips the rows assigned only to other ships and checks everything else. Ship names come
+from the spec's `## Ships` table, else from the Ship columns. An unknown `--ship`, a row naming an unknown
+ship, and a ship with no Gate walk row left are blockers. The output is then one JSON object:
+`{ship, checked: {<table>: <rows>}, skipped: [{table, row, ship}], blockers}`.
 """
 import argparse
 import json
@@ -36,6 +42,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+import ship_plan
 
 LAST_RUN_RE = re.compile(r"^Last run:\s*(\d{4}-\d{2}-\d{2})\s+(pass|fail)\b(.*)$", re.MULTILINE | re.IGNORECASE)
 REFUSAL_RE = re.compile(r"first refusal:\s*(\S.*)", re.IGNORECASE)
@@ -73,6 +81,24 @@ def rows(body):
     lines = [l.strip() for l in body.splitlines() if l.strip().startswith("|")]
     cells = [[c.strip().strip("*`").strip() for c in l.strip("|").split("|")] for l in lines]
     return [c for c in cells if not all(re.fullmatch(r":?-{3,}:?", x) for x in c if x)]
+
+
+def ship_names(head, row):
+    """Lower-cased ship names in a row's Ship cell; empty means the row applies to every ship."""
+    i = next((i for i, h in enumerate(head) if h.lower() == "ship"), None)
+    cell = row[i].lower() if i is not None and i < len(row) else ""
+    names = {n.strip().strip("*`").strip() for n in cell.split(",")} - {""}
+    return set() if names <= {"-", "—", "all"} or "all" in names else names
+
+
+def known_ships(spec_text, body):
+    """Lower-cased names from the spec's `## Ships` table, else every name the Ship columns use."""
+    _, ships = ship_plan.section(spec_text, "Ships")
+    planned = {r["ship"].lower() for r in ship_plan.table(ships)[1]} - {"", "defer"} if ships else set()
+    if planned:
+        return planned
+    tables = [rows(subsection(body, t[0]) or "") for t in TABLES]
+    return {n for table in tables for row in table[1:] for n in ship_names(table[0], row)}
 
 
 def acceptance_paths(value):
@@ -116,7 +142,7 @@ def check_last_run(body):
     return []
 
 
-def check_table(body, title, key, allowed, bad, none_ok):
+def check_table(body, title, key, allowed, bad, none_ok, scope=None):
     sub = subsection(body, title)
     if sub is None:
         return [blocker(title.lower(), f"no `### {title}` subsection",
@@ -133,8 +159,20 @@ def check_table(body, title, key, allowed, bad, none_ok):
         return [blocker(title.lower(), f"`### {title}` table has no Status column",
                         f"add a Status column ({'|'.join(allowed)})")]
     out = []
+    if scope:
+        scope["checked"][title] = 0
     for row in table[1:]:
         name = row[0] if row else "?"
+        if scope:
+            ships = ship_names(table[0], row)
+            unknown = sorted(ships - scope["known"])
+            if unknown:
+                out.append(blocker(title.lower(), f"{key} `{name}` names unknown ship `{', '.join(unknown)}`",
+                                   f"use a ship name from: {', '.join(sorted(scope['known']))}"))
+            elif ships and scope["ship"].lower() not in ships:
+                scope["skipped"].append({"table": title, "row": name, "ship": ", ".join(sorted(ships))})
+                continue
+            scope["checked"][title] += 1
         value = row[status].lower() if status < len(row) else ""
         if value not in allowed:
             out.append(blocker(title.lower(), f"{key} `{name}` has status `{value or 'empty'}`",
@@ -146,6 +184,9 @@ def check_table(body, title, key, allowed, bad, none_ok):
             out.append(blocker(title.lower(), f"{key} `{name}` is `{bad}`", nxt))
     if len(table) == 1:
         out.append(blocker(title.lower(), f"`### {title}` has a header and no rows", f"fill the `### {title}` table"))
+    elif scope and not none_ok and not scope["checked"][title]:
+        out.append(blocker(title.lower(), f"`### {title}` has no row for ship `{scope['ship']}`: nothing was checked",
+                           f"add the guard sites on this ship's path to `### {title}`"))
     return out
 
 
@@ -157,15 +198,28 @@ def check_order(body):
     return []
 
 
-def check(text, root):
+def check(text, root, scope=None):
     body = readiness_section(text)
     if body is None:
         return [blocker("section", "no `## Build readiness` section in the spec or its .review.md",
                         "add `## Build readiness` (format: reference.md#build-readiness-the-executable-implementation-review)")]
     out = check_acceptance(body, root) + check_last_run(body)
     for args in TABLES:
-        out += check_table(body, *args)
+        out += check_table(body, *args, scope=scope)
     return out + check_order(body)
+
+
+def check_ship(text, spec_text, root, ship):
+    """check() for one ship, with the receipt of what was checked and what was skipped."""
+    known = known_ships(spec_text, readiness_section(text) or "")
+    scope = {"ship": ship.strip(), "known": known, "checked": {}, "skipped": []}
+    if scope["ship"].lower() in known:
+        blockers = check(text, root, scope)
+    else:
+        blockers = [blocker("ship", f"unknown ship `{ship}`",
+                            f"pass one of: {', '.join(sorted(known))}" if known else
+                            "name the ships in the spec's `## Ships` table or a Ship column, or drop --ship")]
+    return {"ship": scope["ship"], "checked": scope["checked"], "skipped": scope["skipped"], "blockers": blockers}
 
 
 def default_root(spec):
@@ -190,12 +244,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("spec")
     ap.add_argument("--root")
+    ap.add_argument("--ship")
     a = ap.parse_args(argv)
     spec = Path(a.spec).resolve()
     if not spec.is_file():
         print(json.dumps([blocker("spec", f"{spec} is not a file", "pass the spec path")], indent=2))
         return 1
     root = Path(a.root).resolve() if a.root else default_root(spec)
+    if a.ship is not None:
+        result = check_ship(source_text(spec), spec.read_text(), root, a.ship)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 1 if result["blockers"] else 0
     blockers = check(source_text(spec), root)
     print(json.dumps(blockers, indent=2, ensure_ascii=False))
     return 1 if blockers else 0

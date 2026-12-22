@@ -43,7 +43,7 @@ The review runs as Workflow stages of one script, `scripts/spec-review.workflow.
 
 **Step 9. Commit.** `python3 $S/validate_review_report.py --final <spec>.review.md` must pass. `git add <spec> <spec>.review.md`, then `git commit -F <msgfile> --trailer "Session-Id: $CLAUDE_SESSION_ID"` with a message like `docs(<scope>): spec review fixes, <N> issues from the multi-lane pipeline`. Then report the outcome (explain first). Optional follow-ups (alignment investigation, visualization; off by default): [`reference.md`](reference.md).
 
-**Step 9b. Build readiness.** Before any build dispatch, `python3 $S/build_readiness.py <spec>` must exit 0: it reads `## Build readiness` (acceptance path, last run, gate walk, lifetimes, environment, order) and prints each blocker with its `next:` step ([`reference.md`](reference.md#build-readiness-the-executable-implementation-review)).
+**Step 9b. Build readiness.** Before any build dispatch, `python3 $S/build_readiness.py <spec>` (one ship of several: add `--ship <name>`, which skips rows owned only by other ships) must exit 0: it reads `## Build readiness` (acceptance path, last run, gate walk, lifetimes, environment, order) and prints each blocker with its `next:` step ([`reference.md`](reference.md#build-readiness-the-executable-implementation-review)).
 
 ## Args contract
 

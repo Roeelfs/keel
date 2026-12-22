@@ -60,7 +60,8 @@ MANIFEST = run_dir.load_manifest()
 # live in reference.md.
 # 2026-12-22: 17850 -> 18550. "Talking to the founder" (every report or question opens by explaining the spec) is a
 # main-loop duty at Steps 1b, 3, 5, 5c and 9, so the rule and its markers cannot live elsewhere.
-MAX_SKILL_BYTES = 18550
+# 2026-12-22: 18550 -> 18650. Step 9b names `--ship`: which ship is being dispatched is a main-loop fact.
+MAX_SKILL_BYTES = 18650
 
 # Lanes that are gated supplements / substitutes, not part of the "15 reviewers".
 SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "dependency-currency", "fable-frontier-judge"}
@@ -375,6 +376,11 @@ class SkillMdTests(unittest.TestCase):
         import stage
         for text in (stage.WHY_REQUIRED, stage.hard_note(["adr"])):
             self.assertIn(stage.EXPLAIN_FIRST, text)
+
+    def test_build_readiness_per_ship_is_documented(self):
+        [step] = [l for l in SKILL.splitlines() if l.startswith("**Step 9b.")]
+        self.assertIn("--ship <name>", step)
+        self.assertIn("--ship <name>", (SKILL_DIR / "reference.md").read_text())
 
     def test_skill_byte_ratchet(self):
         size = len(SKILL.encode("utf-8"))

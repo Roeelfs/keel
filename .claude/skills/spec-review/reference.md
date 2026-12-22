@@ -501,4 +501,6 @@ No build dispatch until `python3 <skill-dir>/scripts/build_readiness.py <spec> [
 - `### Environment` table `| Need | Status |`: flags, fixtures and credentials, `present|missing`; any missing blocks (or `none: <why>`).
 - `Order:` confirms the end-to-end path (walking skeleton) is built first.
 
-Exit 0 prints `[]`; non-zero prints a JSON list of blockers, each with a `next:` command, so a block names its unblock step. It is a script, not another LLM read.
+**One ship of several: `--ship <name>`.** The three tables may carry a `Ship` column: comma-separated ship names, or empty, `-` or `all` for every ship. With the flag, a row assigned only to other ships is skipped; every other row, the Acceptance path, Last run and Order are still checked. Names come from the spec's `## Ships` table, else from the Ship columns. These block: an unknown `--ship`, a row naming an unknown ship, and a ship with no Gate walk row left (nothing was checked). The output becomes `{ship, checked, skipped, blockers}`: rows checked per table, and each skipped row with the ship that owns it. Without the flag the whole spec is judged, as before.
+
+Exit 0 prints `[]` (with `--ship`, an empty `blockers`); non-zero prints a JSON list of blockers, each with a `next:` command, so a block names its unblock step. It is a script, not another LLM read.

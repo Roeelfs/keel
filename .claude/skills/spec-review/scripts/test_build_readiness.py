@@ -39,6 +39,22 @@ Order: the end-to-end path (walking skeleton) is built first, then hardening
 """
 
 
+SHIPS = """\
+## Ships
+| Ship | Scope items | Files and contracts | blockedBy | Dependency |
+|---|---|---|---|---|
+| 1 schema | 1 | `db/a.sql` | - | none |
+| 2 caller | 2 | `src/b.py` | 1 schema | contract |
+| 3 polish | 3 | `src/c.py` | - | none |
+
+"""
+SCOPED = (READY.replace("| Site | Guard | Status |\n|---|---|---|", "| Site | Guard | Ship | Status |\n|---|---|---|---|")
+          .replace("| claim ref present | fail |", "| claim ref present | 1 schema | fail |")
+          .replace("| grant approved | pass |", "| grant approved | 2 caller | unknown |")
+          .replace("| Need | Status |\n|---|---|", "| Need | Ship | Status |\n|---|---|---|")
+          .replace("| INSTALL_FLAG on the test org | present |", "| INSTALL_FLAG on the test org | 1 schema, 2 caller | present |\n| shared login | - | present |"))
+
+
 def checks(text, root):
     return [b["check"] for b in br.check(text, root)]
 
@@ -96,6 +112,54 @@ class BuildReadinessTests(unittest.TestCase):
     def test_order_must_put_end_to_end_first(self):
         text = READY.replace("the end-to-end path (walking skeleton) is built first, then hardening", "schema first")
         self.assertEqual(checks(text, self.root), ["order"])
+
+    def ship(self, ship, text=SCOPED, spec=SHIPS + SCOPED):
+        return br.check_ship(text, spec, self.root, ship)
+
+    def test_ship_skips_only_rows_owned_by_other_ships_and_says_so(self):
+        out = self.ship("1 schema")
+        self.assertEqual(out["blockers"], [], "the unknown gate belongs to ship 2")
+        self.assertEqual(out["skipped"], [{"table": "Gate walk", "row": "src/grant.py:12", "ship": "2 caller"}])
+        self.assertEqual(out["checked"], {"Gate walk": 1, "Lifetimes": 1, "Environment": 2})
+        self.assertEqual([b["check"] for b in self.ship("2 CALLER")["blockers"]], ["gate walk"])
+
+    def test_a_row_with_no_ship_applies_to_every_ship(self):
+        for cell in ("-", "", "all", "all, 2 caller"):
+            text = SCOPED.replace("| 2 caller | unknown |", f"| {cell} | unknown |")
+            self.assertEqual([b["check"] for b in self.ship("1 schema", text)["blockers"]], ["gate walk"], cell)
+        text = SCOPED.replace("| ok |", "| conflict |")
+        self.assertEqual([b["check"] for b in self.ship("1 schema", text)["blockers"]], ["lifetimes"], "no Ship column")
+
+    def test_an_unknown_ship_is_an_error(self):
+        for bad in ("9", "", "defer"):
+            out = self.ship(bad)
+            self.assertEqual(([b["check"] for b in out["blockers"]], out["checked"]), (["ship"], {}), bad)
+        self.assertEqual([b["check"] for b in self.ship("1", READY, READY)["blockers"]], ["ship"], "the spec names no ships")
+        typo = SCOPED.replace("| 2 caller | unknown |", "| 2 calller | unknown |")
+        self.assertTrue(any("unknown ship `2 calller`" in b["problem"] for b in self.ship("1 schema", typo)["blockers"]))
+        self.assertEqual(self.ship("1 schema", SCOPED, SCOPED)["blockers"], [], "with no Ships table the Ship columns name the ships")
+
+    def test_a_ship_with_nothing_to_check_is_not_ready(self):
+        out = self.ship("3 polish")
+        self.assertEqual([b["check"] for b in out["blockers"]], ["gate walk"])
+        self.assertIn("nothing was checked", out["blockers"][0]["problem"])
+        self.assertEqual(out["checked"]["Gate walk"], 0)
+
+    def test_a_ship_still_needs_the_acceptance_path_and_a_last_run(self):
+        for old, new, name in (("Acceptance:", "Accept:", "acceptance"), ("Last run:", "Ran:", "last-run")):
+            self.assertEqual([b["check"] for b in self.ship("1 schema", SCOPED.replace(old, new))["blockers"]], [name])
+
+    def test_without_the_flag_a_ship_column_changes_nothing(self):
+        self.assertEqual(checks(SCOPED, self.root), ["gate walk"])
+
+    def test_cli_ship_reads_the_ships_table_from_the_spec_and_prints_the_receipt(self):
+        spec = self.root / "spec.md"
+        spec.write_text("# Spec\n" + SHIPS)
+        (self.root / "spec.review.md").write_text(SCOPED)
+        for ship, rc in (("1 schema", 0), ("2 caller", 1), ("9", 1)):
+            out = subprocess.run([sys.executable, str(SCRIPT), str(spec), "--root", str(self.root), "--ship", ship],
+                                 capture_output=True, text=True)
+            self.assertEqual((out.returncode, set(json.loads(out.stdout))), (rc, {"ship", "checked", "skipped", "blockers"}), out.stderr)
 
     def test_cli_reads_the_review_file_and_exits_on_readiness(self):
         spec = self.root / "spec.md"
