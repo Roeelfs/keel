@@ -35,6 +35,9 @@ rule: each guard file stays the owner of its own. The machine-only table `~/.cla
 names the guards and, for each, a shortcut that is pinned to the guard's exact text. After editing a guard,
 run `bash-guards.py --stale`: a listed guard still runs in full, but as a slow separate process until its
 shortcut is re-checked and re-pinned.
+The registration names every guard (`--expect a.sh,b.py`), and a table that lacks one is refused. A parse error
+in `bash-guards.py`, or a broken table, denies every Bash call on the machine: edit it in a worktree and run
+`test_bash_guards.py` before it reaches the linked clone.
 
 ## Before changing a hook
 

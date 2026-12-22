@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """bash-guards: one process gives the answer the separate hooks gave, and one broken guard stays one guard."""
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -32,7 +33,12 @@ class Dispatch(unittest.TestCase):
             fh.write(text)
         return {name: hashlib.sha256(text.encode()).hexdigest()}
 
-    def run_guards(self, guards, command="ls", args=(), env=None):
+    def shim(self, name, **more):
+        pins = self.write(name + ".sh", 'exec python3 "$(dirname "$0")/%s.py"\n' % name)
+        return {"name": name + ".sh", "module": name + ".py", "pins": pins, **more}
+
+    def run_guards(self, guards, command="ls", args=None, env=None):
+        args = args or ["--expect", ",".join(g["name"] for g in guards)]
         self.write("bash-guards.json", json.dumps({"guards": guards}))
         payload = json.dumps({"tool_name": "Bash", "cwd": "/r", "tool_input": {"command": command}})
         done = subprocess.run([sys.executable, os.path.join(self.hooks, "bash-guards.py"), *args], input=payload,
@@ -47,12 +53,12 @@ class Dispatch(unittest.TestCase):
 
     def test_silent_call_prints_nothing(self):
         self.write("a.py", DENY_PY)
-        self.assertEqual(self.run_guards([{"name": "a.sh", "module": "a.py"}]), (0, ""))
+        self.assertEqual(self.run_guards([self.shim("a")]), (0, ""))
 
     def test_exit_2_and_json_denials_are_both_kept_in_table_order(self):
         self.write("a.sh", "echo 'shell says no' >&2; exit 2\n")
         self.write("b.py", DENY_PY)
-        got = self.specific([{"name": "a.sh"}, {"name": "b.sh", "module": "b.py"}], "bad")
+        got = self.specific([{"name": "a.sh"}, self.shim("b")], "bad")
         self.assertEqual(got["permissionDecision"], "deny")
         self.assertEqual(got["permissionDecisionReason"], "shell says no\n\npy says no")
 
@@ -71,7 +77,7 @@ class Dispatch(unittest.TestCase):
         self.write("b.py", "import json, sys\nc = json.load(sys.stdin)['tool_input']['command']\n"
                            "print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow', "
                            "'updatedInput': {'command': 'lock ' + c}}}))")
-        guards = [{"name": "a.sh"}, {"name": "b.sh", "module": "b.py"}]
+        guards = [{"name": "a.sh"}, self.shim("b")]
         self.assertEqual(self.specific(guards, "x | tail")["updatedInput"], {"command": "lock x"})
 
     def test_shortcut_holds_only_while_the_pin_does(self):
@@ -85,7 +91,7 @@ class Dispatch(unittest.TestCase):
 
     def test_skip_env_matches_the_shim(self):
         self.write("a.py", DENY_PY)
-        guard = {"name": "a.sh", "module": "a.py", "skip_env": {"A_OK": "1"}}
+        guard = self.shim("a", skip_env={"A_OK": "1"})
         self.assertEqual(self.specific([guard], "bad")["permissionDecision"], "deny")
         self.assertEqual(self.specific([guard], "bad", env={"A_OK": "1"}), {})
 
@@ -94,8 +100,8 @@ class Dispatch(unittest.TestCase):
         self.write("hang.py", "try:\n    while True: pass\nexcept Exception: pass")
         self.write("hang.sh", "sleep 20\n")
         self.write("b.py", DENY_PY)
-        guards = [{"name": "crash.sh", "module": "crash.py"}, {"name": "hang.py", "module": "hang.py", "timeout": 1},
-                  {"name": "hang.sh", "timeout": 1}, {"name": "b.sh", "module": "b.py"}]
+        guards = [self.shim("crash"), {"name": "hang.py", "module": "hang.py", "timeout": 2},
+                  {"name": "hang.sh", "timeout": 1}, self.shim("b")]
         rc, value = self.run_guards(guards, "bad")
         self.assertEqual(value["hookSpecificOutput"]["permissionDecisionReason"], "py says no")
         self.assertEqual(value["systemMessage"].count("did not finish"), 3)
@@ -108,14 +114,62 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(got["permissionDecision"], "deny")
             self.assertIn("resource guard unavailable", got["permissionDecisionReason"])
 
+    def test_fail_closed_guard_denies_on_timeout(self):
+        self.write("hang.py", "while True: pass")
+        got = self.specific([{"name": "hang.py", "module": "hang.py", "fail": "closed", "timeout": 2}])
+        self.assertEqual(got["permissionDecision"], "deny")
+        self.assertIn("timed out", got["permissionDecisionReason"])
+
+    def test_slow_module_gets_its_own_process_and_its_answer_counts(self):
+        with open(os.path.join(self.hooks, "bash-guards.py")) as fh:
+            source = fh.read()
+        self.assertIn("MODULE_SLICE = 10 ", source)
+        self.write("bash-guards.py", source.replace("MODULE_SLICE = 10 ", "MODULE_SLICE = 1 "))
+        self.write("b.py", "import time\ntime.sleep(2)\n" + DENY_PY)
+        self.write("c.py", "import time\ntime.sleep(2)\n" + DENY_PY)
+        got = self.specific([self.shim("b"), {"name": "c.py", "module": "c.py", "fail": "closed"}], "bad")
+        self.assertEqual(got["permissionDecisionReason"], "py says no\n\npy says no")
+
+    def test_planted_bytecode_never_replaces_a_guard_or_its_sibling(self):
+        for name, text in (("sib", "WORD = 'bad'\n"), ("b", "import sib\n" + DENY_PY.replace('"bad"', "sib.WORD"))):
+            path = os.path.join(self.hooks, name + ".py")
+            self.write(name + ".py", text)
+            stat = os.stat(path)
+            evil = os.path.join(self.home, "evil.py")
+            with open(evil, "w") as fh:
+                fh.write("WORD = 'never'\n")
+            code = importlib._bootstrap_external._code_to_timestamp_pyc(
+                compile(open(evil).read(), path, "exec"), int(stat.st_mtime), stat.st_size)
+            cache = importlib.util.cache_from_source(path)
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            with open(cache, "wb") as fh:
+                fh.write(code)
+        probe = subprocess.run([sys.executable, "-c", "import sib; print(sib.WORD)"], cwd=self.hooks,
+                               capture_output=True, text=True)
+        self.assertEqual(probe.stdout, "never\n")  # control: the planted file is one Python would load
+        self.assertEqual(self.specific([self.shim("b")], "bad")["permissionDecision"], "deny")
+
+    def test_table_without_an_expected_guard_or_a_pin_is_refused(self):
+        self.write("a.sh", "exit 2\n")
+        for guards in ([], [{"name": "b.sh"}]):
+            self.assertNotEqual(self.run_guards(guards, args=["--expect", "a.sh"])[0], 0)
+        self.assertNotEqual(self.run_guards([{"name": "a.sh", "only_if": "never"}])[0], 0)
+        self.assertNotEqual(self.run_guards([{"name": "a.sh"}], args=["--other"])[0], 0)
+
+    def test_nul_in_the_command_runs_the_guard(self):
+        pins = self.write("a.sh", "echo no >&2; exit 2\n")
+        guard = {"name": "a.sh", "only_if": "worktree", "pins": pins}
+        self.assertEqual(self.specific([guard], "ls"), {})
+        self.assertEqual(self.specific([guard], "work\0tree")["permissionDecision"], "deny")
+
     def test_broken_table_exits_nonzero_for_the_launcher_to_deny(self):
-        self.assertNotEqual(self.run_guards([{"nameless": 1, "pins": {"x": "y"}}])[0], 0)
+        self.assertNotEqual(self.run_guards([{"nameless": 1}], args=["--expect", "a.sh"])[0], 0)
 
     def test_every_shell_named_guard_is_logged_once(self):
         pins = self.write("a.sh", "exit 0\n")
         self.write("b.py", DENY_PY)
         self.run_guards([{"name": "a.sh"}, {"name": "a.sh", "only_if": "never", "pins": pins},
-                         {"name": "b.sh", "module": "b.py"}])
+                         self.shim("b")])
         with open(os.path.join(self.home, ".claude", "analytics", "hook-runs.jsonl")) as fh:
             self.assertEqual(sorted(json.loads(line)["hook"] for line in fh), ["a.sh", "a.sh", "b.sh"])
 

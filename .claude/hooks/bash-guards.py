@@ -14,14 +14,18 @@ WHAT IT DOES NOT DO: own a rule. Each guard file stays the only owner of its rul
   only_if   a regex over the command (`cwd_if`: over /cwd/); no match means the guard has nothing to say
   pins      {file: sha256}: the exact guard text `module`/`skip_env`/`only_if`/`cwd_if` were derived from
   timeout   seconds, as a hook registration has
-  fail      "closed": a crash or a bad exit denies the call (the resource guard's launcher contract)
+  fail      "closed": a crash, a bad exit or a timeout denies the call (the resource guard's contract)
+
+The registration names the guards it stands for: `bash-guards.py --expect a.sh,b.py`. A table that lacks one of
+them is refused, so an emptied or shortened table cannot turn a guard off.
 
 PINS ARE THE SAFETY RULE. A shortcut holds only while every pinned file still has its pinned hash. Edit a
 guard and it runs the old way, `bash _run.sh <name>`, until the shortcut is re-checked and re-pinned
 (`bash-guards.py --stale` lists them). A stale pin costs speed, never coverage.
 
-FAILURE: one guard's crash or timeout is that guard's alone, with the outcome it had as a separate hook. A
-failure of this file or its table exits non-zero, which the registered launcher turns into a deny.
+FAILURE: one guard's crash or timeout is that guard's alone. A Python guard that is slow here is moved to its
+own process, with the time a separate hook has. A failure of this file or its table exits non-zero, which the
+registered launcher turns into a deny of EVERY Bash call: test an edit here before it reaches the live link.
 """
 import hashlib
 import io
@@ -34,12 +38,14 @@ import sys
 import tempfile
 import time
 from importlib.machinery import SourceFileLoader
+from importlib.util import spec_from_file_location
 
 HOOKS = os.path.expanduser("~/.claude/hooks")
 TABLE = os.path.join(HOOKS, "bash-guards.json")
 RUN_LOG = os.path.expanduser("~/.claude/analytics/hook-runs.jsonl")
-SHELL_TIMEOUT = 540   # inside the registration's 600
-MODULE_TIMEOUT = 60   # modules run one after another, so each needs a share of the 600
+TIMEOUT = 540      # a guard's deadline, inside the registration's 600
+MODULE_SLICE = 10  # a module still running after this moves to its own process, until the same deadline
+SHORTCUTS = ("module", "skip_env", "only_if", "cwd_if")
 CLOSED = "resource guard unavailable: launcher failed"
 
 
@@ -49,6 +55,36 @@ class GuardTimeout(BaseException):
 
 def on_alarm(_signal, _frame):
     raise GuardTimeout
+
+
+class FromSource(SourceFileLoader):
+    """Compiles the file itself: a planted or stale __pycache__ entry must never stand in for a guard."""
+
+    def get_code(self, fullname):
+        return compile(self.get_data(self.path), self.path, "exec")
+
+
+class Siblings:
+    """Finds a guard's sibling modules first, as a script's own directory is, and loads them from source."""
+
+    def __init__(self, folder):
+        self.folder = folder
+
+    def find_spec(self, name, _path=None, _target=None):
+        file = os.path.join(self.folder, name + ".py")
+        return spec_from_file_location(name, file, loader=FromSource(name, file)) if os.path.isfile(file) else None
+
+
+def load_table(expected):
+    with open(TABLE, encoding="utf-8") as fh:
+        guards = json.load(fh)["guards"]
+    missing = sorted(expected - {guard["name"] for guard in guards})
+    if missing:
+        raise SystemExit("bash-guards.json lacks: " + ", ".join(missing))
+    for guard in guards:
+        if guard["name"].endswith(".sh") and any(k in guard for k in SHORTCUTS) and not guard.get("pins"):
+            raise SystemExit("bash-guards.json: %s has a shortcut and no pins" % guard["name"])
+    return guards
 
 
 def pins_hold(guard):
@@ -66,21 +102,27 @@ def silent(guard, command, cwd):
     """True when the pinned guard text cannot produce output for this call."""
     if any(os.environ.get(k) == v for k, v in guard.get("skip_env", {}).items()):
         return True
+    if "\0" in "%s%s" % (command, cwd):
+        return False  # a shell drops NUL, so the guard would match text this regex sees split
     if "only_if" in guard and isinstance(command, str) and not re.search(guard["only_if"], command):
         return True
     return "cwd_if" in guard and isinstance(cwd, str) and not re.search(guard["cwd_if"], "/%s/" % cwd)
 
 
-def start_shell(name, raw):
+def start_process(guard, raw):
+    """The guard as the separate hook it was."""
+    if guard["name"].endswith(".sh"):
+        argv = ["bash", os.path.join(HOOKS, "_run.sh"), guard["name"]]
+    else:
+        argv = [sys.executable, os.path.join(HOOKS, guard["module"]), *guard.get("args", [])]
     stdin, out, err = (tempfile.TemporaryFile() for _ in range(3))
     stdin.write(raw)
     stdin.seek(0)
-    proc = subprocess.Popen(["bash", os.path.join(HOOKS, "_run.sh"), name], stdin=stdin, stdout=out,
-                            stderr=err, process_group=0)
+    proc = subprocess.Popen(argv, stdin=stdin, stdout=out, stderr=err, process_group=0)
     return proc, out, err
 
 
-def finish_shell(job, deadline):
+def finish_process(job, deadline):
     """(rc, stdout, stderr); rc None on timeout."""
     proc, out, err = job
     try:
@@ -99,16 +141,16 @@ def finish_shell(job, deadline):
 def run_module(guard, raw):
     """Run a Python guard as `python3 <file> <args>` would, inside this process."""
     path = os.path.join(HOOKS, guard["module"])
-    saved = sys.stdin, sys.stdout, sys.stderr, sys.argv, sys.path[:]
+    saved = sys.stdin, sys.stdout, sys.stderr, sys.argv, sys.path[:], sys.meta_path[:]
     sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
     sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
     sys.argv = [path, *guard.get("args", [])]
-    sys.path.insert(0, os.path.dirname(os.path.realpath(path)))
+    sys.meta_path.insert(0, Siblings(os.path.dirname(os.path.realpath(path))))
     out, err = sys.stdout, sys.stderr
-    signal.setitimer(signal.ITIMER_REAL, guard.get("timeout", MODULE_TIMEOUT))
+    signal.setitimer(signal.ITIMER_REAL, min(MODULE_SLICE, guard.get("timeout", TIMEOUT)))
     try:
-        code = SourceFileLoader("__main__", path).get_code("__main__")
-        exec(code, {"__name__": "__main__", "__file__": path, "__builtins__": __builtins__})
+        exec(FromSource("__main__", path).get_code("__main__"),
+             {"__name__": "__main__", "__file__": path, "__builtins__": __builtins__})
         rc = 0
     except GuardTimeout:
         rc = None
@@ -119,14 +161,14 @@ def run_module(guard, raw):
         err.write("%s: %s" % (type(error).__name__, error))
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
-        sys.stdin, sys.stdout, sys.stderr, sys.argv, sys.path[:] = saved
+        sys.stdin, sys.stdout, sys.stderr, sys.argv, sys.path[:], sys.meta_path[:] = saved
     return rc, out.getvalue(), err.getvalue()
 
 
 def answer(guard, rc, out, err):
     """One guard's result as the hook JSON it means, by the PreToolUse exit-code contract."""
-    if rc not in (0, 2, None) and guard.get("fail") == "closed":
-        rc, err = 2, (err + "\n" + CLOSED).strip()
+    if rc not in (0, 2) and guard.get("fail") == "closed":
+        rc, err = 2, (err + "\n" + CLOSED + (" (timed out)" if rc is None else "")).strip()
     if rc == 2:
         return {"hookSpecificOutput": {"permissionDecision": "deny",
                                        "permissionDecisionReason": err.strip() or "No stderr output"}}
@@ -170,14 +212,17 @@ def rewritten(guard, result):
     return (answer(guard, *result).get("hookSpecificOutput") or {}).get("updatedInput")
 
 
-def chain_rewrites(guards, results, event):
+def chain_rewrites(guards, results, event, deadline):
     """Two guards rewrote one call. As separate hooks the one that finished last won and the other's fix was
     lost; here the later module guard judges the earlier guard's rewrite, so the answer carries both."""
     current = None
     for i in sorted(results):
         new = rewritten(guards[i], results[i])
         if new and current and "module" in guards[i]:
-            results[i] = run_module(guards[i], json.dumps({**event, "tool_input": current}).encode())
+            again = json.dumps({**event, "tool_input": current}).encode()
+            results[i] = run_module(guards[i], again)
+            if results[i][0] is None:
+                results[i] = finish_process(start_process(guards[i], again), deadline)
             new = rewritten(guards[i], results[i])
         current = new or current
 
@@ -192,12 +237,13 @@ def log_runs(names):
 
 
 def main():
-    with open(TABLE, encoding="utf-8") as fh:
-        guards = json.load(fh)["guards"]
     if sys.argv[1:] == ["--stale"]:
-        stale = [g["name"] for g in guards if not pins_hold(g)]
+        stale = [guard["name"] for guard in load_table(set()) if not pins_hold(guard)]
         print("\n".join(stale) or "all pins current")
         return 1 if stale else 0
+    if len(sys.argv) != 3 or sys.argv[1] != "--expect":
+        raise SystemExit("usage: bash-guards.py --expect <guard,guard,...> | --stale")
+    guards = load_table(set(sys.argv[2].split(",")))
     raw = sys.stdin.buffer.read()
     try:
         event = json.loads(raw)
@@ -206,22 +252,24 @@ def main():
         event = command = cwd = None  # not a shape a shortcut was derived for: every guard judges it itself
     signal.signal(signal.SIGALRM, on_alarm)
     begun = time.monotonic()
-    shells, modules, ran_here = {}, [], []
+    processes, modules, results, ran_here = {}, [], {}, []
     for i, guard in enumerate(guards):
-        if not pins_hold(guard):
-            shells[i] = start_shell(guard["name"], raw)
-        elif silent(guard, command, cwd):
+        if pins_hold(guard) and silent(guard, command, cwd):
             ran_here.append(guard["name"])
-        elif "module" in guard:
+        elif "module" in guard and pins_hold(guard):
             modules.append(i)
-            ran_here.append(guard["name"])
         else:
-            shells[i] = start_shell(guard["name"], raw)
-    results = {i: run_module(guards[i], raw) for i in modules}
-    for i, job in shells.items():
-        results[i] = finish_shell(job, begun + guards[i].get("timeout", SHELL_TIMEOUT))
+            processes[i] = start_process(guard, raw)
+    for i in modules:
+        results[i] = run_module(guards[i], raw)
+        if results[i][0] is None:
+            processes[i] = start_process(guards[i], raw)
+        else:
+            ran_here.append(guards[i]["name"])
+    for i, job in processes.items():
+        results[i] = finish_process(job, begun + guards[i].get("timeout", TIMEOUT))
     if event:
-        chain_rewrites(guards, results, event)
+        chain_rewrites(guards, results, event, begun + TIMEOUT)
     log_runs(name for name in ran_here if name.endswith(".sh"))
     merged = merge([answer(guards[i], *results[i]) for i in sorted(results)])
     if merged:
