@@ -1,4 +1,5 @@
 """Classify shell command positions without treating quoted prose as execution."""
+import io
 import os
 import re
 import shlex
@@ -236,8 +237,17 @@ def inspect_words(words, custom, cwd=None, allow_exempt=True):
     return None
 
 
+class _KeepCommentNewline(io.StringIO):
+    """shlex drops a comment with `readline()`; keep its newline, or the next line joins this command."""
+    def readline(self, *args):
+        line = super().readline(*args)
+        if line.endswith('\n'):
+            self.seek(self.tell() - 1)
+        return line
+
+
 def segments(command):
-    lexer = shlex.shlex(strip_heredocs(command), posix=True, punctuation_chars=';&|()\n')
+    lexer = shlex.shlex(_KeepCommentNewline(strip_heredocs(command)), posix=True, punctuation_chars=';&|()\n')
     lexer.whitespace = ' \t\r'
     lexer.whitespace_split = True
     segment = []
@@ -264,6 +274,148 @@ def classify(command, custom=None, cwd=None):
     """`cwd` is the PreToolUse payload's cwd (Claude and Codex both send it); used only to
     resolve a relative self-locking script path. Never guessed from the current process."""
     return _classify(command, custom or {}, cwd, True)
+
+
+SHELLS = frozenset({'bash', 'zsh', 'sh'})
+SHELL_SCRIPT_SUFFIXES = ('.sh', '.bash', '.zsh')
+SHELL_SCRIPT_BYTES = 65536  # the hook has a 3 s limit; agent bundles are a few KB
+
+
+def without_lock(words):
+    """`words` without a leading `with-heavy-lock [--hold] [--]`."""
+    if words and PurePosixPath(words[0]).name == 'with-heavy-lock':
+        words = words[1:]
+        for flag in ('--hold', '--'):
+            words = words[1:] if words[:1] == [flag] else words
+    return words
+
+
+def script_text(words, custom, cwd=None):
+    """Text of the shell script `words` run (`bash x.sh`, `./x.sh`), else None.
+
+    A self-locking script, or one the `custom` rules name (`wt-verify.sh`), is one job by contract, so it
+    has no text here. A path that cannot be read (a variable, a relative path without `cwd`) has none either."""
+    words = without_prefixes(list(words))
+    if words and PurePosixPath(words[0]).name in SHELLS:
+        words = without_options(words[1:], VALUE_FLAGS) if '-c' not in words[1:2] else []
+    elif words and not words[0].endswith(SHELL_SCRIPT_SUFFIXES):
+        return None
+    if not words or not (words[0].startswith('/') or cwd):
+        return None
+    path = Path(cwd or '/') / words[0]
+    if path.name in custom or is_self_locking(str(path), None):
+        return None
+    try:
+        return path.read_text(errors='replace') if path.is_file() and path.stat().st_size <= SHELL_SCRIPT_BYTES else None
+    except OSError:
+        return None
+
+
+def bundle_steps(words, custom=None, cwd=None):
+    """`[(kind, queued), ...]` for the heavy steps of a script with two or more of them, else [].
+
+    One slot serves the machine, so a script that holds it across several steps makes every short job
+    wait for all of them (2026-12-22). Each step queues for itself instead. Reads one script, not the
+    scripts it calls; a step in a loop or a function counts once."""
+    text = script_text(without_lock(without_prefixes(list(words))), custom or {}, cwd)
+    steps = []
+    try:
+        for segment in segments(text or ''):
+            step = without_prefixes(segment)
+            kind = inspect_words(without_lock(step), custom or {}, None)
+            if kind:
+                steps.append((kind, PurePosixPath(step[0]).name == 'with-heavy-lock'))
+    except ValueError:
+        return []  # Not splittable: it stays one job, as every script was.
+    return steps if len(steps) > 1 else []
+
+
+def script_segments(command, cwd=None):
+    """The command segments whose script path can be resolved: a relative one only if nothing moves `cwd`."""
+    parsed = list(segments(command))
+    return parsed, None if may_change_cwd(command, parsed) else cwd
+
+
+def unqueued_bundle(command, custom=None, cwd=None):
+    """True if `command` runs a bundle script outside the lock with a heavy step that does not queue."""
+    parsed, cwd = script_segments(command, cwd)
+    return any(not queued for words in parsed if without_lock(without_prefixes(words)) == without_prefixes(words)
+               for _kind, queued in bundle_steps(words, custom, cwd))
+
+
+# A repo that sends whole test suites elsewhere (its CI) names the command that does it here, one line.
+SUITE_ROUTE_FILE = '.keel/suite-route'
+TEST_VALUE_FLAGS = frozenset({
+    '-c', '--config', '-r', '--root', '--dir', '--project', '--reporter', '--outputFile', '--maxWorkers',
+    '--minWorkers', '--pool', '--testTimeout', '--hookTimeout', '-t', '--testNamePattern', '--shard', '--mode',
+    '--environment', '--exclude', '--bail', '--retry'})
+TEST_SUBCOMMANDS = frozenset({'run', 'watch', 'dev'})
+
+
+def suite_route(cwd):
+    """`(repo root, command)` the repo around `cwd` declares for whole suites, else None."""
+    for folder in [Path(cwd), *Path(cwd).parents] if cwd else []:
+        try:
+            lines = (folder / SUITE_ROUTE_FILE).read_text().splitlines()
+        except OSError:
+            lines = []
+        route = next((line.strip() for line in lines if line.strip() and not line.startswith('#')), None)
+        if route or (folder / '.git').exists():
+            return (str(folder), route) if route else None
+    return None
+
+
+def names_a_file(args):
+    """True if test-runner `args` hold an operand that narrows the run (a path, a pattern, `$file`)."""
+    skip = False
+    for arg in args:
+        redirect = re.match(r'\d*[<>]+(.*)$', arg)
+        if skip or redirect or arg.startswith('-'):
+            skip = not skip and (redirect.group(1) == '' if redirect else arg in TEST_VALUE_FLAGS)
+        elif arg not in TEST_SUBCOMMANDS:
+            return True
+    return False
+
+
+def is_suite(words):
+    """True if `words` run a whole test suite: `turbo ... test`, or a test runner with no file named.
+
+    `turbo --affected` counts, because one shared file affects every package. A typecheck, `--changed`,
+    `related` and a run that names a file do not."""
+    words = without_lock(without_prefixes(list(words)))
+    kind = inspect_words(words, {})
+    names = [PurePosixPath(word).name for word in words]
+    if kind and SHELLS & set(names):
+        return any(is_suite(segment) for flag, text in zip(words, words[1:]) if flag in {'-c', '-lc', '-ic'}
+                   for segment in segments(text))
+    if kind == 'workspace-jobs':
+        args = words[names.index('turbo') + 1:]
+        return any(arg.split(':')[0] == 'test' for arg in args) and not any(arg.startswith('--dry') for arg in args)
+    if kind == 'package-test':
+        return not names_a_file(words[names.index('test') + 1:])
+    at = next((i for i, name in enumerate(names) if name in TEST_RUNNERS), None)
+    if kind != 'unit-tests' or at is None:
+        return False
+    args = words[at + 1:]
+    return not any(arg.split('=')[0] == '--changed' for arg in args) and not names_a_file(args)
+
+
+def routed_suite(words, custom=None, cwd=None):
+    """The repo's `suite_route` when `words`, or the script they run, start a whole suite; else None."""
+    route = suite_route(cwd)
+    if not route:
+        return None
+    try:
+        script = segments(script_text(without_lock(without_prefixes(list(words))), custom or {}, cwd) or '')
+        return route if is_suite(words) or any(is_suite(step) for step in script) else None
+    except ValueError:
+        return None  # Not splittable: queued as one job.
+
+
+def suite_refusal(route):
+    root, command = route
+    return (f'next: {command}   (run it in {root})\nThis runs a whole test suite, which this repo does not run '
+            'locally. Run typechecks and the test files you changed here: name the files.')
 
 
 def raw_words(command):
@@ -336,21 +488,24 @@ def vitest_update_swallows(command):
     return None
 
 
-def background_required(command, rules):
+def background_required(command, rules, cwd=None):
     """Name the rule a command segment matches, looking through a leading with-heavy-lock.
 
     A `with-heavy-lock` rule matches the runner itself, so every command it may queue is covered at
     once -- except its own read-only flags (`--admit-preview`, `--status`, `--check-lease`, `--classify`), which
-    never hold a slot and are never forced into the background, no matter what the rule says."""
-    for segment in segments(command):
+    never hold a slot and are never forced into the background, no matter what the rule says.
+    A bundle script whose steps queue waits like the runner does, so the same rule matches it."""
+    parsed, script_cwd = script_segments(command, cwd)
+    for segment in parsed:
         words = without_prefixes(segment)
         if words and PurePosixPath(words[0]).name == 'with-heavy-lock':
             if words[1:2] and words[1] in WITH_HEAVY_LOCK_READ_ONLY_VERBS:
                 continue
             if 'with-heavy-lock' in rules and verbs_match(rules['with-heavy-lock'], words[1:]):
                 return 'with-heavy-lock'
-            words = words[2:] if words[1:2] == ['--hold'] else words[1:]
-            words = words[1:] if words[:1] == ['--'] else words
+            words = without_lock(words)
+        elif 'with-heavy-lock' in rules and any(queued for _kind, queued in bundle_steps(words, rules, script_cwd)):
+            return 'with-heavy-lock'
         name = PurePosixPath(words[0]).name if words else None
         if name in rules and verbs_match(rules[name], words[1:]):
             return name

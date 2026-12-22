@@ -14,7 +14,7 @@ import tempfile
 import time
 import unittest
 
-from resource_test_support import isolated_wrapper
+from resource_test_support import isolated_hook, isolated_wrapper
 
 WAIT_SECONDS = 0.3
 
@@ -50,6 +50,7 @@ class HoldFixture(unittest.TestCase):
                         KEEL_GOVERNOR_STATE_DIR=str(self.home / 'governor'))
         self.env.pop('KEEL_HEAVY_WAIT_MAX', None)
         self.env.pop('KEEL_HEAVY_JOB_ID', None)
+        self.env.pop('KEEL_PROJECT_GATE', None)
         self.children = []
 
     def tearDown(self):
@@ -131,6 +132,149 @@ class HeldJobRechecksPressure(HoldFixture):
         self.free.write_text('90')
         self.assertEqual(held.wait(timeout=60), 3)
         self.assertTrue(ran.exists())
+
+
+class BundleStepsQueueSeparately(HoldFixture):
+    """A script with several heavy steps never holds the slot across them (2026-12-22)."""
+
+    def script(self, prefix, steps=2):
+        runner = self.home / 'vitest'
+        runner.write_text('#!/bin/sh\necho "$1" >> "%s/ran"\n' % self.home)
+        runner.chmod(0o700)
+        path = self.home / 'bundle.sh'
+        path.write_text('#!/bin/bash\necho start # a comment must not join the next line\n'
+                        + ''.join(f'{prefix}{runner} step{n}\n' for n in range(steps)))
+        path.chmod(0o700)
+        return path
+
+    def run_command(self, *command):
+        return subprocess.run([str(part) for part in command], env=self.env, capture_output=True, text=True, timeout=60)
+
+    def ran(self):
+        path = self.home / 'ran'
+        return path.read_text().split() if path.exists() else []
+
+    def started(self):
+        return [e['executable'] for e in self.events() if e['event'] == 'started']
+
+    def test_a_bundle_is_refused_held_or_not_before_anything_runs(self):
+        script = self.script('')
+        for command in (['--hold', '--', 'bash', script], ['--', script], ['zsh', script]):
+            result = self.run_command(self.wrapper, *command)
+            self.assertEqual(result.returncode, 64, result.stderr)
+            self.assertTrue(result.stderr.startswith('next: '), result.stderr)
+        self.assertEqual((self.ran(), self.events()), ([], []))
+
+    def test_queued_steps_each_take_their_own_slot(self):
+        script = self.script(f'{self.wrapper} --hold -- ')
+        self.assertEqual(self.run_command(self.wrapper, '--hold', '--', 'bash', script).returncode, 64)
+        result = self.run_command('bash', script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran(), ['step0', 'step1'])
+        self.assertEqual(self.started(), ['vitest', 'vitest'])
+
+    def test_a_script_with_one_heavy_step_stays_one_job(self):
+        result = self.run_command(self.wrapper, '--hold', '--', 'bash', self.script('', steps=1))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.ran(), self.started()), (['step0'], ['bash']))
+
+    def test_the_project_gate_runs_its_own_multi_step_script_as_one_job(self):
+        self.env['KEEL_PROJECT_GATE'] = '1'  # A CI-parity `run:` block arrives as one generated script.
+        self.assertEqual(self.run_command(self.wrapper, '--hold', '--', 'bash', '-e', self.script('')).returncode, 0)
+        self.assertEqual(self.started(), ['bash'])
+
+    def test_a_self_locking_script_stays_one_job(self):
+        script = self.script('')
+        script.write_text(script.read_text().replace('#!/bin/bash\n', '#!/bin/bash\n# keel:self-locking\n'))
+        self.assertEqual(self.run_command(self.wrapper, '--hold', '--', script).returncode, 0)
+        self.assertEqual(self.started(), ['bundle.sh'])
+
+    def test_a_script_the_project_rules_name_stays_one_job(self):
+        (self.home / '.keel/resource-commands.json').write_text(json.dumps({'bundle.sh': ['*']}))
+        self.env['HOME'] = str(self.home)  # custom_rules() reads the rules through HOME.
+        self.assertEqual(self.run_command(self.wrapper, '--hold', '--', self.script('')).returncode, 0)
+        self.assertEqual(self.started(), ['bundle.sh'])
+
+    def test_the_hook_refuses_an_unqueued_bundle_and_backgrounds_a_queued_one(self):
+        (self.home / '.keel/resource-commands.json').write_text(
+            json.dumps({'background_required': {'with-heavy-lock': ['*']}}))
+        hook = isolated_hook(self.home)
+
+        def check(command):
+            payload = {'cwd': str(self.home), 'tool_input': {'command': command}}
+            env = {k: v for k, v in self.env.items() if k != 'CYNAP_HEADLESS_LANE'}
+            return subprocess.run([hook, '--runtime', 'claude'], input=json.dumps(payload), env=env,
+                                  capture_output=True, text=True, timeout=60)
+        script = self.script('')
+        for command in (f'bash {script}', 'bash bundle.sh', f'cd /tmp && {script}'):
+            result = check(command)
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn('next: put `with-heavy-lock --hold --`', result.stderr)
+        self.script(f'{self.wrapper} --hold -- ')
+        result = check(f'bash {script}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = json.loads(result.stdout)['hookSpecificOutput']['updatedInput']
+        self.assertEqual((updated['command'], updated['run_in_background']), (f'bash {script}', True))
+
+
+class WholeSuiteFollowsTheRepoRoute(HoldFixture):
+    """A repo with `.keel/suite-route` never runs a whole suite here, however it is started."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.home / 'repo'
+        (self.repo / '.keel').mkdir(parents=True)
+        (self.repo / '.keel/suite-route').write_text('# whole suites run in CI\nci-verify --quick\n')
+        self.package = self.repo / 'pkg'
+        self.package.mkdir()
+        self.vitest = self.home / 'vitest'
+        self.vitest.write_text('#!/bin/sh\necho "$@" >> "%s/ran"\n' % self.home)
+        self.vitest.chmod(0o700)
+
+    def run_held(self, *command, cwd=None, **env):
+        return subprocess.run([self.wrapper, '--hold', '--', *map(str, command)], env={**self.env, **env},
+                              cwd=cwd or self.package, capture_output=True, text=True, timeout=60)
+
+    def test_a_held_suite_is_refused_and_names_the_route(self):
+        script = self.home / 'one.sh'
+        script.write_text(f'{self.vitest} run\n')
+        for command in ((self.vitest, 'run'), ('npx', 'turbo', 'run', 'typecheck', 'test', '--affected'),
+                        ('bash', '-c', f'{self.vitest} run'), ('bash', script)):
+            result = self.run_held(*command)
+            self.assertEqual(result.returncode, 64, result.stderr)
+            self.assertTrue(result.stderr.startswith('next: ci-verify --quick'), result.stderr)
+        self.assertFalse((self.home / 'ran').exists())
+
+    def test_a_named_file_the_project_gate_and_other_repos_still_run(self):
+        other = self.home / 'other'
+        other.mkdir()
+        self.assertEqual(self.run_held(self.vitest, 'run', 'a.test.ts').returncode, 0)
+        self.assertEqual(self.run_held(self.vitest, 'run', KEEL_PROJECT_GATE='1').returncode, 0)
+        self.assertEqual(self.run_held(self.vitest, 'run', cwd=other).returncode, 0)
+
+    def test_what_counts_as_a_whole_suite(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.claude' / 'hooks'))
+        from heavy_command import is_suite
+        for command in ('turbo run test --affected', 'pnpm exec turbo run typecheck test', 'pnpm test',
+                        'pnpm --filter @x/api test', 'vitest run -t name', 'CI=1 npx vitest run --config v.ts > out.log',
+                        'with-heavy-lock --hold -- vitest run'):
+            self.assertTrue(is_suite(command.split()), command)
+        for command in ('turbo run typecheck --affected', 'turbo run test --dry=json', 'pnpm test src/a.test.ts',
+                        'vitest run src/a.test.ts --reporter json', 'vitest related src/a.ts', 'vitest run --changed',
+                        'tsc --noEmit', 'node --test', 'echo turbo run test', 'pnpm install'):
+            self.assertFalse(is_suite(command.split()), command)
+
+    def test_the_hook_refuses_a_suite_wrapped_or_not(self):
+        hook = isolated_hook(self.home)
+        script = self.home / 'one.sh'
+        script.write_text('pnpm exec turbo run test --affected\n')
+        for command, code in (('npx turbo run test --affected', 2), ('with-heavy-lock --hold -- pnpm test', 2),
+                              (f'bash {script}', 2), ('ls pkg', 0)):
+            result = subprocess.run([hook, '--runtime', 'claude'], env=self.env, capture_output=True, text=True,
+                                    input=json.dumps({'cwd': str(self.package), 'tool_input': {'command': command}}),
+                                    timeout=60)
+            self.assertEqual(result.returncode, code, command + result.stderr)
+            self.assertEqual('next: ci-verify --quick' in result.stderr, code == 2, command)
 
 
 class HookRewritesToHold(unittest.TestCase):

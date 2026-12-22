@@ -1136,19 +1136,27 @@ def custom_rules(home=None):
     return value if isinstance(value, dict) else {}
 
 
+def heavy_command_module():
+    """The classifier the hook uses, so the runner and the hook can never disagree."""
+    # <keel>/.claude/hooks from the source tree, ~/.claude/hooks from the installed ~/.keel/resource-hooks.
+    hooks = str(Path(__file__).resolve().parents[2] / '.claude' / 'hooks')
+    if hooks not in sys.path:
+        sys.path.insert(0, hooks)
+    import heavy_command
+    return heavy_command
+
+
+def classifier_rules():
+    return {name: verbs for name, verbs in custom_rules().items() if name != 'background_required'}
+
+
 def classify_argv(argv):
     """`--classify -- <argv>`: the classifier hook's verdict for one argv.
 
     Read-only: no policy load, no state directory, no lease, no queue ticket. Custom rules come
     from the same `resource-commands.json` the hook reads, so the two can never disagree.
     """
-    # <keel>/.claude/hooks from the source tree, ~/.claude/hooks from the installed ~/.keel/resource-hooks.
-    hooks = str(Path(__file__).resolve().parents[2] / '.claude' / 'hooks')
-    if hooks not in sys.path:
-        sys.path.insert(0, hooks)
-    from heavy_command import inspect_words
-    rules = {name: verbs for name, verbs in custom_rules().items() if name != 'background_required'}
-    return inspect_words(list(argv), rules, working_directory()) is not None
+    return heavy_command_module().inspect_words(list(argv), classifier_rules(), working_directory()) is not None
 
 
 def main():
@@ -1206,8 +1214,22 @@ def main():
             print('usage: with-heavy-lock [--status|--check-lease|--cpu-check|--classify -- ARGV] '
                   '| [--hold] [--] COMMAND [ARGS...]', file=sys.stderr)
             return 64
+        # The project's own gate (its `verify`) already chose to run here, and its steps are its own.
+        project_gate = os.environ.get('KEEL_PROJECT_GATE') == '1'
+        classifier, rules = heavy_command_module(), classifier_rules()
+        route = None if project_gate else classifier.routed_suite(command, rules, working_directory())
+        if route:
+            print(classifier.suite_refusal(route) + '\nwith-heavy-lock: nothing ran.', file=sys.stderr)
+            return 64
         if valid_lease(directory):
             os.execvpe(command[0], command, child_environment(policy, os.environ['KEEL_HEAVY_JOB_ID'], command))
+        steps = [] if project_gate else classifier.bundle_steps(command, rules, working_directory())
+        if steps:
+            print('next: put `with-heavy-lock --hold --` before each heavy command inside the script, then run the '
+                  'script itself without it, in the background.\n'
+                  f'with-heavy-lock: {len(steps)} heavy steps in one script would hold the only slot together '
+                  f'({", ".join(kind for kind, _queued in steps)}); nothing ran.', file=sys.stderr)
+            return 64
         policy = cap_wait_for_codex(policy)
         job_id = uuid.uuid4().hex
         announce_disk_reclaim(directory, command, policy)

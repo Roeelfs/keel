@@ -11,8 +11,9 @@ import sys
 
 try:
     from heavy_command import (background_required, classify, inspect_words, may_change_cwd,
-                                segments as hc_segments, unparsed_heavy_token, unparsed_rule_name,
-                                vitest_update_swallows, without_prefixes)
+                                routed_suite, script_segments, segments as hc_segments, suite_refusal,
+                                unparsed_heavy_token, unparsed_rule_name,
+                                unqueued_bundle, vitest_update_swallows, without_prefixes)
 except ImportError:
     print('Resource guard installation is incomplete; command refused. Reinstall resource hooks.', file=sys.stderr)
     raise SystemExit(2)
@@ -326,8 +327,16 @@ def main(arguments):
         if swallowed:
             return deny('vitest reads `' + swallowed + '` as the value of -u/--update, not as a file filter, so '
                         'this can run the whole suite. Put -u last.\nnext: vitest run <file> -u')
+        parsed, suite_cwd = script_segments(command, cwd)  # after a `cd`, only the runner knows the repo
+        route = next(filter(None, (routed_suite(words, rules, suite_cwd) for words in parsed)), None)
+        if route:
+            return deny(suite_refusal(route))
+        if unqueued_bundle(command, rules, cwd):
+            return deny('next: put `with-heavy-lock --hold --` before each heavy command inside the script, then '
+                        'run the script itself without it, in the background. It runs several heavy steps outside '
+                        'the queue. Each step queues for itself, so short jobs run in between.')
         kind = classify(command, rules, cwd)
-        slow = background_required(command, background) if runtime and not kind else None
+        slow = background_required(command, background, cwd) if runtime and not kind else None
     except ValueError as error:
         # Unsplittable shell text is usually a quoting slip in a light command, so it runs
         # unless a heavy token appears anywhere in it.

@@ -20,6 +20,18 @@ with-heavy-lock npx cdk synth
 with-heavy-lock --status
 ```
 
+A shell script with two or more heavy steps is refused (exit 64): it would hold the only slot across
+all of them. Put `with-heavy-lock --hold --` before each heavy command inside the script and run the
+script itself without it, so shorter jobs run between the steps. A script marked `# keel:self-locking`
+or named in `~/.keel/resource-commands.json` stays one job. The check reads one script, not the
+scripts it calls, and counts a step in a loop or a function once.
+
+A repo that runs whole test suites elsewhere, such as in CI, puts that command in `.keel/suite-route` at
+its root. The hook and the runner then refuse a whole suite in that repo (`turbo ... test`, also with
+`--affected`, or Vitest/Jest with no file named), wrapped, held or inside a script, and print the
+command. Typechecks and runs that name test files are not affected. The repo's own gate sets
+`KEEL_PROJECT_GATE=1` for the steps it decided to run locally; neither check applies to them.
+
 Defaults are one job (`slots`, policy may allow up to four), at most two
 Vitest/Jest workers (policy may allow up to eight), a 6 GiB aggregate resident
 memory budget per job, a 20% available-memory admission threshold, and a two-hour
