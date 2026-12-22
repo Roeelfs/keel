@@ -496,11 +496,18 @@ No build dispatch until `python3 <skill-dir>/scripts/build_readiness.py <spec> [
 
 - `Acceptance:` the done-scenario command or test path; a repo path in it must exist.
 - `Last run: <YYYY-MM-DD> pass` or `Last run: <YYYY-MM-DD> fail — first refusal: <file:line or error text>`: the scenario ran at least once and fails at a KNOWN first refusal, or passes.
-- `### Gate walk` table `| Site | Guard | Status |`: every refusal/guard site on the target path, status `pass|fail|unknown`; any `unknown` blocks.
+- `### Gate walk` table `| Site | Guard | Status |`: every refusal/guard site on the target path, with one status:
+  - `pass`: evidence shows the gate opens.
+  - `fail: <builder>`: evidence shows it refuses today, and the named ship of this spec builds the fix (`scope <n>`, a numbered `## Scope` or `## User Stories` item, when the spec names no ships). A `fail` with no real builder blocks. Something nobody in the spec builds must be fixed first.
+  - `run-only: <stage>`: no probe before the real run can prove it, for example because the run creates the record the gate reads. A gate that is merely unprobed is `unknown`.
+  - `unknown`: nobody has settled it; always blocks.
+- `### Run stages` table `| Stage | What runs | Why not earlier |`: one complete row for each stage a `run-only` gate names. An undeclared stage or an empty cell blocks, and so does a walk where every gate is run-only. The script cannot judge the reason, so whoever dispatches the build reads the `runOnly` list.
 - `### Lifetimes` table `| Lifetime A | Value A | Lifetime B | Value B | Status |`: each interacting pair, `ok|conflict`; any conflict blocks (or `none: <why>`).
 - `### Environment` table `| Need | Status |`: flags, fixtures and credentials, `present|missing`; any missing blocks (or `none: <why>`).
 - `Order:` confirms the end-to-end path (walking skeleton) is built first.
 
-**One ship of several: `--ship <name>`.** The three tables may carry a `Ship` column: comma-separated ship names, or empty, `-` or `all` for every ship. With the flag, a row assigned only to other ships is skipped; every other row, the Acceptance path, Last run and Order are still checked. Names come from the spec's `## Ships` table, else from the Ship columns. These block: an unknown `--ship`, a row naming an unknown ship, and a ship with no Gate walk row left (nothing was checked). The output becomes `{ship, checked, skipped, blockers}`: rows checked per table, and each skipped row with the ship that owns it. Without the flag the whole spec is judged, as before.
+**One ship of several: `--ship <name>`.** The three tables may carry a `Ship` column: comma-separated ship names, or empty, `-` or `all` for every ship. With the flag, a row assigned only to other ships is skipped; every other row, the Acceptance path, Last run and Order are still checked. Names come from the spec's `## Ships` table, else from the Ship columns. These block: an unknown `--ship`, a row naming an unknown ship, and a ship with no Gate walk row left (nothing was checked). Without the flag the whole spec is judged.
 
-Exit 0 prints `[]` (with `--ship`, an empty `blockers`); non-zero prints a JSON list of blockers, each with a `next:` command, so a block names its unblock step. It is a script, not another LLM read.
+**Is the ship done: `--done`.** Run it before calling a ship done. Last run must be `pass` and every gate must be `pass`, so a `run-only` gate blocks until its stage ran and its row records the evidence, and a `fail` gate blocks until its fix is proven.
+
+It always prints one JSON object, `{ship, done, checked, skipped, runOnly, toBuild, blockers}`: rows checked per table, each skipped row with the ship that owns it, each run-only gate with its stage, each failing gate with its builder, and the blockers, each with a `next:` step. Exit 0 means `blockers` is empty. It is a script, not another LLM read.

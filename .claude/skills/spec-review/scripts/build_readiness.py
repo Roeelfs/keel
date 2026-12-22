@@ -2,7 +2,7 @@
 """Build readiness: the executable implementation review that runs before any build dispatch.
 
 Usage:
-    python3 build_readiness.py <spec.md> [--root <repo root>] [--ship <name>]
+    python3 build_readiness.py <spec.md> [--root <repo root>] [--ship <name>] [--done]
 
 Reads the `## Build readiness` section of the spec, else of its `<spec-without-.md>.review.md`:
 
@@ -13,7 +13,12 @@ Reads the `## Build readiness` section of the spec, else of its `<spec-without-.
 
     ### Gate walk
     | Site | Guard | Status |
-    | src/install.py:88 | claim ref present | fail |
+    | src/install.py:88 | claim ref present | fail: 2 caller |
+    | src/grant.py:12 | grant approved | run-only: stage 8 |
+
+    ### Run stages
+    | Stage | What runs | Why not earlier |
+    | stage 8 | the attended install on the new Org | the Org exists only after the signup |
 
     ### Lifetimes
     | Lifetime A | Value A | Lifetime B | Value B | Status |
@@ -24,17 +29,29 @@ Reads the `## Build readiness` section of the spec, else of its `<spec-without-.
     | INSTALL_FLAG on the test org | present |
 
 Checks: a repo path named in Acceptance exists; the scenario ran at least once (pass, or fail at a
-named first refusal); no Gate walk site is `unknown`; no Lifetimes pair is a `conflict`; no
+named first refusal); every Gate walk site is settled (below); no Lifetimes pair is a `conflict`; no
 Environment need is `missing` (Lifetimes and Environment accept a `none: <why>` line instead of a
 table); Order puts the end-to-end path first.
-Exit 0 prints `[]`. Exit 1 prints a JSON list of blockers, each `{check, problem, next}`; `next` is
-the command or step that clears it.
+
+Gate walk statuses:
+- `pass`: evidence shows the gate opens.
+- `fail: <builder>`: evidence shows it refuses today, and this ship of the spec builds the fix (`scope <n>`,
+  a numbered `## Scope` or `## User Stories` item, when the spec names no ships). A `fail` with no such builder blocks.
+- `run-only: <stage>`: only the real run can prove it. The stage needs a complete `### Run stages` row, and
+  at least one gate checked must not be run-only.
+- `unknown`: nobody has settled it. Always blocks.
+
+`--done` asks whether the ship is finished, not whether its build may start: the last run must be `pass`
+and every Gate walk row must be `pass`, so a run-only gate blocks until its stage ran and the row says so.
+
+Prints one JSON object: `{ship, done, checked: {<table>: <rows>}, skipped: [{table, row, ship}],
+runOnly: [{row, stage}], toBuild: [{row, builder}], blockers: [{check, problem, next}]}`; `next` is the
+command or step that clears the blocker. Exit 0 when `blockers` is empty, else 1.
 
 The three tables may carry a `Ship` column (comma-separated ship names; empty, `-` or `all` means every
 ship). `--ship X` skips the rows assigned only to other ships and checks everything else. Ship names come
 from the spec's `## Ships` table, else from the Ship columns. An unknown `--ship`, a row naming an unknown
-ship, and a ship with no Gate walk row left are blockers. The output is then one JSON object:
-`{ship, checked: {<table>: <rows>}, skipped: [{table, row, ship}], blockers}`.
+ship, and a ship with no Gate walk row left are blockers.
 """
 import argparse
 import json
@@ -50,7 +67,7 @@ REFUSAL_RE = re.compile(r"first refusal:\s*(\S.*)", re.IGNORECASE)
 ORDER_RE = re.compile(r"end-to-end|end to end|walking skeleton|\be2e\b", re.IGNORECASE)
 NONE_RE = re.compile(r"^none:\s*\S", re.MULTILINE | re.IGNORECASE)
 TABLES = (
-    ("Gate walk", "Site", ("pass", "fail", "unknown"), "unknown", False),
+    ("Gate walk", "Site", ("pass", "fail: <builder>", "run-only: <stage>", "unknown"), "unknown", False),
     ("Lifetimes", "Lifetime A", ("ok", "conflict"), "conflict", True),
     ("Environment", "Need", ("present", "missing"), "missing", True),
 )
@@ -101,6 +118,18 @@ def known_ships(spec_text, body):
     return {n for table in tables for row in table[1:] for n in ship_names(table[0], row)}
 
 
+def builders(spec_text, ships):
+    """What a `fail:` row may name: a ship, or `scope <n>` when the spec names no ships."""
+    _, scope = ship_plan.section(spec_text, "Scope", "User Stories")
+    return ships or {f"scope {n}" for n in re.findall(r"^\s*(\d+)\.\s", scope or "", re.MULTILINE)}
+
+
+def run_stages(body):
+    """Lower-cased stages whose `### Run stages` row says what runs and why nothing earlier can prove it."""
+    return {r[0].lower() for r in rows(subsection(body, "Run stages") or "")[1:]
+            if len(r) >= 3 and not any(c.lower() in ship_plan.EMPTY for c in r[:3])}
+
+
 def acceptance_paths(value):
     paths = []
     for token in value.split():
@@ -129,12 +158,15 @@ def check_acceptance(body, root):
             for p in paths if not (root / p).exists()]
 
 
-def check_last_run(body):
+def check_last_run(body, done):
     m = LAST_RUN_RE.search(body)
     if not m:
         return [blocker("last-run", "no `Last run: <YYYY-MM-DD> pass|fail` line: the scenario never ran",
                         "run the Acceptance command once and record `Last run: <date> pass` or "
                         "`Last run: <date> fail — first refusal: <file:line or error>`")]
+    if done and m.group(2).lower() == "fail":
+        return [blocker("last-run", "the last run failed, so the ship is not done",
+                        "rerun the Acceptance command to a pass and record `Last run: <date> pass`")]
     if m.group(2).lower() == "fail" and not REFUSAL_RE.search(m.group(3)):
         return [blocker("last-run", "the last run failed with no named first refusal",
                         "rerun the Acceptance command and record where it first refuses: "
@@ -142,7 +174,29 @@ def check_last_run(body):
     return []
 
 
-def check_table(body, title, key, allowed, bad, none_ok, scope=None):
+def check_gate(name, value, scope):
+    """Blockers for a `fail` or `run-only` Gate walk row; an accepted one is listed in the receipt."""
+    status, _, target = (part.strip() for part in value.partition(":"))
+    if status == "fail":
+        known, receipt, field_name = scope["builders"], scope["toBuild"], "builder"
+        nxt = (f"write `fail: <builder>` for what builds it, one of: {', '.join(sorted(known)) or 'none named yet'}; "
+               f"if nothing in this spec does, fix `{name}` first and mark it pass")
+    else:
+        known, receipt, field_name = scope["stages"], scope["runOnly"], "stage"
+        nxt = ("write `run-only: <stage>` and give that stage a `### Run stages` row "
+               "(| Stage | What runs | Why not earlier |) with every cell filled")
+    if target not in known:
+        return [blocker("gate walk", f"Site `{name}` is `{status}` and names no known {field_name}"
+                        + (f": `{target}`" if target else ""), nxt)]
+    receipt.append({"row": name, field_name: target})
+    if scope["done"]:
+        proof = f"run {target}" if field_name == "stage" else f"finish {target} and rerun the scenario"
+        return [blocker("gate walk", f"Site `{name}` is still `{value}`, so the ship is not done",
+                        f"{proof}, then record pass with its evidence, or what it found")]
+    return []
+
+
+def check_table(body, title, key, allowed, bad, none_ok, scope):
     sub = subsection(body, title)
     if sub is None:
         return [blocker(title.lower(), f"no `### {title}` subsection",
@@ -159,11 +213,10 @@ def check_table(body, title, key, allowed, bad, none_ok, scope=None):
         return [blocker(title.lower(), f"`### {title}` table has no Status column",
                         f"add a Status column ({'|'.join(allowed)})")]
     out = []
-    if scope:
-        scope["checked"][title] = 0
+    scope["checked"][title] = 0
     for row in table[1:]:
         name = row[0] if row else "?"
-        if scope:
+        if scope["ship"] is not None:
             ships = ship_names(table[0], row)
             unknown = sorted(ships - scope["known"])
             if unknown:
@@ -172,21 +225,26 @@ def check_table(body, title, key, allowed, bad, none_ok, scope=None):
             elif ships and scope["ship"].lower() not in ships:
                 scope["skipped"].append({"table": title, "row": name, "ship": ", ".join(sorted(ships))})
                 continue
-            scope["checked"][title] += 1
+        scope["checked"][title] += 1
         value = row[status].lower() if status < len(row) else ""
-        if value not in allowed:
+        if title == "Gate walk" and value.partition(":")[0].strip() in ("fail", "run-only"):
+            out += check_gate(name, value, scope)
+        elif value not in allowed:
             out.append(blocker(title.lower(), f"{key} `{name}` has status `{value or 'empty'}`",
                                f"set its status to one of {'|'.join(allowed)}"))
         elif value == bad:
-            nxt = {"unknown": f"walk the guard at `{name}` (read it or run the scenario to it) and record pass|fail",
+            nxt = {"unknown": f"walk the guard at `{name}` (read it or run the scenario to it) and record what it shows",
                    "conflict": f"reconcile `{name}` against its pair in the spec, then mark it ok",
                    "missing": f"provision `{name}` (flag, fixture or credential) and mark it present"}[bad]
             out.append(blocker(title.lower(), f"{key} `{name}` is `{bad}`", nxt))
     if len(table) == 1:
         out.append(blocker(title.lower(), f"`### {title}` has a header and no rows", f"fill the `### {title}` table"))
-    elif scope and not none_ok and not scope["checked"][title]:
+    elif not none_ok and not scope["checked"][title]:
         out.append(blocker(title.lower(), f"`### {title}` has no row for ship `{scope['ship']}`: nothing was checked",
                            f"add the guard sites on this ship's path to `### {title}`"))
+    elif title == "Gate walk" and len(scope["runOnly"]) == scope["checked"][title]:
+        out.append(blocker("gate walk", "every row is run-only: nothing was proven before the run",
+                           "prove at least the first gate on the path with a read-only probe"))
     return out
 
 
@@ -198,28 +256,30 @@ def check_order(body):
     return []
 
 
-def check(text, root, scope=None):
+def check(text, root, scope):
     body = readiness_section(text)
     if body is None:
         return [blocker("section", "no `## Build readiness` section in the spec or its .review.md",
                         "add `## Build readiness` (format: reference.md#build-readiness-the-executable-implementation-review)")]
-    out = check_acceptance(body, root) + check_last_run(body)
+    out = check_acceptance(body, root) + check_last_run(body, scope["done"])
     for args in TABLES:
-        out += check_table(body, *args, scope=scope)
+        out += check_table(body, *args, scope)
     return out + check_order(body)
 
 
-def check_ship(text, spec_text, root, ship):
-    """check() for one ship, with the receipt of what was checked and what was skipped."""
-    known = known_ships(spec_text, readiness_section(text) or "")
-    scope = {"ship": ship.strip(), "known": known, "checked": {}, "skipped": []}
-    if scope["ship"].lower() in known:
+def report(text, spec_text, root, ship=None, done=False):
+    """The blockers, with the receipt of what was checked, skipped and left for the build or the run."""
+    body = readiness_section(text) or ""
+    known = known_ships(spec_text, body)
+    scope = {"ship": None if ship is None else ship.strip(), "done": done, "known": known, "stages": run_stages(body),
+             "builders": builders(spec_text, known), "checked": {}, "skipped": [], "runOnly": [], "toBuild": []}
+    if ship is None or scope["ship"].lower() in known:
         blockers = check(text, root, scope)
     else:
         blockers = [blocker("ship", f"unknown ship `{ship}`",
                             f"pass one of: {', '.join(sorted(known))}" if known else
                             "name the ships in the spec's `## Ships` table or a Ship column, or drop --ship")]
-    return {"ship": scope["ship"], "checked": scope["checked"], "skipped": scope["skipped"], "blockers": blockers}
+    return {**{k: scope[k] for k in ("ship", "done", "checked", "skipped", "runOnly", "toBuild")}, "blockers": blockers}
 
 
 def default_root(spec):
@@ -245,19 +305,16 @@ def main(argv=None):
     ap.add_argument("spec")
     ap.add_argument("--root")
     ap.add_argument("--ship")
+    ap.add_argument("--done", action="store_true", help="is the ship finished, rather than ready to build")
     a = ap.parse_args(argv)
     spec = Path(a.spec).resolve()
     if not spec.is_file():
-        print(json.dumps([blocker("spec", f"{spec} is not a file", "pass the spec path")], indent=2))
+        print(json.dumps({"blockers": [blocker("spec", f"{spec} is not a file", "pass the spec path")]}, indent=2))
         return 1
     root = Path(a.root).resolve() if a.root else default_root(spec)
-    if a.ship is not None:
-        result = check_ship(source_text(spec), spec.read_text(), root, a.ship)
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-        return 1 if result["blockers"] else 0
-    blockers = check(source_text(spec), root)
-    print(json.dumps(blockers, indent=2, ensure_ascii=False))
-    return 1 if blockers else 0
+    result = report(source_text(spec), spec.read_text(), root, a.ship, a.done)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 1 if result["blockers"] else 0
 
 
 if __name__ == "__main__":
