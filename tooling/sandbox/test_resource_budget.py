@@ -360,7 +360,7 @@ class ResourceBudgetTests(unittest.TestCase):
             self.assertEqual(handle.read().split(), ["first", "second", "third"])
         self.assertEqual(self.tickets(), [])
 
-    def test_an_urgent_waiter_jumps_the_normal_queue_and_keeps_fifo_within_its_lane(self):
+    def test_an_urgent_waiter_jumps_the_normal_queue_and_equal_jobs_keep_arrival_order(self):
         holder, release = self.hold_until_released()
         order = os.path.join(self.tmp.name, "order")
         waiters = []

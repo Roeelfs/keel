@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -427,7 +428,7 @@ def ticket_order(path):
     name = path.name
     if name.startswith('0-'):
         return (0, name[2:])
-    return (1, name.removeprefix('1-'))  # Legacy and prefixed normal tickets share FIFO.
+    return (1, name.removeprefix('1-'))  # Legacy and prefixed normal tickets share one order.
 
 
 def queue_position(live, ticket, fresh_after):
@@ -489,7 +490,7 @@ def start_jev_consult(directory, job_id, command, policy):
     return thread
 
 
-# The queue is first come, first served within a lane; the urgent lane is served first. The caller
+# The urgent lane is served first; `turn_delay_seconds` orders the waiters within a lane. The caller
 # decides what is urgent (the runner stays repo-agnostic) and says so with KEEL_HEAVY_PRIORITY.
 PRIORITY_LANES = {'urgent': '0', 'normal': '1'}
 
@@ -503,10 +504,75 @@ def job_priority(env=None):
     return value if value in PRIORITY_LANES else 'normal'
 
 
-def ticket_name(priority, now_ns, pid):
+HISTORY_BYTES = 8_000_000  # about a week of events (2026-12-22); parsed once per queued job, in 0.07 s
+MIN_RUNS = 3  # fewer finished runs than this is not a usual run time
+RECENT_RUNS = 20
+UNKNOWN_RUN_SECONDS = 60
+DELAY_PER_RUN_SECOND = 30
+AGE_LIMIT_SECONDS = 2700
+AGE_LIMIT_WAIT_SHARE = 0.75
+
+
+def run_keys(executable, args):
+    """What counts as "the same command", most specific first; `args` are `event_args`."""
+    return list(dict.fromkeys([(executable, *args), (executable, *args[:1]), (executable,)]))
+
+
+def finished_runs(directory):
+    """`(executable, args, seconds)` of the jobs that finished in the recent event history, oldest first."""
+    try:
+        with (directory / 'events.jsonl').open('rb') as stream:
+            stream.seek(max(0, stream.seek(0, os.SEEK_END) - HISTORY_BYTES))
+            lines = stream.read().splitlines()
+    except OSError:
+        return []
+    started, runs = {}, []
+    for line in lines:
+        try:
+            record = json.loads(line)
+            name, job_id = record['event'], record['job_id']
+            if name == 'started':
+                started[job_id] = record
+            elif name == 'completed' and job_id in started:
+                begin = started.pop(job_id)
+                seconds = (datetime.fromisoformat(record['ts']) - datetime.fromisoformat(begin['ts'])).total_seconds()
+                runs.append((begin['executable'], tuple(begin.get('args') or ()), max(0.0, seconds)))
+        except (ValueError, KeyError, TypeError):
+            continue  # A line cut by the window, or an event without a job.
+    return runs
+
+
+def usual_run_seconds(executable, args, runs):
+    """Median of the latest runs of the most specific command with enough of them, else None."""
+    for key in run_keys(executable, args):
+        seconds = [run[2] for run in runs if key in run_keys(run[0], run[1])][-RECENT_RUNS:]
+        if len(seconds) >= MIN_RUNS:
+            return statistics.median(seconds)
+    return None
+
+
+def turn_delay_seconds(usual, wait_seconds=None):
+    """The queue's one ordering rule: a job's turn is its arrival plus this delay, earliest turn first.
+
+    The delay grows with the usual run time, so shorter jobs go first, and it is capped, so within its
+    lane no job is passed by one arriving more than `AGE_LIMIT_SECONDS` after it. A job with a deadline
+    (`wait_seconds`) is delayed by at most a share of it, or it would defer before its turn.
+
+    The turn is fixed at arrival and is the ticket's name, so ordering costs no probe while waiting, and
+    a runner without this rule reads the same order from the same names: two versions never each wait
+    for the other. Such a runner's own ticket has no delay, so new arrivals never pass it.
+
+    An unknown command counts as `UNKNOWN_RUN_SECONDS`: such jobs had a median of 23 s but a mean of 246 s
+    (2026-12), so they go behind commands known to take seconds and ahead of those known to be long.
+    """
+    limit = AGE_LIMIT_SECONDS if wait_seconds is None else min(AGE_LIMIT_SECONDS, AGE_LIMIT_WAIT_SHARE * wait_seconds)
+    return min(limit, DELAY_PER_RUN_SECOND * (UNKNOWN_RUN_SECONDS if usual is None else usual))
+
+
+def ticket_name(priority, turn_ns, pid):
     """Keep normal ticket names compatible with timestamp-only runners."""
     lane = PRIORITY_LANES[priority]
-    stamp = f'{now_ns:020d}-{pid}.json'
+    stamp = f'{turn_ns:020d}-{pid}.json'
     return f'{lane}-{stamp}' if priority == 'urgent' else stamp
 
 
@@ -527,7 +593,7 @@ def blocking_pids(directory, live, ticket):
 def acquire(directory, policy, job_id, command, hold=False):
     """Queue for a slot. Returns (stream, slot), or None when the wait deadline defers the job.
 
-    `hold` (`with-heavy-lock --hold`) has no deadline: the job keeps its FIFO ticket in this process
+    `hold` (`with-heavy-lock --hold`) has no deadline: the job keeps its ticket in this process
     until a slot admits it, re-checking memory pressure and load on every claim, so its caller waits
     on one process exit instead of a deferral it has to requeue by hand (2026-12-16).
 
@@ -540,14 +606,17 @@ def acquire(directory, policy, job_id, command, hold=False):
     deadline = None if hold else started + policy.wait_seconds
     owner = processes()[os.getpid()]
     priority = job_priority()
-    ticket = queue / ticket_name(priority, time.time_ns(), owner.pid)
+    arrived_ns = time.time_ns()
+    usual = usual_run_seconds(job_class_of(command), event_args(command), finished_runs(directory))
+    delay = turn_delay_seconds(usual, None if hold else policy.wait_seconds)
+    ticket = queue / ticket_name(priority, arrived_ns + int(delay * 1e9), owner.pid)
     # 'class' lets admit_preview price the queue by what is actually waiting, not by the caller.
     record = {'pid': owner.pid, 'identity': owner.identity, 'job_id': job_id, 'enqueued': time.time(),
               'class': Path(command[0]).name if command else 'other-heavy', 'priority': priority}
     event(directory, 'queued', job_id=job_id, pid=os.getpid(), cwd=working_directory(),
           executable=Path(command[0]).name, args=event_args(command),
           wait_seconds=None if hold else policy.wait_seconds, hold=hold, caller=caller_runtime(),
-          priority=priority, load1=observed_load1())
+          priority=priority, load1=observed_load1(), usual_run_seconds=usual, turn_delay_seconds=round(delay, 1))
     progress_at = None
     budget_mb = None  # this job's class p90 RSS, read once on first reaching the front
     last_consult = time.monotonic()  # the first JEV consult starts with the first QUEUED line

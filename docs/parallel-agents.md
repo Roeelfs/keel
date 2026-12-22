@@ -72,7 +72,8 @@ within the ceiling and any live slots above it. A `started` event records its `s
 first three arguments after the executable; an argument containing `=` or longer
 than 120 characters is recorded as `<redacted>`. A `queued` event records the same
 `args` with `cwd`, `executable`, the effective `wait_seconds` and `caller` (`claude` or
-`codex`, the nearest such ancestor process, else null). A `deferred` event adds
+`codex`, the nearest such ancestor process, else null), plus `usual_run_seconds` (null when
+unknown) and `turn_delay_seconds`. A `deferred` event adds
 `waited_seconds`, the queue `position` and the `holder`'s executable and cwd, so a
 deferral names both the command that gave up and the job it waited on. Nested calls verify a live
 supervisor ancestor, process identity, job id and held lock. An ambient
@@ -102,10 +103,19 @@ Known follow-ups:
 
 ### Bounded admission and results
 
-Waiters queue in arrival order. Each writes a ticket under
-`~/.keel/heavy.slots/queue/`. A waiter may claim a slot only when no more live
-waiters are ahead of it than there are free slots, so admission stays in arrival
-order; it takes the lowest free slot.
+Shorter jobs go first, with an age limit. A waiter's turn is its arrival time plus 30
+seconds for each second the command usually runs, at most 45 minutes, or three quarters
+of the job's own wait limit if that is less. The earliest turn goes first, so a job is
+never passed by one that arrives later than that delay. The usual run time is the
+median of the command's last 20 finished runs in `events.jsonl`, matched on the
+recorded executable and arguments, then on the first argument, then on the
+executable alone; a command with fewer than three runs counts as 60 seconds.
+`KEEL_HEAVY_PRIORITY=urgent` jobs go before all others, in the same order among
+themselves. `heavy_runner.turn_delay_seconds` is the only owner of this rule.
+
+Each waiter writes a ticket under `~/.keel/heavy.slots/queue/`, named by its turn. A
+waiter may claim a slot only when no more live waiters are ahead of it than there
+are free slots; it takes the lowest free slot.
 A waiter that exits, is signalled, or is SIGKILLed stops holding its place: its
 own cleanup or the next waiter's process-identity check removes the ticket. Every
 waiter refreshes its ticket's modification time on each poll; a live waiter that

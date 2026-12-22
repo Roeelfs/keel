@@ -117,13 +117,13 @@ class PriorityLaneTests(unittest.TestCase):
         with mock.patch('sys.stderr'):
             self.assertEqual(heavy_runner.job_priority({'KEEL_HEAVY_PRIORITY': 'URGENT!'}), 'normal')
 
-    def test_ticket_names_sort_by_lane_then_enqueue_time(self):
+    def test_ticket_names_sort_by_lane_then_turn(self):
         names = [heavy_runner.ticket_name('normal', 1, 9), heavy_runner.ticket_name('urgent', 5, 9),
                  heavy_runner.ticket_name('normal', 2, 9), heavy_runner.ticket_name('urgent', 3, 9)]
         self.assertEqual(names[0], '00000000000000000001-9.json')
         self.assertEqual(sorted(names), [names[3], names[1], names[0], names[2]])
 
-    def test_legacy_and_prefixed_normal_tickets_share_fifo(self):
+    def test_legacy_and_prefixed_normal_tickets_share_one_order(self):
         names = ('00000000000000000001-1.json', '1-00000000000000000002-2.json',
                  '00000000000000000003-3.json', '0-00000000000000000004-4.json')
         with tempfile.TemporaryDirectory() as tmp:
