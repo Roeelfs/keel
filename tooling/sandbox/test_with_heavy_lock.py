@@ -75,7 +75,7 @@ class OneSlotOnly(unittest.TestCase):
             first = subprocess.Popen([wrapper, sys.executable, "-c", first_body], env=env)
             second = None
             try:
-                deadline = time.monotonic() + 4
+                deadline = time.monotonic() + 60
                 while not os.path.exists(first_started) and time.monotonic() < deadline:
                     time.sleep(.02)
                 self.assertTrue(os.path.exists(first_started))
@@ -83,8 +83,8 @@ class OneSlotOnly(unittest.TestCase):
                 time.sleep(.12)
                 self.assertFalse(os.path.exists(second_started),
                                  "KEEL_HEAVY_SLOTS must not allow a second command body")
-                self.assertEqual(first.wait(timeout=5), 0)
-                self.assertEqual(second.wait(timeout=5), 0)
+                self.assertEqual(first.wait(timeout=60), 0)
+                self.assertEqual(second.wait(timeout=60), 0)
                 self.assertTrue(os.path.exists(first_finished))
                 self.assertTrue(os.path.exists(second_started))
             finally:

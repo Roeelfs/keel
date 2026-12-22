@@ -201,11 +201,28 @@ class Process:
     state: str
 
 
+PROCESS_LIST_TIMEOUTS = (5, 10, 20)
+
+
+def list_processes():
+    """`ps` output, asked again when a load spike makes it slow.
+
+    2026-12-22, load 194 on 12 cores: one 5 s timeout refused waiting jobs with exit 69, though the
+    same listing took 0.3 s a moment later.
+    """
+    for attempt, seconds in enumerate(PROCESS_LIST_TIMEOUTS, 1):
+        try:
+            return subprocess.run(
+                ['ps', '-axo', 'pid=,ppid=,pgid=,rss=,stat=,lstart='],
+                text=True, capture_output=True, check=True, timeout=seconds,
+                env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'})  # lstart is an identity: fix its format.
+        except subprocess.TimeoutExpired:
+            if attempt == len(PROCESS_LIST_TIMEOUTS):
+                raise
+
+
 def processes():
-    result = subprocess.run(
-        ['ps', '-axo', 'pid=,ppid=,pgid=,rss=,stat=,lstart='],
-        text=True, capture_output=True, check=True, timeout=5,
-        env={**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'})  # lstart is an identity: fix its format.
+    result = list_processes()
     result_rows = {}
     for line in result.stdout.splitlines():
         fields = line.split(None, 5)

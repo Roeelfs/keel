@@ -8,7 +8,7 @@ stdlib only: ``python3 tooling/sandbox/test_heavy_queue_events.py``.
 import json
 import os
 import signal
-import sys
+import subprocess
 import time
 import unittest
 from unittest import mock
@@ -16,9 +16,10 @@ from unittest import mock
 import heavy_resources
 import queue_wait
 from heavy_resources import Policy
+from resource_test_support import isolated_wrapper
 from test_heavy_lock_hold import HoldFixture, wait_for
 
-PROMPT_SECONDS = 2.5
+PROMPT_SECONDS = 12  # generous for a loaded host, far under the 30 s recheck
 
 
 @unittest.skipUnless(queue_wait.HAS_KQUEUE, 'event wakes need kqueue')
@@ -59,7 +60,7 @@ class QueueEvents(HoldFixture):
         first, waiting = self.queue_behind_a_running_job('b', 'c', 'd')
         self.gate.touch()
         for child in [first, *waiting]:
-            self.assertEqual(child.wait(timeout=25), 0)
+            self.assertEqual(child.wait(timeout=90), 0)
         lines = self.lines()
         self.assertEqual([line[:2] for line in lines],
                          [[edge, name] for name in ('first', 'b', 'c', 'd') for edge in ('start', 'end')])
@@ -71,8 +72,8 @@ class QueueEvents(HoldFixture):
         ahead.kill()  # leaves its ticket behind
         ahead.wait(timeout=5)
         self.gate.touch()
-        self.assertTrue(wait_for(lambda: self.started('behind'), PROMPT_SECONDS + 0.5))
-        self.assertEqual(behind.wait(timeout=10), 0)
+        self.assertTrue(wait_for(lambda: self.started('behind'), PROMPT_SECONDS))
+        self.assertEqual(behind.wait(timeout=60), 0)
 
     def test_a_killed_supervisor_wakes_the_next_waiter(self):
         first, (waiter,) = self.queue_behind_a_running_job('next')
@@ -81,20 +82,54 @@ class QueueEvents(HoldFixture):
         first.kill()  # no release is announced
         os.killpg(lease['pgid'], signal.SIGKILL)
         first.wait(timeout=5)
-        self.assertTrue(wait_for(lambda: self.started('next'), 5))
-        self.assertEqual(waiter.wait(timeout=10), 0)
+        self.assertTrue(wait_for(lambda: self.started('next'), PROMPT_SECONDS))
+        self.assertEqual(waiter.wait(timeout=60), 0)
 
     def test_a_blocked_waiter_keeps_its_heartbeat_fresh(self):
         first, (waiter,) = self.queue_behind_a_running_job('next')
         time.sleep(3.5)  # past the 3 s staleness floor
         self.assertLess(time.time() - self.queue()[0].stat().st_mtime, 2.5)
         self.gate.touch()
-        self.assertEqual(waiter.wait(timeout=15), 0)
+        self.assertEqual(waiter.wait(timeout=60), 0)
 
     def test_a_mistyped_option_is_not_queued_as_a_job(self):
         child = self.start('pass', '--help')
-        self.assertEqual(child.wait(timeout=10), 64)
+        self.assertEqual(child.wait(timeout=60), 64)
         self.assertEqual(self.events(), [])
+
+
+class SlowProcessListing(HoldFixture):
+    def test_a_slow_ps_is_asked_again_with_more_time(self):
+        asked = []
+
+        def run(cmd, **kwargs):
+            asked.append(kwargs['timeout'])
+            if len(asked) < 3:
+                raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+            return subprocess.CompletedProcess(cmd, 0, stdout='7 1 7 1024 S Tue Dec 22 10:00:00 2026\n')
+        with mock.patch.object(heavy_resources.subprocess, 'run', side_effect=run):
+            self.assertEqual(list(heavy_resources.processes()), [7])
+        self.assertEqual(asked, [5, 10, 20])
+
+    def test_a_timed_out_ps_keeps_the_job_in_line(self):
+        slow = self.home / 'slow'
+        self.wrapper = isolated_wrapper(self.home, (
+            'import subprocess\n'
+            'heavy_resources.free_percent = lambda: 90.0\n'
+            'heavy_resources.total_memory_mb = lambda: 16384.0\n'
+            'listing = heavy_resources.processes\n'
+            f'slow, queue = Path({str(slow)!r}), Path({str(self.home)!r}) / ".keel/heavy.slots/queue"\n'
+            'def processes():\n'
+            '    seen = slow.read_text() if slow.exists() else ""\n'
+            '    if len(seen) < 3 and list(queue.glob("*.json")):  # only while the job waits in line\n'
+            '        slow.write_text(seen + "x")\n'
+            '        raise subprocess.TimeoutExpired("ps", 5)\n'
+            '    return listing()\n'
+            'heavy_resources.processes = processes\n'))
+        child = self.start('pass', '--hold', '--')
+        self.assertEqual(child.wait(timeout=90), 0)
+        self.assertEqual(slow.read_text(), 'xxx')
+        self.assertEqual([e['reason'] for e in self.events() if e['event'] == 'completed'], ['exit'])
 
 
 class IdleMachineStartsTheFrontJob(unittest.TestCase):

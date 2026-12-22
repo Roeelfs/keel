@@ -16,7 +16,7 @@ from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds
                              job_members, load_policy, processes, read_record, total_memory_mb, write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
-from queue_wait import RECHECK_POLLS, QueueWatch, announce_release, wait_for_exit
+from queue_wait import BACK_RECHECK_POLLS, FRONT_RECHECK_POLLS, QueueWatch, announce_release, wait_for_exit
 
 QUEUE_PROGRESS_SECONDS = 30
 
@@ -563,38 +563,45 @@ def acquire(directory, policy, job_id, command, hold=False):
             pass  # Restored on the next check.
     watch = None
     woken = False
+    live, position = [], policy.slots  # until the first check answers
     try:
-        watch = QueueWatch(directory, queue)
+        watch = QueueWatch(directory)
         write_record(ticket, record)
         while True:
             beat()
-            live = prune_tickets(queue)
-            if ticket not in live:
-                write_record(ticket, record)  # Restore a wrongly pruned ticket at its original place.
-                live = sorted([*live, ticket])
-            # Skip, never delete, a live waiter whose heartbeat stalled -- or one that is yielding
-            # (refused for memory, so a smaller job behind it may use the slot it cannot).
-            position = queue_position(live, ticket, inventory.fresh_after(policy))
-            reason = 'resource_busy'
-            if position <= policy.slots:  # A waiter behind every slot's worth of waiters cannot be next.
-                if budget_mb is None:
-                    budget_mb = job_budget(command, policy)
-                jev_admit = jev_admits(command, policy)
-                stream, claimed = claim_slot(directory, policy, position, budget_mb=budget_mb,
-                                             jev_admit=jev_admit, job_class=job_class_of(command),
-                                             job_id=job_id, owner=owner, ticket=ticket)
-                if stream:
-                    if jev_admit:
-                        invalidate_jev_admit(command)  # one admit = one job
-                    return stream, claimed
-                reason = claimed
-                if reason == 'memory_pressure' and time.monotonic() - last_consult >= policy.decision_ttl_s:
-                    start_jev_consult(directory, job_id, command, policy)  # refresh the grey-zone verdict
-                    last_consult = time.monotonic()
+            try:
+                live = prune_tickets(queue)
+                if ticket not in live:
+                    write_record(ticket, record)  # Restore a wrongly pruned ticket at its original place.
+                    live = sorted([*live, ticket])
+                # Skip, never delete, a live waiter whose heartbeat stalled -- or one that is yielding
+                # (refused for memory, so a smaller job behind it may use the slot it cannot).
+                position = queue_position(live, ticket, inventory.fresh_after(policy))
+                reason = 'resource_busy'
+                if position <= policy.slots:  # A waiter behind every slot's worth of waiters cannot be next.
+                    if budget_mb is None:
+                        budget_mb = job_budget(command, policy)
+                    jev_admit = jev_admits(command, policy)
+                    stream, claimed = claim_slot(directory, policy, position, budget_mb=budget_mb,
+                                                 jev_admit=jev_admit, job_class=job_class_of(command),
+                                                 job_id=job_id, owner=owner, ticket=ticket)
+                    if stream:
+                        if jev_admit:
+                            invalidate_jev_admit(command)  # one admit = one job
+                        return stream, claimed
+                    reason = claimed
+                    if reason == 'memory_pressure' and time.monotonic() - last_consult >= policy.decision_ttl_s:
+                        start_jev_consult(directory, job_id, command, policy)  # refresh the grey-zone verdict
+                        last_consult = time.monotonic()
+            except subprocess.TimeoutExpired:
+                # A slow `ps` says nothing about this job: keep its place and check again (2026-12-22, a
+                # held job lost position 7 after nine minutes to one 5 s listing).
+                reason = 'host_probe_slow'
             yielding = reason == 'memory_pressure' and time.monotonic() - started < YIELD_MAX_SECONDS
             if bool(record.get('yield')) != yielding:
                 record = {**record, 'yield': yielding}
                 write_record(ticket, record)
+                announce_release(directory)  # The waiter behind may now pass this one.
             now = time.monotonic()
             if deadline is not None and now >= deadline:
                 event(directory, 'deferred', job_id=job_id, reason=reason,
@@ -619,7 +626,9 @@ def acquire(directory, policy, job_id, command, hold=False):
                 progress_at = now + QUEUE_PROGRESS_SECONDS
             # One short recheck after a wake covers a lock released just behind its event, and a claim
             # that lost `admission.lock` to another waiter woken by the same event.
-            pause = policy.poll_seconds * (1 if woken else RECHECK_POLLS)
+            at_front = position <= policy.slots
+            pause = policy.poll_seconds * (1 if woken and at_front else FRONT_RECHECK_POLLS if at_front
+                                           else BACK_RECHECK_POLLS)
             if deadline is not None:
                 pause = min(pause, max(0, deadline - time.monotonic()))
             woken = watch.wait(pause, policy.poll_seconds, blocking_pids(directory, live, ticket), beat)

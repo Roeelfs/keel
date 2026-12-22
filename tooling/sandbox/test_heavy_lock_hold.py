@@ -19,7 +19,7 @@ from resource_test_support import isolated_wrapper
 WAIT_SECONDS = 0.3
 
 
-def wait_for(predicate, seconds=6):
+def wait_for(predicate, seconds=60):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if predicate():
@@ -98,8 +98,8 @@ class DeferredIsQueuedThenNotified(HoldFixture):
         self.assertEqual(len(self.queue()), 1, 'the held job must keep exactly one queue ticket')
 
         release.touch()
-        self.assertEqual(holder.wait(timeout=10), 0)
-        self.assertEqual(held.wait(timeout=10), 7, 'the one exit carries the command\'s own exit code')
+        self.assertEqual(holder.wait(timeout=60), 0)
+        self.assertEqual(held.wait(timeout=60), 7, 'the one exit carries the command\'s own exit code')
         self.assertTrue(held_ran.exists())
         stderr = held.stderr.read()
         self.assertIn('held until a slot admits it (--hold)', stderr)
@@ -129,7 +129,7 @@ class HeldJobRechecksPressure(HoldFixture):
         self.assertNotIn('deferred', [e['event'] for e in self.events()])
 
         self.free.write_text('90')
-        self.assertEqual(held.wait(timeout=10), 3)
+        self.assertEqual(held.wait(timeout=60), 3)
         self.assertTrue(ran.exists())
 
 

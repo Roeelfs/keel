@@ -1,11 +1,13 @@
 """Event-driven waiting for the heavy-work queue.
 
 A waiter blocks until something that can change its turn happens: a job releases its slot
-(`RELEASE_FILE` is touched after the slot lock closes), a ticket joins or leaves the queue directory,
-or a watched process (the running job's supervisor, a waiter ahead) exits without cleaning up.
+(`RELEASE_FILE` is touched after the slot lock closes), or a watched process (the running job's
+supervisor, a waiter ahead) exits. A job JOINING the line wakes nobody: it cannot bring a turn closer,
+and waking every waiter for it cost one process scan each (2026-12-22, 17 waiters).
 While blocked it only refreshes its ticket's heartbeat; no `ps` and no host probe runs.
 
-`recheck_seconds` bounds the wait for conditions that raise no event, such as free memory.
+Conditions that raise no event, such as free memory, are rechecked every `FRONT_RECHECK_POLLS` by the
+waiters that could start now, and every `BACK_RECHECK_POLLS` by the rest.
 Hosts without kqueue fall back to sleeping one poll interval.
 """
 import os
@@ -14,7 +16,8 @@ import time
 
 RELEASE_FILE = 'released'
 HEARTBEAT_SECONDS = 1.0  # below inventory.fresh_after's 3 s, so a blocked waiter never looks stalled
-RECHECK_POLLS = 10
+FRONT_RECHECK_POLLS = 10
+BACK_RECHECK_POLLS = 60
 HAS_KQUEUE = hasattr(select, 'kqueue')
 
 
@@ -47,28 +50,26 @@ def wait_for_exit(pid, seconds):
 class QueueWatch:
     """Events since the previous wait are kept, so a release between a failed claim and the wait is not lost."""
 
-    def __init__(self, directory, queue_directory):
-        self.descriptors, self.watched, self.kqueue = [], set(), None
+    def __init__(self, directory):
+        self.descriptor, self.watched, self.kqueue = None, set(), None
         if not HAS_KQUEUE:
             return
         release = directory / RELEASE_FILE
         release.touch(mode=0o600)
         self.kqueue = select.kqueue()
         try:
-            for path in (release, queue_directory):
-                descriptor = os.open(path, os.O_RDONLY)
-                self.descriptors.append(descriptor)
-                self.kqueue.control([select.kevent(
-                    descriptor, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                    select.KQ_NOTE_WRITE | (select.KQ_NOTE_ATTRIB if path == release else 0))], 0, 0)
+            self.descriptor = os.open(release, os.O_RDONLY)
+            self.kqueue.control([select.kevent(self.descriptor, select.KQ_FILTER_VNODE,
+                                               select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                               select.KQ_NOTE_WRITE | select.KQ_NOTE_ATTRIB)], 0, 0)
         except OSError:
             self.close()
             raise
 
     def close(self):
-        for descriptor in self.descriptors:
-            os.close(descriptor)
-        self.descriptors = []
+        if self.descriptor is not None:
+            os.close(self.descriptor)
+            self.descriptor = None
         if self.kqueue is not None:
             self.kqueue.close()
             self.kqueue = None
