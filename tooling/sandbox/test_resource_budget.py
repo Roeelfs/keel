@@ -104,7 +104,8 @@ class ResourceBudgetTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def env(self, **extra):
-        result = dict(os.environ)
+        # Tests run inside a queued heavy job; its own limits must not reach the fixture runner.
+        result = {name: value for name, value in os.environ.items() if not name.startswith("KEEL_HEAVY_")}
         result.update({
             "HOME": self.tmp.name,
             "KEEL_HEAVY_POLL_SECONDS": "0.05",
