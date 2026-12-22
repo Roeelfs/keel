@@ -376,16 +376,20 @@ def main(arguments):
         print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
                                                  'additionalContext': guidance}}))
         return 0
-    if tool_input.get('run_in_background') is True:
+    backgrounded = tool_input.get('run_in_background') is True
+    rewritable = (chain_is_safe(command) or split_output_filter(command)) and not headless_lane()
+    timeout = tool_input.get('timeout')
+    if backgrounded and (not rewritable or isinstance(timeout, (int, float)) and timeout >= HOLD_TIMEOUT_MS):
         return 0
-    if (chain_is_safe(command) or split_output_filter(command)) and not headless_lane():
+    if rewritable:
         # run_in_background is a flag on the whole Bash call, not a text edit -- it is safe
         # for any `;`/`&&` chain regardless of how many statements it has, and for one that
         # ends in a single pipe into a read-only output filter (`| tail -8`). Any other pipe
         # stays denied: backgrounding it says nothing about what the downstream stage does.
         note = ('Long-running command (' + slow + ') queued to run in background '
-                '(run_in_background: true) automatically; the harness re-invokes you when it exits.')
-        return allow_rewrite(tool_input, command, True, note)
+                '(run_in_background: true) automatically; the harness re-invokes you when it exits. Its '
+                'timeout is 2 hours, so waiting for its turn does not kill it.')
+        return allow_rewrite(tool_input, command, True, note, hold=True)
     if headless_lane():
         guidance += HEADLESS_TIMEOUT_GUIDANCE
     return deny(guidance)

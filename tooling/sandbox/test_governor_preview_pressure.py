@@ -125,7 +125,8 @@ PINNED = {
     'evaluate_load': '96c694ec5365d4c784adf64645e55a460a58ca88274f1604108ab7dc72a0bcf7',
     # Moved deliberately 2026-12-08 (burst admission): claim-time budget lease, admission gap,
     # admission.lock around the check-and-write.
-    'claim_slot': '90b9010f5e3552fc2459a51360930925f94535bd48eddab68afb9a26af3620c7',
+    # Re-pinned 2026-12-22: the queue-position recheck under admission.lock had moved it without this pin.
+    'claim_slot': 'a9b2ba3850ce8ab39bc7f52c33666addb263a2f1c3b4d923f6e50cec9a685968',
 }
 
 

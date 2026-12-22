@@ -62,15 +62,17 @@ class LoadEvaluatorTests(unittest.TestCase):
 
     def test_cpu_pressure_is_the_deny_reason(self):
         self.machine(load1=14.2)
-        result = self.preview(Policy(min_free_percent=0))
+        self.hold_slot(1)
+        result = self.preview(Policy(slots=2, max_slots=2, min_free_percent=0))
         self.assertEqual(result['decision'], 'deny')
         self.assertEqual(result['deny_reason'], 'cpu_pressure')
         self.assertEqual(result['load']['cpu_reason'], 'cpu_pressure')
 
     def test_memory_pressure_is_the_effective_blocker_and_cpu_is_still_observed(self):
         self.machine(load1=14.2)
+        self.hold_slot(1)
         with mock.patch.object(heavy_runner, 'pressure_reason', return_value='memory_pressure'):
-            result = self.preview(Policy())
+            result = self.preview(Policy(slots=2, max_slots=2))
         self.assertEqual(result['deny_reason'], 'memory_pressure')
         self.assertEqual(result['load']['memory'], 'pressure')
         self.assertEqual(result['load']['cpu_reason'], 'cpu_pressure')

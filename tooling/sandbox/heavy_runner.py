@@ -16,6 +16,7 @@ from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds
                              job_members, load_policy, processes, read_record, total_memory_mb, write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
+from queue_wait import RECHECK_POLLS, QueueWatch, announce_release, wait_for_exit
 
 QUEUE_PROGRESS_SECONDS = 30
 
@@ -509,12 +510,29 @@ def ticket_name(priority, now_ns, pid):
     return f'{lane}-{stamp}' if priority == 'urgent' else stamp
 
 
+def blocking_pids(directory, live, ticket):
+    """The processes whose exit can give `ticket` its turn: running jobs' supervisors and leaders, and waiters ahead."""
+    def field(path, *names):
+        try:
+            record = read_record(path) or {}
+        except (OSError, ValueError):
+            return []
+        return [record.get(name) for name in names]
+    running = [pid for slot in range(1, MAX_SLOTS + 1)
+               for pid in field(lease_path(directory, slot), 'supervisor_pid', 'pgid')]
+    order = ticket_order(ticket)
+    return running + [pid for path in live if ticket_order(path) < order for pid in field(path, 'pid')]
+
+
 def acquire(directory, policy, job_id, command, hold=False):
     """Queue for a slot. Returns (stream, slot), or None when the wait deadline defers the job.
 
     `hold` (`with-heavy-lock --hold`) has no deadline: the job keeps its FIFO ticket in this process
     until a slot admits it, re-checking memory pressure and load on every claim, so its caller waits
     on one process exit instead of a deferral it has to requeue by hand (2026-12-16).
+
+    Between checks the waiter blocks in `queue_wait` and is woken by the release of a slot, so the next
+    job starts as soon as the previous one ends (2026-12-22).
     """
     queue = directory / 'queue'
     queue.mkdir(exist_ok=True, mode=0o700)
@@ -538,13 +556,18 @@ def acquire(directory, policy, job_id, command, hold=False):
         raise Interrupted(signum)
     for sig in handlers:
         signal.signal(sig, interrupted)
+    def beat():
+        try:
+            os.utime(ticket)  # Heartbeat: a stopped or hung waiter stops refreshing its ticket.
+        except FileNotFoundError:
+            pass  # Restored on the next check.
+    watch = None
+    woken = False
     try:
+        watch = QueueWatch(directory, queue)
         write_record(ticket, record)
         while True:
-            try:
-                os.utime(ticket)  # Heartbeat: a stopped or hung waiter stops refreshing its ticket.
-            except FileNotFoundError:
-                pass  # Restored below.
+            beat()
             live = prune_tickets(queue)
             if ticket not in live:
                 write_record(ticket, record)  # Restore a wrongly pruned ticket at its original place.
@@ -594,9 +617,15 @@ def acquire(directory, policy, job_id, command, hold=False):
                 print(f'with-heavy-lock: {label} at position {position}{waited}; '
                       f'{holder_description(directory, policy)}; {until}.', file=sys.stderr)
                 progress_at = now + QUEUE_PROGRESS_SECONDS
-            remaining = policy.poll_seconds if deadline is None else deadline - time.monotonic()
-            time.sleep(min(policy.poll_seconds, max(0, remaining)))
+            # One short recheck after a wake covers a lock released just behind its event, and a claim
+            # that lost `admission.lock` to another waiter woken by the same event.
+            pause = policy.poll_seconds * (1 if woken else RECHECK_POLLS)
+            if deadline is not None:
+                pause = min(pause, max(0, deadline - time.monotonic()))
+            woken = watch.wait(pause, policy.poll_seconds, blocking_pids(directory, live, ticket), beat)
     finally:
+        if watch is not None:
+            watch.close()
         ticket.unlink(missing_ok=True)
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
@@ -808,7 +837,7 @@ def supervise(child, job, policy, max_seconds, directory, job_id, interruption, 
                   peak_rss_mb=round(peak, 2), exit_code=result)
             warn_headroom_low(directory, job_id, job_class, peak, cap)
             return result
-        time.sleep(policy.poll_seconds)
+        wait_for_exit(child.pid, policy.poll_seconds)
 
 
 def event_args(command):
@@ -888,6 +917,7 @@ def run_job(command, directory, policy, job_id, stream, slot):
             print(f'with-heavy-lock: {count} job processes outlived SIGKILL; the lease is kept until they exit.',
                   file=sys.stderr)
         stream.close()
+        announce_release(directory)
         for sig, handler in original_handlers.items():
             signal.signal(sig, handler)
 
@@ -1094,7 +1124,7 @@ def main():
             command = command[1:]
         if command[:1] == ['--']:
             command = command[1:]
-        if not command:
+        if not command or command[0].startswith('--') and sys.argv[1:2] != ['--']:  # `--help` or a mistyped option is never a job
             print('usage: with-heavy-lock [--status|--check-lease|--cpu-check|--classify -- ARGV] '
                   '| [--hold] [--] COMMAND [ARGS...]', file=sys.stderr)
             return 64

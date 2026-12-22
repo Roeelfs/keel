@@ -347,6 +347,10 @@ def cpu_state(policy, running_jobs, job_sessions=frozenset()):
     (at least interactive_reserve_cores) is reserved from it and heavy jobs are capped at
     interactive_max_jobs. The load average already contains that load, so the reserve is headroom
     kept for it, not a double count. Read errors fail open.
+
+    `cpu_pressure` only refuses a job that would run BESIDE another. With no heavy job running, waiting
+    cannot lower a load the queue did not create: 2026-12-22, 50 of 65 deferrals in 24 h were
+    `cpu_pressure`, and jobs waited 2.3 h with every slot empty.
     """
     try:
         load1 = os.getloadavg()[0]
@@ -363,7 +367,7 @@ def cpu_state(policy, running_jobs, job_sessions=frozenset()):
         reason = 'protected_app:' + protected
     elif foreground_busy and running_jobs >= policy.interactive_max_jobs:
         reason = 'interactive_foreground'
-    elif policy.max_load_per_core and load1 > capacity:
+    elif running_jobs and policy.max_load_per_core and load1 > capacity:
         reason = 'cpu_pressure'
     return {'reason': reason, 'load1': round(load1, 2), 'ncpu': ncpu, 'capacity': round(capacity, 2),
             'reserve_cores': round(reserve, 2), 'foreground_busy': foreground_busy,

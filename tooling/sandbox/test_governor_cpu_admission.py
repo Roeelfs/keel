@@ -34,7 +34,10 @@ class LoadGateTests(unittest.TestCase):
         self.assertIsNone(state(Policy(), 0, 10.0)['reason'])  # 10 <= 0.85 x 12 = 10.2
 
     def test_queues_above_the_per_core_threshold(self):
-        self.assertEqual(state(Policy(), 0, 10.5)['reason'], 'cpu_pressure')
+        self.assertEqual(state(Policy(), 1, 10.5)['reason'], 'cpu_pressure')
+
+    def test_load_never_holds_back_the_only_job(self):
+        self.assertIsNone(state(Policy(), 0, 60.0)['reason'])
 
     def test_zero_threshold_disables_the_gate(self):
         self.assertIsNone(state(Policy(max_load_per_core=0), 0, 99.0)['reason'])
@@ -58,7 +61,7 @@ class InteractiveForegroundTests(unittest.TestCase):
         self.assertEqual((result['reason'], result['reserve_cores'], result['foreground_busy']), (None, 0.0, False))
 
     def test_busy_frontmost_app_reserves_the_minimum(self):
-        result = state(Policy(), 0, 9.0, rows=[(FRONT, 90.0), (IDLE, 1.0)])
+        result = state(Policy(interactive_max_jobs=2), 1, 9.0, rows=[(FRONT, 90.0), (IDLE, 1.0)])
         self.assertEqual((result['capacity'], result['reason']), (8.2, 'cpu_pressure'))  # 10.2 - 2
 
     def test_reserve_counts_busy_bystanders_but_not_heavy_jobs(self):
@@ -106,7 +109,7 @@ class PolicyLoadTests(unittest.TestCase):
 
 
 class ProtectedAppTests(unittest.TestCase):
-    def run_state(self, policy, comms, load1=1.0):
+    def run_state(self, policy, comms, load1=1.0, running=0):
         def run(cmd, **_kwargs):
             if cmd[-1] == 'comm=':
                 return subprocess.CompletedProcess([], 0, stdout=comms)
@@ -115,7 +118,7 @@ class ProtectedAppTests(unittest.TestCase):
                 mock.patch.object(heavy_resources.os, 'cpu_count', return_value=12), \
                 mock.patch.object(heavy_resources, 'frontmost_pid', return_value=None), \
                 mock.patch.object(heavy_resources.subprocess, 'run', side_effect=run):
-            return heavy_resources.cpu_state(policy, 0)
+            return heavy_resources.cpu_state(policy, running)
 
     GAME = '/Applications/MapleStory Launcher.app/Contents/MacOS/MapleStory Launcher\n/bin/zsh\n'
 
@@ -134,7 +137,7 @@ class ProtectedAppTests(unittest.TestCase):
         self.assertEqual(self.run_state(policy, '/Applications/Steam.app/x\n')['reason'], 'protected_app:Steam')
 
     def test_high_load_per_core_still_defers_without_a_protected_app(self):
-        self.assertEqual(self.run_state(Policy(), '/bin/zsh\n', load1=17.0)['reason'], 'cpu_pressure')
+        self.assertEqual(self.run_state(Policy(), '/bin/zsh\n', load1=17.0, running=1)['reason'], 'cpu_pressure')
 
     def test_ps_failure_fails_open(self):
         with mock.patch.object(heavy_resources.os, 'getloadavg', return_value=(1, 0, 0)), \

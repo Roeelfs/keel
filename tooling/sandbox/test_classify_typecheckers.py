@@ -33,6 +33,21 @@ class TypecheckerClassificationTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(heavy_command.classify(command))
 
+    def test_every_local_test_and_lint_entrypoint_is_heavy(self):
+        for command in ('node --test a.test.mjs', 'node --import tsx --test', 'pytest', 'pytest -q x', 'python -m pytest',
+                        'python3 -I -m unittest discover', 'python3 tooling/test_x.py -v', 'python3.12 a_test.py',
+                        'npx playwright test', 'eslint .', 'pnpm lint', 'pnpm run lint:fix', 'pnpm exec turbo run lint'):
+            with self.subTest(command=command):
+                self.assertIsNotNone(heavy_command.classify(command))
+                self.assertIsNotNone(heavy_command.unparsed_heavy_token(command + ' "x'))
+
+    def test_ordinary_scripts_and_info_flags_stay_light(self):
+        for command in ('python3 build_report.py', 'python3 -c "import test_x"', 'python3 -m json.tool test_x.py',
+                        'python3 report.py test_x.py', 'node tooling/lint/x.mjs', 'pytest --version', 'playwright install',
+                        'npx playwright test --list', 'eslint --version', 'cat test_x.py'):
+            with self.subTest(command=command):
+                self.assertIsNone(heavy_command.classify(command))
+
     def test_unparsed_text_names_a_typechecker(self):
         self.assertEqual(heavy_command.unparsed_heavy_token('tsc7 -p "x'), 'tsc7')
 
