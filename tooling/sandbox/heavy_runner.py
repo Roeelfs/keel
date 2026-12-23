@@ -747,12 +747,16 @@ class Job:
         self.lease = lease
         self.recorded = None  # The member list last written; None until the lease is published.
         self.lease_error = None
+        self.leader_ended = False  # The main process is a zombie: unreaped, so its pid cannot be reused.
+        self.detached = {}  # pid -> identity of live descendants that left the session (setsid).
 
     def members(self):
         table = processes()
         if 'leader_identity' not in self.lease:  # First sample: the child is still behind its gate.
             self.lease = {**self.lease, 'leader_identity': table[self.root].identity}
         members = job_members(self.root, self.lease['leader_identity'], table)
+        self.leader_ended = self.root not in table or table[self.root].state.startswith('Z')
+        self.detached = detached_descendants(members, self.detached, table)
         recorded = sorted([p.pid, p.pgid, p.identity] for p in members)
         if recorded != self.recorded:
             try:
@@ -774,8 +778,8 @@ class Job:
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             return None  # Unknown, never "gone".
 
-    def stop(self):
-        """TERM, a grace period, KILL, then up to 2 s for the job to vanish.
+    def stop(self, term_seconds=0.3):
+        """TERM, up to `term_seconds` to exit, KILL, then up to 2 s for the job to vanish.
 
         Returns the members still alive afterwards, or None when sampling failed and survival is unknown.
         """
@@ -792,7 +796,10 @@ class Job:
             else:
                 signal_members(members, self.root, sig)
             if sig == signal.SIGTERM:
+                deadline = time.monotonic() + term_seconds
                 time.sleep(0.3)
+                while time.monotonic() < deadline and self.sampled() != []:
+                    time.sleep(0.3)
         # A process forked after the last sample, or stuck in uninterruptible I/O, can outlive KILL.
         deadline = time.monotonic() + 2
         while True:
@@ -800,6 +807,45 @@ class Job:
             if survivors == [] or time.monotonic() >= deadline:
                 return survivors
             time.sleep(0.1)
+
+
+def detached_descendants(members, known, table):
+    """`{pid: identity}` of live processes the job started that are no longer in its session.
+
+    Proven by parentage alone: the parent is a member, or a process already proven here, in this same sample.
+    """
+    inside = {p.pid for p in members}
+    found = {pid: identity for pid, identity in known.items()
+             if pid in table and table[pid].identity == identity and not table[pid].state.startswith('Z')}
+    while True:
+        new = {p.pid: p.identity for p in table.values()
+               if (p.ppid in inside or p.ppid in found) and p.pid not in inside and p.pid not in found
+               and not p.state.startswith('Z')}
+        if not new:
+            return found
+        found = {**found, **new}
+
+
+def describe_processes(pids):
+    """`{pid, cpu_percent, command}` of each pid still running; only the pid when `ps` cannot answer."""
+    if not pids:
+        return []
+    try:
+        result = subprocess.run(['ps', '-o', 'pid=,pcpu=,command=', '-p', ','.join(map(str, sorted(pids)))],
+                                text=True, errors='replace', capture_output=True, timeout=5,
+                                env={**os.environ, 'LC_ALL': 'C'})
+        rows = [line.split() for line in result.stdout.splitlines()]
+        return [{'pid': int(row[0]), 'cpu_percent': float(row[1]), 'command': ' '.join([row[2], *event_args(row[2:])])}
+                for row in rows if len(row) > 2]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [{'pid': pid} for pid in sorted(pids)]
+
+
+def report_leftovers(leftovers, outcome):
+    for process in leftovers:
+        print(f"with-heavy-lock: this job's main process ended but left pid {process['pid']} running "
+              f"({process.get('command', 'command unknown')}, {process.get('cpu_percent', '?')}% CPU); {outcome}",
+              file=sys.stderr)
 
 
 def signal_members(members, root, sig):
@@ -825,6 +871,9 @@ def observed_free_percent():
 
 
 SAMPLE_BLIND_SECONDS = 60
+# Once the main process has ended, what it left running gets this long to finish before it is stopped.
+LEFTOVER_GRACE_SECONDS = 30
+LEFTOVER_TERM_SECONDS = 3  # Between TERM and KILL, so a server can close its files.
 
 
 def newer_job_running(directory, lease):
@@ -857,11 +906,36 @@ def warn_headroom_low(directory, job_id, job_class, peak, cap):
           f'{RSS_HEADROOM_WARN_FRACTION:.0%} of its {cap:g} MiB cap.', file=sys.stderr)
 
 
+def finish(child, job, members, directory, job_id, job_class, peak, cap):
+    """Close a job whose main process ended: stop what it left in its session, and name every leftover.
+
+    The main process is reaped only after the stop, so the session id signalled cannot belong to anyone else.
+    A detached leftover is named, never stopped: leaving the session is how a daemon asks to outlive its job.
+    """
+    leftovers = describe_processes([p.pid for p in members])
+    survivors = job.stop(LEFTOVER_TERM_SECONDS) if members else []
+    code = child.wait(timeout=5)
+    result = code if code >= 0 else 128 - code
+    detached = describe_processes(job.detached)
+    left = {key: value for key, value in (('leftovers', leftovers), ('detached', detached)) if value}
+    if survivors != []:
+        left['survivors'] = 'unknown' if survivors is None else len(survivors)
+    event(directory, 'completed', job_id=job_id, reason='exit', peak_rss_mb=round(peak, 2), exit_code=result, **left)
+    outcome = f'stopped it after {LEFTOVER_GRACE_SECONDS:g}s to hand on the slot' if survivors == [] else \
+        'tried to stop it, but not everything ended'
+    report_leftovers(leftovers, outcome + '. Work that must finish has to be waited for by the main process.')
+    report_leftovers(detached, 'it detached itself, so it was not stopped and now runs beside the next job. '
+                               'Stop it only if this job started it for itself.')
+    warn_headroom_low(directory, job_id, job_class, peak, cap)
+    return result
+
+
 def supervise(child, job, policy, max_seconds, directory, job_id, interruption, job_class=None):
     started = time.monotonic()
     peak = 0.0
     low_since = None
     blind_since = None
+    ended_at = None
     cap = effective_rss_cap(job_class, policy)
     while True:
         if interruption():
@@ -903,18 +977,15 @@ def supervise(child, job, policy, max_seconds, directory, job_id, interruption, 
             print(f'with-heavy-lock: {reason}; job peak {peak:.1f} MiB '
                   f'(budget {cap:g} MiB). Only this job was stopped.', file=sys.stderr)
             return 137
-        code = child.poll()
-        if code is not None and not members:
-            # `members` was sampled BEFORE the poll: a descendant forked just before the root exited
-            # can be missing from it (observed under load: completed at peak 0.0 MiB while a forked
-            # child ran). Only a sample taken after the exit was observed can say the job is gone.
+        if job.leader_ended and not members:
+            # A descendant forked just before the root exited can be missing from the sample that saw the
+            # exit (observed under load: completed at peak 0.0 MiB while a forked child ran). Only a
+            # sample taken after the exit was observed can say the job is gone.
             members = job.sampled()
-        if code is not None and members == []:
-            result = code if code >= 0 else 128 - code
-            event(directory, 'completed', job_id=job_id, reason='exit',
-                  peak_rss_mb=round(peak, 2), exit_code=result)
-            warn_headroom_low(directory, job_id, job_class, peak, cap)
-            return result
+        if job.leader_ended and members is not None:
+            ended_at = now if ended_at is None else ended_at
+            if not members or now - ended_at >= LEFTOVER_GRACE_SECONDS:
+                return finish(child, job, members, directory, job_id, job_class, peak, cap)
         wait_for_exit(child.pid, policy.poll_seconds)
 
 
