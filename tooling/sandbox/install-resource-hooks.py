@@ -20,7 +20,8 @@ GOVERNOR_MODULES = tuple(
     "governor/" + name for name in
     ("__init__.py", "state.py", "snapshot.py", "admission.py", "jev_client.py",
      "act.py", "context.py", "registry.py", "inventory.py"))  # docs/specs/2026-09-29-machine-governor.md phase 1
-RUNTIME_FILES = ("with-heavy-lock", "heavy_resources.py", "heavy_runner.py", "heavy_node.cjs",
+# Copied in this order: process_table.py first, because a job starting mid-install imports it from heavy_resources.py.
+RUNTIME_FILES = ("process_table.py", "with-heavy-lock", "heavy_resources.py", "heavy_runner.py", "heavy_node.cjs",
                   "heavy_child.py", "queue_wait.py", "keel_test_tmpdir.py", *GOVERNOR_MODULES)
 RESOURCE_SCRIPT = "serialize-heavy-ops.py"
 DISPATCHER = "bash-guards.py"  # runs the resource guard with every other Bash guard, in one process

@@ -10,6 +10,8 @@ import re
 import subprocess
 import sys
 
+import process_table
+
 MAX_SLOTS = 4
 
 
@@ -222,6 +224,10 @@ def list_processes():
 
 
 def processes():
+    """Every process by pid. macOS answers from the kernel; `ps` is started only where that cannot."""
+    table = process_table.read()
+    if table is not None:
+        return table
     result = list_processes()
     result_rows = {}
     for line in result.stdout.splitlines():
