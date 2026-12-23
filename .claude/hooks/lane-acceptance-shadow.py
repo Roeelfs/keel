@@ -7,6 +7,7 @@ or agent_type=implementation. Research/unclassified lanes are observational.
 Unknown event/transcript shapes are logged as unproven, never inferred as success.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -16,12 +17,68 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-# lane_commit_guard lives beside the machine's scripts or in keel's bin/ (this file's clone).
-for _d in (_HERE.parent / "scripts", _HERE.parent.parent / "bin", Path.home() / ".claude" / "scripts"):
-    if (_d / "lane_commit_guard.py").exists():
-        sys.path.insert(0, str(_d))
-        break
-from lane_commit_guard import evidence, snapshot
+
+
+def _load_guard():
+    """This hook's own copy of lane_commit_guard, so giving it a cheaper `git` touches no other hook."""
+    # It lives beside the machine's scripts or in keel's bin/ (this file's clone).
+    for folder in (_HERE.parent / "scripts", _HERE.parent.parent / "bin", Path.home() / ".claude" / "scripts"):
+        path = folder / "lane_commit_guard.py"
+        if path.exists():
+            spec = importlib.util.spec_from_file_location("lane_acceptance_guard", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise ImportError("lane_commit_guard.py not found")
+
+
+guard = _load_guard()
+_run_git = guard.git
+
+
+class ListedGit:
+    """`guard.git` for one snapshot or verdict, answering from the worktree list where it can.
+
+    `git worktree list --porcelain` already names every worktree's HEAD. Asking each worktree again
+    started 447 `git rev-parse HEAD` in one minute for a single lane (2026-12-23).
+    """
+
+    def __init__(self):
+        self.heads = {}
+
+    def __call__(self, cwd, *args):
+        path = os.path.realpath(cwd)
+        if args == ("rev-parse", "HEAD") and path in self.heads:
+            return self.heads[path]
+        if args == ("rev-parse", "--show-toplevel") and path in self.heads:
+            return path
+        out = _run_git(cwd, *args)
+        if args[:2] == ("worktree", "list"):
+            self.heads = listed_heads(out)
+        return out
+
+
+def listed_heads(listing):
+    """{worktree: HEAD} for worktrees git would answer for at that path; the rest are asked directly."""
+    heads = {}
+    for entry in listing.split("\0\0"):
+        fields = dict(line.partition(" ")[::2] for line in entry.strip("\0").split("\0"))
+        path, head = os.path.realpath(fields.get("worktree") or os.sep), fields.get("HEAD", "")
+        # A folder that lost its .git answers for the repository around it, and an unborn HEAD is all zeros.
+        if head.strip("0") and os.path.exists(os.path.join(path, ".git")):
+            heads[path] = head
+    return heads
+
+
+def snapshot(cwd):
+    guard.git = ListedGit()
+    return guard.snapshot(cwd)
+
+
+def evidence(before, cwd, actual_cwd=None):
+    guard.git = ListedGit()
+    return guard.evidence(before, cwd, actual_cwd)
+
 
 IMPLEMENTATION = re.compile(r"^\s*(?:Role|Class):\s*implementation\b", re.I | re.M)
 
