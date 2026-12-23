@@ -99,6 +99,7 @@ def load_policy():
     policy = {**defaults, **values}
     commands = policy.pop('command_max_seconds')
     class_caps = policy.pop('class_max_rss_mb')
+    prompt_commands = prompt_prefixes(policy.pop('prompt_commands'))
     policy_max_seconds = policy['max_seconds']  # Commands are checked against the file, not a tightened run.
     # Runtime environment can tighten budgets, never grant extra slots or memory.
     variables = {'max_workers': 'KEEL_HEAVY_MAX_WORKERS',
@@ -133,7 +134,21 @@ def load_policy():
     if any(policy[k] <= 0 for k in ['poll_seconds', 'max_rss_mb', 'max_seconds', 'run_pressure_seconds']):
         raise ValueError('resource limits and sample interval must be positive')
     return Policy(**policy, command_max_seconds=command_budgets(commands, policy_max_seconds),
-                  class_max_rss_mb=class_rss_caps(class_caps))
+                  class_max_rss_mb=class_rss_caps(class_caps), prompt_commands=prompt_commands)
+
+
+def prefix_problem(prefix):
+    """Why `matches_prefix` can never match `prefix`, or None."""
+    words = prefix.split()
+    return None if words and '/' not in words[0] else 'must start with an executable basename'
+
+
+def prompt_prefixes(prefixes):
+    """The usable `prompt_commands` entries. One that can never match is skipped with a warning."""
+    for prefix in filter(prefix_problem, prefixes):
+        print('with-heavy-lock: ignoring prompt_commands entry ' + repr(prefix) + ': it ' + prefix_problem(prefix),
+              file=sys.stderr)
+    return tuple(prefix for prefix in prefixes if not prefix_problem(prefix))
 
 
 def command_budgets(value, max_seconds):
@@ -145,9 +160,8 @@ def command_budgets(value, max_seconds):
         raise ValueError('command_max_seconds must be an object mapping a command prefix to seconds')
     budgets = {}
     for prefix, seconds in value.items():
-        words = prefix.split()
-        if not words or '/' in words[0]:
-            problem = 'the key must start with an executable basename'
+        if prefix_problem(prefix):
+            problem = 'the key ' + prefix_problem(prefix)
         elif (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds)
               or seconds % 1 or seconds <= 0):
             problem = 'the value must be a positive whole number of seconds'
