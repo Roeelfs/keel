@@ -16,6 +16,7 @@ import list_sessions  # noqa: E402
 import program_family as pf  # noqa: E402
 import role_brief  # noqa: E402
 import state_view  # noqa: E402
+from hygiene_candidates import load_family  # noqa: E402
 
 NOW_MS = 1_790_000_000_000
 HOUR = 3_600_000
@@ -83,6 +84,41 @@ class NarrowReads(unittest.TestCase):
                 since = NOW_MS - 50 * HOUR
                 self.assertEqual(pf.program_candidates(light, since, {}), pf.program_candidates(full, since, {}))
                 self.assertEqual(pf.families(light, []), pf.families(full, []))
+
+    def test_files_that_are_not_session_records_are_skipped_beside_a_real_manager(self):
+        folder = os.path.join(self.store, "a1", "org")
+        os.makedirs(folder)
+        manager = {"sessionId": "local_m", "cliSessionId": "cli-m", "title": "[Manager] A", "lastActivityAt": NOW_MS}
+        for i, doc in enumerate([manager, None, [], 5, "x", {"prs": 5}, {"title": 5}, {"spawnedFrom": "x"}, {"sessionId": []}]):
+            with open(os.path.join(folder, f"local_{i}.json"), "w") as fh:
+                json.dump(doc, fh)
+        self.assertEqual(list(pf.session_index()), ["local_m"])
+        self.assertEqual(role_brief.own_ids("cli-m"), {"cli-m", "local_m"})
+        self.assertEqual([r["sessionId"] for r in list_sessions.load_live(self.store)], ["local_m"])
+        self.assertEqual([r["sessionId"] for r in load_family("local_m", self.store)], ["local_m"])
+        self.assertEqual(len(pf.load_store()[1]), 8)  # each one is reported unreadable
+
+    def test_a_wrong_shaped_index_is_rebuilt(self):
+        write_store(self.store, random.Random(4))
+        want = pf.session_index(write=False)
+        for bad in (None, [], 5, {"version": pf.INDEX_VERSION, "files": 5}, {"version": pf.INDEX_VERSION, "files": {"f": 5}},
+                    {"version": pf.INDEX_VERSION, "files": {f: {"key": 1, "row": None} for f in pf.index_files(write=False)}}):
+            with self.subTest(bad=str(bad)[:60]):
+                with open(self.index, "w") as fh:
+                    json.dump(bad, fh)
+                self.assertEqual(pf.session_index(write=None), want)
+                self.assertEqual(self.parsed(lambda: pf.session_index(write=False)), (want, 0))
+
+    def test_write_none_saves_only_when_no_index_was_usable(self):
+        write_store(self.store, random.Random(5))
+        pf.index_files(write=None)
+        with open(self.index) as fh:
+            first = fh.read()
+        with open(os.path.join(self.store, "a1", "org", "local_new.json"), "w") as fh:
+            json.dump({"cliSessionId": "cli-new"}, fh)
+        self.assertEqual(len(pf.index_files(write=None)), 26)
+        with open(self.index) as fh:
+            self.assertEqual(fh.read(), first)
 
     def test_child_ledger_keeps_the_fields_the_index_lacks(self):
         write_store(self.store, random.Random(3))
