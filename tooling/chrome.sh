@@ -401,7 +401,7 @@ APPLESCRIPT
 
 # ------------------------------------------------------------ owned-tab state
 
-_state_read()  { [ -f "$STATE_FILE" ] && cat "$STATE_FILE" || true; }
+_state_read()  { [ -f "$STATE_FILE" ] && printf '%s' "$(<"$STATE_FILE")" || true; }
 _state_write() { mkdir -p "$STATE_DIR"; printf '%s' "$1" > "$STATE_FILE"; }
 _state_clear() { rm -f "$STATE_FILE"; }
 
@@ -657,13 +657,14 @@ APPLESCRIPT
 }
 
 cmd_tabs() {
-  local owned raw; owned="$(_state_read)"
+  local owned="" raw
+  [ -f "$STATE_FILE" ] && owned="$(<"$STATE_FILE")"
   raw="$(_all_tabs)"
-  printf '%s\n' "$raw" | while IFS=$'\t' read -r id title url; do
+  while IFS=$'\t' read -r id title url; do
     [ -z "${id:-}" ] && continue
     if [ "$id" = "$owned" ]; then printf '\033[32m* %s\t%s\t%s\033[0m\n' "$id" "$title" "$url"
     else printf '  %s\t%s\t%s\n' "$id" "$title" "$url"; fi
-  done
+  done <<< "$raw"
 }
 
 case "${1:-check}" in

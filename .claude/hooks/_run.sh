@@ -39,14 +39,13 @@ print(json.dumps({"systemMessage":
 fi
 
 # Record silent hook runs too; analytics must never interfere with the guard or its stdin.
-(
-  ts="${EPOCHSECONDS:-$(date +%s)}" || exit 0
-  name="${hook//\\/\\\\}"
-  name="${name//\"/\\\"}"
-  name="${name//$'\n'/\\n}"
-  name="${name//$'\r'/\\r}"
-  name="${name//$'\t'/\\t}"
-  printf '{"ts":%s,"hook":"%s"}\n' "$ts" "$name" >> "${HOME}/.claude/analytics/hook-runs.jsonl"
-) </dev/null 2>/dev/null || :
+# In this shell, not a subshell: this runs on almost every tool call, and a fork is the cost.
+name="${hook//\\/\\\\}"
+name="${name//\"/\\\"}"
+name="${name//$'\n'/\\n}"
+name="${name//$'\r'/\\r}"
+name="${name//$'\t'/\\t}"
+{ printf '{"ts":%s,"hook":"%s"}\n' "${EPOCHSECONDS:-$(date +%s)}" "$name" \
+    >> "${HOME}/.claude/analytics/hook-runs.jsonl"; } </dev/null 2>/dev/null || :
 
 exec bash "$path"

@@ -1,13 +1,60 @@
-#!/bin/zsh
-set -eu
+#!/usr/bin/python3 -I
+"""Relaunch Chrome with its debugger infobar off, once the human has closed it.
 
-chrome_process="Google Chrome"
-chrome_binary="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+It never interrupts a browsing session: it waits until no Chrome is left, then becomes Chrome with Chromium's
+infobar-suppression switch. The wait is a kernel event per Chrome process (kqueue NOTE_EXIT), not a poll: the
+`pgrep` + `sleep 2` loop it replaces started about 60 processes a minute for as long as Chrome was open.
+"""
+import os
+import select
+import subprocess
+import sys
+import time
 
-# Do not interrupt the current browsing session. Once Chrome is closed normally,
-# relaunch it with Chromium's debugger-infobar suppression switch.
-while /usr/bin/pgrep -x "$chrome_process" >/dev/null; do
-  /bin/sleep 2
-done
+NAME = "Google Chrome"
+BINARY = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+RETRY_SECONDS = 30  # only when pgrep failed, or a process cannot be watched
 
-exec "$chrome_binary" --silent-debugger-extension-api
+
+def chrome_pids():
+    """Pids of every running Chrome; None when pgrep could not say (that is not "none")."""
+    done = subprocess.run(["/usr/bin/pgrep", "-x", NAME], capture_output=True, text=True)
+    if done.returncode == 1:
+        return []
+    return [int(pid) for pid in done.stdout.split()] if done.returncode == 0 else None
+
+
+def wait_for_exit(pids):
+    """Block until every pid has exited. False when one could not be watched."""
+    queue = select.kqueue()
+    waiting = set()
+    try:
+        for pid in pids:
+            event = select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                  select.KQ_NOTE_EXIT)
+            try:
+                queue.control([event], 0)
+            except ProcessLookupError:
+                continue  # already gone
+            except OSError:
+                return False
+            waiting.add(pid)
+        while waiting:
+            waiting -= {event.ident for event in queue.control(None, len(waiting))}
+    finally:
+        queue.close()
+    return True
+
+
+def main():
+    while True:
+        pids = chrome_pids()
+        if pids == []:
+            break
+        if pids is None or not wait_for_exit(pids):
+            time.sleep(RETRY_SECONDS)
+    os.execv(BINARY, [BINARY, "--silent-debugger-extension-api"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
