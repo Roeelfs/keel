@@ -70,6 +70,14 @@ class CommandPolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["command_max_seconds"], {"project-verify verify": 3600})
 
+    def test_prompt_commands_load_and_a_non_list_refuses(self):
+        self.write_policy(prompt_commands=["sync-main"])
+        self.assertEqual(json.loads(self.run_wrapper(["--status"]).stdout)["prompt_commands"], ["sync-main"])
+        self.write_policy(prompt_commands="sync-main")
+        result = self.run_wrapper(["--status"])
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertIn("prompt_commands", result.stderr)
+
     def test_a_non_object_refuses_with_a_clear_error(self):
         self.write_policy(command_max_seconds=[])
         result = self.run_wrapper(["--status"])

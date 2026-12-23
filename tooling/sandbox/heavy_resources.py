@@ -29,6 +29,9 @@ class Policy:
     # Per-class override of max_rss_mb, keyed by job class (executable basename). Read ONLY through
     # heavy_runner.effective_rss_cap; absent = every class gets max_rss_mb.
     class_max_rss_mb: dict = field(default_factory=dict)
+    # Command prefixes, matched as in command_max_seconds, that queue in arrival order with no
+    # run-time delay (heavy_runner.turn_delay_seconds): short steps that finish a merge already under way.
+    prompt_commands: tuple = ()
     # After any admission, no other job is admitted until the newest one is this old or has reached
     # its budget (heavy_runner.admission_gap). 0 disables the gap.
     admission_gap_seconds: float = 30
@@ -79,7 +82,7 @@ def load_policy():
         raise ValueError('unknown resource policy fields: ' + ', '.join(sorted(unknown)))
     defaults = asdict(Policy())
     string_fields = {'jev_admission'}
-    list_fields = {'protected_apps'}
+    list_fields = {'protected_apps', 'prompt_commands'}
     for key, value in values.items():
         if key in ('command_max_seconds', 'class_max_rss_mb'):
             continue
@@ -180,14 +183,16 @@ def class_rss_caps(value):
     return caps
 
 
-def command_seconds(policy, command):
-    """The wall budget for one command: max_seconds, tightened by its longest matching prefix.
+def matches_prefix(command, prefix):
+    """Whether `prefix` (the executable basename, then leading arguments) starts `command`, word by word."""
+    words = prefix.split()
+    return bool(words) and [Path(command[0]).name, *command[1:]][:len(words)] == words
 
-    A prefix is the executable basename followed by leading arguments, matched word by word.
-    """
-    words = [Path(command[0]).name, *command[1:]]
+
+def command_seconds(policy, command):
+    """The wall budget for one command: max_seconds, tightened by its longest matching prefix."""
     matches = [(len(prefix.split()), seconds) for prefix, seconds in policy.command_max_seconds.items()
-               if words[:len(prefix.split())] == prefix.split()]
+               if matches_prefix(command, prefix)]
     return min(policy.max_seconds, max(matches)[1]) if matches else policy.max_seconds
 
 

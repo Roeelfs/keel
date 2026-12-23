@@ -130,6 +130,10 @@ never passed by one that arrives later than that delay. The usual run time is th
 median of the command's last 20 finished runs in `events.jsonl`, matched on the
 recorded executable and arguments, then on the first argument, then on the
 executable alone; a command with fewer than three runs counts as 60 seconds.
+A command that matches a `prompt_commands` prefix in the host policy (matched like
+`command_max_seconds`, for example `["sync-main"]`) has no delay: its turn is its
+arrival. Keep that list to short, infrequent steps that finish a merge already under way;
+a common command there only moves the wait onto everyone else.
 `KEEL_HEAVY_PRIORITY=urgent` jobs go before all others, in the same order among
 themselves. `heavy_runner.turn_delay_seconds` is the only owner of this rule.
 
