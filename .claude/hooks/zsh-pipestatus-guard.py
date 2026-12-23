@@ -18,6 +18,11 @@ DOUBLE-quoted spans are deliberately KEPT: `echo "rc=${PIPESTATUS[0]}"` is preci
 where the bug lives, and blanking them made the guard fire on nothing at all (caught
 in dry-run 2026-07-24, before wiring).
 
+SECOND RULE: a statement that only prints `$?` (`cmd; echo rc=$?`), in the permission modes that ask a
+person. There the CLI cannot check `$?` before the command runs, so a read-only command stopped on an
+approval dialog for a status the Bash tool reports anyway (2026-12-23). Auto and bypass modes raise no such
+dialog, so the rule is silent there. It only ever denies; it approves nothing.
+
 Escape: PIPESTATUS_OK=1 (checked by the calling .sh before this runs). FAILS OPEN on
 any parse error.
 
@@ -28,8 +33,37 @@ the failure mode this layer keeps re-earning.
 import json, sys, re
 
 
+PROMPTING_MODES = ("default", "acceptEdits", "plan")
+
+
 def bail():
     sys.exit(0)
+
+
+def deny(reason):
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }))
+    sys.exit(0)
+
+
+def only_prints_status(command):
+    """True when a statement of the command itself just prints `$?`. Heredocs, quoted scripts, `$(...)`,
+    loops, `wait` and redirected or piped output are left alone: there the value goes somewhere."""
+    text = re.sub(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$", " ", command, flags=re.S | re.M)
+    text = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"",
+                  lambda m: "$?" if m[0][0] == '"' and re.search(r"\$(?:\?|\{\?\})", m[0]) else "Q",
+                  text, flags=re.S)
+    while (inner := re.sub(r"\$\([^()]*\)", "Q", text)) != text:
+        text = inner
+    if re.search(r"(?:^|[;&|\n({])\s*(?:for|while|until|wait)\s", text):
+        return False
+    return bool(re.search(
+        r"(?:^|[;&|\n({])\s*(?:echo|printf)\s[^;&|\n<>]*\$(?:\?|\{\?\})[^;&|\n<>]*(?=$|[;&\n]|\|\|)", text))
 
 
 try:
@@ -38,7 +72,17 @@ except Exception:
     bail()
 
 cmd = (d.get("tool_input") or {}).get("command")
-if not isinstance(cmd, str) or "PIPESTATUS" not in cmd:
+if not isinstance(cmd, str):
+    bail()
+
+if d.get("permission_mode") in PROMPTING_MODES and only_prints_status(cmd):
+    deny(
+        "Run it without the `echo $?`: the Bash tool already reports a failing exit code, and an unchecked "
+        "`$?` can stop this session on an approval prompt. If a later command would hide the code, run that "
+        "one as a separate call."
+    )
+
+if "PIPESTATUS" not in cmd:
     bail()
 
 # Shadow: blank out single/double-quoted spans and heredoc bodies so literals inside
@@ -50,7 +94,7 @@ shadow = re.sub(r"'[^']*'", " ", shadow)
 if not re.search(r"\$\{?PIPESTATUS", shadow):
     bail()
 
-reason = (
+deny(
     "BLOCKED: `$PIPESTATUS` is a bash-ism and this shell is zsh — it expands to EMPTY "
     "with NO error, so the exit-code check you are writing silently becomes a no-op "
     "(measured: `echo \"exit: ${PIPESTATUS[0]}\"` printed `exit:` and the failure went "
@@ -60,11 +104,3 @@ reason = (
     "  - better: do NOT pipe — run the command, capture `rc=$?`, then post-process.\n\n"
     "Set PIPESTATUS_OK=1 to override."
 )
-
-print(json.dumps({
-    "hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason,
-    }
-}))
