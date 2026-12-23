@@ -31,6 +31,9 @@ class Policy:
     # Per-class override of max_rss_mb, keyed by job class (executable basename). Read ONLY through
     # heavy_runner.effective_rss_cap; absent = every class gets max_rss_mb.
     class_max_rss_mb: dict = field(default_factory=dict)
+    # Command prefixes, matched as in command_max_seconds, that get a fixed head start in the line
+    # instead of a run-time delay (heavy_runner.turn_delay_seconds): short checks that sessions wait on.
+    prompt_commands: tuple = ()
     # After any admission, no other job is admitted until the newest one is this old or has reached
     # its budget (heavy_runner.admission_gap). 0 disables the gap.
     admission_gap_seconds: float = 30
@@ -81,7 +84,7 @@ def load_policy():
         raise ValueError('unknown resource policy fields: ' + ', '.join(sorted(unknown)))
     defaults = asdict(Policy())
     string_fields = {'jev_admission'}
-    list_fields = {'protected_apps'}
+    list_fields = {'protected_apps', 'prompt_commands'}
     for key, value in values.items():
         if key in ('command_max_seconds', 'class_max_rss_mb'):
             continue
@@ -98,6 +101,7 @@ def load_policy():
     policy = {**defaults, **values}
     commands = policy.pop('command_max_seconds')
     class_caps = policy.pop('class_max_rss_mb')
+    prompt_commands = prompt_prefixes(policy.pop('prompt_commands'))
     policy_max_seconds = policy['max_seconds']  # Commands are checked against the file, not a tightened run.
     # Runtime environment can tighten budgets, never grant extra slots or memory.
     variables = {'max_workers': 'KEEL_HEAVY_MAX_WORKERS',
@@ -132,7 +136,21 @@ def load_policy():
     if any(policy[k] <= 0 for k in ['poll_seconds', 'max_rss_mb', 'max_seconds', 'run_pressure_seconds']):
         raise ValueError('resource limits and sample interval must be positive')
     return Policy(**policy, command_max_seconds=command_budgets(commands, policy_max_seconds),
-                  class_max_rss_mb=class_rss_caps(class_caps))
+                  class_max_rss_mb=class_rss_caps(class_caps), prompt_commands=prompt_commands)
+
+
+def prefix_problem(prefix):
+    """Why `matches_prefix` can never match `prefix`, or None."""
+    words = prefix.split()
+    return None if words and '/' not in words[0] else 'must start with an executable basename'
+
+
+def prompt_prefixes(prefixes):
+    """The usable `prompt_commands` entries. One that can never match is skipped with a warning."""
+    for prefix in filter(prefix_problem, prefixes):
+        print('with-heavy-lock: ignoring prompt_commands entry ' + repr(prefix) + ': it ' + prefix_problem(prefix),
+              file=sys.stderr)
+    return tuple(prefix for prefix in prefixes if not prefix_problem(prefix))
 
 
 def command_budgets(value, max_seconds):
@@ -144,9 +162,8 @@ def command_budgets(value, max_seconds):
         raise ValueError('command_max_seconds must be an object mapping a command prefix to seconds')
     budgets = {}
     for prefix, seconds in value.items():
-        words = prefix.split()
-        if not words or '/' in words[0]:
-            problem = 'the key must start with an executable basename'
+        if prefix_problem(prefix):
+            problem = 'the key ' + prefix_problem(prefix)
         elif (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds)
               or seconds % 1 or seconds <= 0):
             problem = 'the value must be a positive whole number of seconds'
@@ -182,14 +199,16 @@ def class_rss_caps(value):
     return caps
 
 
-def command_seconds(policy, command):
-    """The wall budget for one command: max_seconds, tightened by its longest matching prefix.
+def matches_prefix(command, prefix):
+    """Whether `prefix` (the executable basename, then leading arguments) starts `command`, word by word."""
+    words = prefix.split()
+    return bool(words) and [Path(command[0]).name, *command[1:]][:len(words)] == words
 
-    A prefix is the executable basename followed by leading arguments, matched word by word.
-    """
-    words = [Path(command[0]).name, *command[1:]]
+
+def command_seconds(policy, command):
+    """The wall budget for one command: max_seconds, tightened by its longest matching prefix."""
     matches = [(len(prefix.split()), seconds) for prefix, seconds in policy.command_max_seconds.items()
-               if words[:len(prefix.split())] == prefix.split()]
+               if matches_prefix(command, prefix)]
     return min(policy.max_seconds, max(matches)[1]) if matches else policy.max_seconds
 
 

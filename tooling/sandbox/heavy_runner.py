@@ -14,7 +14,8 @@ import uuid
 
 from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds, background_load, cpu_state, event, free_percent,
                              observed_load1,
-                             job_members, load_policy, processes, read_record, total_memory_mb, write_record)
+                             job_members, load_policy, matches_prefix, processes, read_record, total_memory_mb,
+                             write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
 from queue_wait import BACK_RECHECK_POLLS, FRONT_RECHECK_POLLS, QueueWatch, announce_release, wait_for_exit
@@ -510,6 +511,7 @@ RECENT_RUNS = 20
 UNKNOWN_RUN_SECONDS = 60
 DELAY_PER_RUN_SECOND = 30
 AGE_LIMIT_SECONDS = 2700
+PROMPT_HEAD_START_SECONDS = 1800
 AGE_LIMIT_WAIT_SHARE = 0.75
 
 
@@ -551,22 +553,52 @@ def usual_run_seconds(executable, args, runs):
     return None
 
 
-def turn_delay_seconds(usual, wait_seconds=None):
+def turn_delay_seconds(usual, wait_seconds=None, prompt=False):
     """The queue's one ordering rule: a job's turn is its arrival plus this delay, earliest turn first.
 
     The delay grows with the usual run time, so shorter jobs go first, and it is capped, so within its
-    lane no job is passed by one arriving more than `AGE_LIMIT_SECONDS` after it. A job with a deadline
-    (`wait_seconds`) is delayed by at most a share of it, or it would defer before its turn.
+    lane no job is passed by one arriving more than `AGE_LIMIT_SECONDS` after it (a `prompt` one:
+    `PROMPT_HEAD_START_SECONDS` more). A job with a deadline (`wait_seconds`) is delayed by at most
+    `AGE_LIMIT_WAIT_SHARE` of it, or it would defer before its turn, and `turn_ns` keeps `prompt` arrivals
+    from passing it after that share.
 
     The turn is fixed at arrival and is the ticket's name, so ordering costs no probe while waiting, and
     a runner without this rule reads the same order from the same names: two versions never each wait
-    for the other. Such a runner's own ticket has no delay, so new arrivals never pass it.
+    for the other. Such a runner's own ticket has no delay, so only a `prompt` arrival can pass it.
 
     An unknown command counts as `UNKNOWN_RUN_SECONDS`: such jobs had a median of 23 s but a mean of 246 s
     (2026-12), so they go behind commands known to take seconds and ahead of those known to be long.
+
+    A `prompt` command (policy `prompt_commands`) takes its turn a fixed `PROMPT_HEAD_START_SECONDS` before
+    its arrival, whatever its usual run time, because delays of minutes cannot reorder a backlog of 30 to 70
+    minutes (2026-12-23). A job whose turn came earlier than that still goes first, so none waits forever.
+    It stays in the normal lane; only the urgent lane passes everything.
     """
+    if prompt:
+        return -PROMPT_HEAD_START_SECONDS
     limit = AGE_LIMIT_SECONDS if wait_seconds is None else min(AGE_LIMIT_SECONDS, AGE_LIMIT_WAIT_SHARE * wait_seconds)
     return min(limit, DELAY_PER_RUN_SECOND * (UNKNOWN_RUN_SECONDS if usual is None else usual))
+
+
+def turn_ns(queue, arrived_ns, delay, prompt):
+    """The turn of a job arriving now. A `prompt` job goes behind every waiter whose `protected_from_ns` has
+    come: past that share of its deadline, a head start could make the waiter defer. Such a waiter's own turn
+    has come too (its delay is capped at the same share), so this only ever shrinks the head start.
+
+    Tickets are read without a process probe: one left by a dead waiter costs at most the head start.
+    """
+    turn = arrived_ns + int(delay * 1e9)
+    if not prompt:
+        return turn
+    for path in queue.glob('*.json'):
+        lane, stamp = ticket_order(path)
+        try:
+            protected_from = (read_record(path) or {}).get('protected_from_ns')
+            if lane and protected_from is not None and protected_from <= arrived_ns:
+                turn = max(turn, int(stamp.split('-')[0]) + 1)
+        except (OSError, ValueError):
+            continue  # Taken or rewritten while it was read.
+    return turn
 
 
 def ticket_name(priority, turn_ns, pid):
@@ -608,15 +640,21 @@ def acquire(directory, policy, job_id, command, hold=False):
     priority = job_priority()
     arrived_ns = time.time_ns()
     usual = usual_run_seconds(job_class_of(command), event_args(command), finished_runs(directory))
-    delay = turn_delay_seconds(usual, None if hold else policy.wait_seconds)
-    ticket = queue / ticket_name(priority, arrived_ns + int(delay * 1e9), owner.pid)
+    # The urgent lane already passes every normal job; inside it the usual order holds.
+    prompt = priority == 'normal' and any(matches_prefix(command, prefix) for prefix in policy.prompt_commands)
+    delay = turn_delay_seconds(usual, None if hold else policy.wait_seconds, prompt)
+    turn = turn_ns(queue, arrived_ns, delay, prompt)
+    ticket = queue / ticket_name(priority, turn, owner.pid)
     # 'class' lets admit_preview price the queue by what is actually waiting, not by the caller.
     record = {'pid': owner.pid, 'identity': owner.identity, 'job_id': job_id, 'enqueued': time.time(),
               'class': Path(command[0]).name if command else 'other-heavy', 'priority': priority}
+    if not hold:
+        record['protected_from_ns'] = arrived_ns + int(AGE_LIMIT_WAIT_SHARE * policy.wait_seconds * 1e9)
     event(directory, 'queued', job_id=job_id, pid=os.getpid(), cwd=working_directory(),
           executable=Path(command[0]).name, args=event_args(command),
           wait_seconds=None if hold else policy.wait_seconds, hold=hold, caller=caller_runtime(),
-          priority=priority, load1=observed_load1(), usual_run_seconds=usual, turn_delay_seconds=round(delay, 1))
+          priority=priority, load1=observed_load1(), usual_run_seconds=usual,
+          turn_delay_seconds=round((turn - arrived_ns) / 1e9, 1))
     progress_at = None
     budget_mb = None  # this job's class p90 RSS, read once on first reaching the front
     last_consult = time.monotonic()  # the first JEV consult starts with the first QUEUED line

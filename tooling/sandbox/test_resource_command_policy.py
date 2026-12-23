@@ -70,6 +70,23 @@ class CommandPolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["command_max_seconds"], {"project-verify verify": 3600})
 
+    def test_prompt_commands_load_and_a_non_list_refuses(self):
+        self.write_policy(prompt_commands=["sync-main"])
+        self.assertEqual(json.loads(self.run_wrapper(["--status"]).stdout)["prompt_commands"], ["sync-main"])
+        self.write_policy(prompt_commands="sync-main")
+        result = self.run_wrapper(["--status"])
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertIn("prompt_commands", result.stderr)
+
+    def test_a_prompt_command_that_can_never_match_is_skipped_with_a_warning(self):
+        self.write_policy(prompt_commands=["/usr/bin/tool check", "  ", "tool src/a"])
+        result = self.run_wrapper(["--status"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["prompt_commands"], ["tool src/a"])
+        for skipped in ("/usr/bin/tool check", "  "):
+            self.assertIn("ignoring prompt_commands entry " + repr(skipped), result.stderr)
+        self.assertNotIn("tool src/a", result.stderr)
+
     def test_a_non_object_refuses_with_a_clear_error(self):
         self.write_policy(command_max_seconds=[])
         result = self.run_wrapper(["--status"])
