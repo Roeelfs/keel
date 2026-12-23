@@ -202,13 +202,12 @@ def candidate_roots(now):
     """Program candidates (program_family, the one owner) over this script's own window."""
     import program_family as pf
     since_ms = (now.replace(tzinfo=datetime.timezone.utc).timestamp() - CANDIDATE_WINDOW_DAYS * 86400) * 1000
-    store, _, _ = pf.load_store()
-    return set(pf.program_candidates(store, since_ms, pf.load_routes(), os.environ.get("CLAUDE_SESSION_ID"),
-                                     pf.load_manifests()))
+    return set(pf.program_candidates(pf.session_index(write=False), since_ms, pf.load_routes(),
+                                     os.environ.get("CLAUDE_SESSION_ID"), pf.load_manifests()))
 
 
 def main():
-    from list_sessions import load_all
+    from list_sessions import load_live, newest_account
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--manager", help="local_ id, CLI id or title; default: this session ($CLAUDE_SESSION_ID)")
@@ -221,9 +220,9 @@ def main():
     a = ap.parse_args()
     now = parse_ts(a.now) if a.now else \
         datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    rows = load_all()
+    rows = load_live()  # classify() reads live rows only
     # Sessions of another signed-in account are not reachable from this app session.
-    account = a.account or max(rows, key=lambda r: r["lastActivityAt"])["account"] if rows else ""
+    account = a.account or newest_account()
     rows = [r for r in rows if r["account"].startswith(account)]
     roots = candidate_roots(now)
     if not a.all_managers:

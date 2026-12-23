@@ -238,7 +238,7 @@ def own_ids(session):
             sys.path.insert(0, HERE)
             import program_family as pf
             import state_view as sv
-            local, _ = sv.resolve_writer(session, pf.load_store(pf.STORE)[0])
+            local, _ = sv.resolve_writer(session, pf.session_index(write=False))
         except Exception:  # an unresolvable id only weakens the foreign check; it never breaks the load
             local = session
         result.put(local)

@@ -56,7 +56,10 @@ def program_key(title):
 
 
 def load_store(store=None):
-    """-> (rows {sessionId: row+_acct/_org/_file}, unreadable [(file, reason)], accounts summary)."""
+    """-> (rows {sessionId: row+_acct/_org/_file}, unreadable [(file, reason)], accounts summary).
+
+    Parses every file whole (measured 2026-12-23: 2,135 files, 875 MB, 14 s). Only a caller that needs a field
+    the index lacks, on every row, may pay for it; identity, lineage and liveness come from session_index."""
     store = store or STORE
     rows, bad, accounts = {}, [], {}
     for acct in sorted(os.listdir(store)) if os.path.isdir(store) else []:
@@ -71,7 +74,8 @@ def load_store(store=None):
                 try:
                     with open(f) as fh:
                         d = json.load(fh)
-                except (OSError, ValueError) as e:
+                    _index_row(d, acct, org, f)  # the one test of what a session record is
+                except (OSError, ValueError, AttributeError, TypeError) as e:
                     bad.append((f, f"{type(e).__name__}: {e}"[:120]))
                     a["unreadable"] += 1
                     continue
@@ -93,6 +97,10 @@ TURN_ENDED = frozenset({"completed", "blocked", "review_ready"})
 
 
 def _index_row(d, acct, org, f):
+    """Raises AttributeError or TypeError on a document that is not a session record."""
+    for key, kind in (("sessionId", str), ("title", str), ("spawnedFrom", dict)):
+        if not isinstance(d.get(key), (kind, type(None))):
+            raise TypeError(f"{key} is not a {kind.__name__}")
     summary = d.get("postTurnSummary") if isinstance(d.get("postTurnSummary"), dict) else {}
     return {"sessionId": d.get("sessionId") or os.path.basename(f)[:-5], "cliSessionId": d.get("cliSessionId"),
             "title": d.get("title") or "", "spawnedFrom": d.get("spawnedFrom"), "isArchived": bool(d.get("isArchived")),
@@ -106,18 +114,25 @@ def _index_row(d, acct, org, f):
             "_acct": acct, "_org": org, "_file": f}
 
 
-def index_files(store=None, index_path=None, write=True):
-    """-> {store file: row}. Incremental over the store; rewrites the index atomically when anything
-    changed. Never raises on one unreadable file (that row keeps its previous parse, or is skipped)."""
-    store, index_path = store or STORE, index_path or INDEX
+def _read_index(index_path):
+    """-> {store file: {"key", "row"}}; {} when the index is missing, unreadable, or another version or shape."""
     try:
         with open(index_path) as fh:
             old = json.load(fh)
         if old.get("version") != INDEX_VERSION:
-            old = {}
-    except (OSError, ValueError):
-        old = {}
-    prev, files, changed = old.get("files") or {}, {}, False
+            return {}
+        return {f: v for f, v in (old.get("files") or {}).items() if v.get("key") and "sessionId" in v["row"]}
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return {}
+
+
+def index_files(store=None, index_path=None, write=True):
+    """-> {store file: row}. Incremental over the store; rewrites the index atomically when anything
+    changed (write=None: only when there was no usable index; False: never). Never raises on one unreadable
+    or wrong-shaped file (that row keeps its previous parse, or is skipped)."""
+    store, index_path = store or STORE, index_path or INDEX
+    prev, files, changed = _read_index(index_path), {}, False
+    write = not prev if write is None else write
     for acct in sorted(os.listdir(store)) if os.path.isdir(store) else []:
         adir = os.path.join(store, acct)
         if not os.path.isdir(adir):
@@ -143,12 +158,12 @@ def index_files(store=None, index_path=None, write=True):
                     continue
                 try:
                     with open(f) as fh:
-                        d = json.load(fh)
-                except (OSError, ValueError):
+                        row = _index_row(json.load(fh), acct, org, f)
+                except (OSError, ValueError, AttributeError, TypeError):
                     if p:
                         files[f] = p
                     continue
-                files[f] = {"key": key, "row": _index_row(d, acct, org, f)}
+                files[f] = {"key": key, "row": row}
                 changed = True
     if set(files) != set(prev):
         changed = True
@@ -157,7 +172,7 @@ def index_files(store=None, index_path=None, write=True):
             os.makedirs(os.path.dirname(index_path), exist_ok=True)
             tmp = f"{index_path}.{os.getpid()}.tmp"
             with open(tmp, "w") as fh:
-                json.dump({"version": INDEX_VERSION, "files": files}, fh)
+                fh.write(json.dumps({"version": INDEX_VERSION, "files": files}))  # dump would use the slower Python encoder
             os.replace(tmp, index_path)
         except OSError:
             pass
@@ -546,10 +561,10 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     since = tc.parse_ts(a.since)
-    rows, _, _ = load_store()
+    rows = session_index(write=False)
     out = []
     for slug, f in families(rows, load_manifests()).items():
-        mgrs = sorted((rows[s] for s in f["managers"]), key=lambda d: -d.get("lastActivityAt", 0))
+        mgrs = sorted((rows[s] for s in f["managers"]), key=lambda d: -(d.get("lastActivityAt") or 0))
         if a.grep.lower() not in " ".join(m["title"].lower() for m in mgrs):
             continue
         newest = max(tc.parse_ts(rows[s].get("lastActivityAt")) for s in f["managers"] + f["lineage"])

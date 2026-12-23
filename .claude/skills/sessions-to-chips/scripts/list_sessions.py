@@ -55,26 +55,40 @@ def load_all(base=None, files=None):
     base = base or BASE
     rows = []
     for f in store_files(base) if files is None else files:
+        acct = f[len(base) + 1:].split(os.sep)[0]
         try:
             d = json.load(open(f))
-        except Exception:
+            rows.append({
+                "account": acct,
+                "title": d.get("title") or "",
+                "cli": d.get("cliSessionId") or "",
+                "sessionId": d.get("sessionId") or os.path.basename(f)[:-5],
+                "parentSessionId": (d.get("spawnedFrom") or {}).get("sessionId") or "",
+                "branch": d.get("branch") or "",
+                "worktree": d.get("cwd") or d.get("worktreePath") or "",
+                "worktreeName": d.get("worktreeName") or "",
+                "pr": d.get("prNumber") or _pr_number(d),
+                "prState": d.get("prState") or _pr_state(d),
+                "archived": bool(d.get("isArchived")),
+                "lastActivityAt": norm_ts(d.get("lastActivityAt")),
+            })
+        except Exception:  # unreadable, or not a session record
             continue
-        acct = f[len(base) + 1:].split(os.sep)[0]
-        rows.append({
-            "account": acct,
-            "title": d.get("title") or "",
-            "cli": d.get("cliSessionId") or "",
-            "sessionId": d.get("sessionId") or os.path.basename(f)[:-5],
-            "parentSessionId": (d.get("spawnedFrom") or {}).get("sessionId") or "",
-            "branch": d.get("branch") or "",
-            "worktree": d.get("cwd") or d.get("worktreePath") or "",
-            "worktreeName": d.get("worktreeName") or "",
-            "pr": d.get("prNumber") or _pr_number(d),
-            "prState": d.get("prState") or _pr_state(d),
-            "archived": bool(d.get("isArchived")),
-            "lastActivityAt": norm_ts(d.get("lastActivityAt")),
-        })
     return rows
+
+def load_live(base=None):
+    """load_all() without the archived sessions, whose files are never parsed (all but 63 of 2,135 on 2026-12-23)."""
+    import program_family as pf
+    base = base or BASE
+    index = pf.index_files(base, write=False)
+    files = [f for f in store_files(base) if f in index and not index[f]["isArchived"]]
+    return [r for r in load_all(base, files) if not r["archived"]]
+
+def newest_account(base=None):
+    """The account of the most recently active session, archived ones included; '' for an empty store."""
+    import program_family as pf
+    rows = pf.index_files(base or BASE, write=False).values()
+    return max(rows, key=lambda r: norm_ts(r["lastActivityAt"]))["_acct"] if rows else ""
 
 def print_tree(rows):
     """Forest of the listed rows. A row whose parent is not in `rows` is printed as a root."""

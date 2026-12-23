@@ -427,13 +427,14 @@ def main():
     args = ap.parse_args()
     since = datetime.datetime.fromisoformat(args.since).replace(tzinfo=datetime.timezone.utc)
     since_ms = int(since.timestamp() * 1000)
-    rows, _, _ = pf.load_store(STORE)
+    # Only the binding check (--here) reads fields the session index lacks: prs[].autoFix and .dismissed.
+    rows = pf.load_store(STORE)[0] if args.here and not args.repo else pf.session_index(STORE, write=False)
     roots = pf.load_roots(args.roots)
     if args.repo:
         print(json.dumps({"repo": args.repo, "rows": repo_findings(args.repo, since.timestamp(), rows, roots)}, indent=1))
         return
     accts = None if args.account in ("all", "*") else [a.strip() for a in args.account.split(",")]
-    window = {s: d for s, d in rows.items() if d.get("lastActivityAt", 0) >= since_ms
+    window = {s: d for s, d in rows.items() if (d.get("lastActivityAt") or 0) >= since_ms
               and (not accts or any(d["_acct"].startswith(a) for a in accts))}
     here = resolve_here(args.here, rows)
     print(json.dumps({

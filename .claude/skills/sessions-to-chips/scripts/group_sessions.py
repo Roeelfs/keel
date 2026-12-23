@@ -19,7 +19,7 @@ agent or the human) must assign a category — never guess one from a single tit
 """
 import argparse, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from list_sessions import load_all
+from list_sessions import load_all, load_live
 
 def subtree(rows, root_id):
     kids = {}
@@ -45,9 +45,7 @@ def main():
     ap.add_argument("--categories")
     ap.add_argument("--include-archived", action="store_true")
     a = ap.parse_args()
-    rows = load_all()
-    if not a.include_archived:
-        rows = [r for r in rows if not r["archived"]]
+    rows = load_all() if a.include_archived else load_live()
     by_id = {r["sessionId"]: r for r in rows}
 
     if a.root:
