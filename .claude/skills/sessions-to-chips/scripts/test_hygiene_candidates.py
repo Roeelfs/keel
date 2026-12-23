@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Tests for hygiene_candidates.classify. Run: python3 -I test_hygiene_candidates.py"""
-import datetime, os, sys, unittest
+import datetime, json, os, random, sys, tempfile, unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hygiene_candidates import classify, ticket_keys
+import list_sessions
+import program_family
+from hygiene_candidates import classify, load_family, ticket_keys
 
 NOW = datetime.datetime(2026, 10, 20, 12, 0, 0)
 
@@ -91,6 +94,41 @@ class Classify(unittest.TestCase):
         from hygiene_candidates import resolve_manager
         m = dict(MANAGER, cli="cli-M", account="a")
         self.assertEqual(resolve_manager([m], "cli-M")["sessionId"], "M")
+
+
+class LoadFamily(unittest.TestCase):
+    """The indexed read gives classify() what a full parse of the store gives it."""
+
+    def test_same_verdict_as_the_full_store_on_random_stores(self):
+        rng = random.Random(4996)
+        for _ in range(40):
+            with tempfile.TemporaryDirectory() as store:
+                names = ["local_%d" % i for i in range(25)]
+                for i, sid in enumerate(names):
+                    folder = os.path.join(store, rng.choice(["a1", "a2"]) if i > 1 else "a1", "org")
+                    os.makedirs(folder, exist_ok=True)
+                    doc = {"sessionId": sid, "title": rng.choice(["Build TKT-1", "TKT-2 fix", "Plain", "[Manager] B"]) if i else "[Manager] A",
+                           "isArchived": bool(i) and rng.random() < .2, "cwd": rng.choice(["/w1", "/w2", ""]),
+                           "branch": rng.choice(["", "fix/tkt-1-x"]),
+                           "lastActivityAt": (NOW - datetime.timedelta(hours=rng.choice([0, 5, 40]))).isoformat()}
+                    if i:
+                        doc["spawnedFrom"] = {"sessionId": rng.choice(names[:i])}
+                    if rng.random() < .5:
+                        doc["prs"] = [{"prNumber": rng.choice([1, 2, 3]), "state": rng.choice(["OPEN", "MERGED"])}]
+                    if rng.random() < .1:
+                        doc.update({"prNumber": 9, "prState": "CLOSED"})
+                    with open(os.path.join(folder, sid + ".json"), "w") as fh:
+                        json.dump(doc, fh)
+                full = [r for r in list_sessions.load_all(store) if r["account"] == "a1"]
+                index = os.path.join(store, "index.json")
+                with mock.patch.object(program_family, "INDEX", index):
+                    few = load_family("local_0", store)
+                    self.assertFalse(os.path.exists(index))  # another store never replaces the shared index
+                    with mock.patch.object(program_family, "STORE", store):
+                        load_family("local_0")
+                    self.assertTrue(os.path.exists(index))
+                self.assertEqual(classify(few, "local_0", NOW), classify(full, "local_0", NOW))
+                self.assertLessEqual(len(few), len(full))
 
 
 class TicketKeys(unittest.TestCase):

@@ -164,6 +164,26 @@ def classify(rows, manager_id, now, idle_h=1.0, stale_h=24.0, prefix="[Manager]"
     }
 
 
+def load_family(manager_id, store=None, prefix="[Manager]"):
+    """The rows classify() reads for one manager: its own, its family's and their live children's, each parsed
+    fresh. classify(load_family(m), m, now) == classify(<the manager's account from load_all()>, m, now), without
+    parsing the whole store: lineage comes from the session index."""
+    import list_sessions
+    import program_family as pf
+    own_store = store is None or os.path.realpath(store) == os.path.realpath(pf.STORE)
+    store = store or pf.STORE
+    index = pf.index_files(store, write=own_store)  # another store must not replace the shared index
+    light = [{"file": f, "account": index[f]["_acct"], "title": index[f]["title"], "sessionId": index[f]["sessionId"],
+              "parentSessionId": (index[f].get("spawnedFrom") or {}).get("sessionId") or "",
+              "archived": index[f]["isArchived"]} for f in list_sessions.store_files(store) if f in index]
+    account = next((r["account"] for r in light if r["sessionId"] == manager_id), None)
+    light = [r for r in light if r["account"] == account]
+    family, _ = descendants([r for r in light if not r["archived"]], manager_id, prefix)
+    parents = {manager_id} | {r["sessionId"] for r in family}
+    return list_sessions.load_all(store, [r["file"] for r in light if r["sessionId"] == manager_id
+                                          or (r["parentSessionId"] in parents and not r["archived"])])
+
+
 def resolve_manager(rows, ref):
     live = [r for r in rows if not r["archived"]]
     # A session knows its own CLI id ($CLAUDE_SESSION_ID), not its desktop local_ id.

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +30,9 @@ class Chain(unittest.TestCase):
         with open(path, "w") as fh:
             fh.write(text)
 
+    def say(self, name, value):
+        self.write(name, "print(%r)\n" % json.dumps(value))
+
     def chain(self, *args, event="Stop"):
         payload = json.dumps({"hook_event_name": event, "session_id": "s1"})
         done = subprocess.run([sys.executable, "-I", os.path.join(self.hooks, "hook-chain.py"), *args], input=payload,
@@ -42,7 +46,8 @@ class Chain(unittest.TestCase):
             self.assertEqual(fh.read(), "s1s1")
 
     def test_a_single_answer_is_passed_through_as_it_is(self):
-        said = {"decision": "block", "reason": "r", "stopReason": "x", "hookSpecificOutput": {"other": 1}}
+        said = {"decision": "block", "reason": "r", "stopReason": "x", "other": 2,
+                "hookSpecificOutput": {"other": 1}}
         self.write("a.py", "print(%r)\n" % json.dumps(said))
         self.write("b.py", "")
         self.assertEqual(self.chain("b.py", "a.py"), (0, said, ""))
@@ -52,8 +57,80 @@ class Chain(unittest.TestCase):
                            "d.py": CONTEXT % "two"}.items():
             self.write(name, text)
         rc, said, _ = self.chain("a.py", "b.py", "c.py", "d.py")
-        self.assertEqual((rc, said["decision"], said["reason"]), (0, "block", "no\n\nnor this"))
-        self.assertEqual(said["hookSpecificOutput"], {"hookEventName": "Stop", "additionalContext": "one\n\ntwo"})
+        self.assertEqual(rc, 0)
+        self.assertEqual(said, {"decision": "block", "reason": "no\n\nnor this\n\none\n\ntwo"})  # never both
+
+    def test_contexts_without_a_block_stay_context(self):
+        self.write("a.py", CONTEXT % "one")
+        self.write("b.py", CONTEXT % "two")
+        self.assertEqual(self.chain("a.py", "b.py")[1],
+                         {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "one\n\ntwo"}})
+
+    def test_one_hook_that_blocks_with_context_is_folded_too(self):
+        self.say("a.py", {"decision": "block", "reason": "r", "hookSpecificOutput": {"additionalContext": "c"}})
+        self.assertEqual(self.chain("a.py")[1], {"decision": "block", "reason": "r\n\nc"})
+
+    def test_a_malformed_answer_is_that_hooks_own_failure(self):
+        self.write("ok.py", BLOCK % "still judged")
+        for value in ({"decision": "block", "reason": 7}, {"systemMessage": ["x"]}, {"hookSpecificOutput": "x"},
+                      {"hookSpecificOutput": {"additionalContext": {"a": 1}}}, {"continue": "no"}, {"decision": []},
+                      {"stopReason": 1}):
+            self.say("bad.py", value)
+            for order in (("bad.py", "ok.py"), ("ok.py", "bad.py")):
+                rc, said, err = self.chain(*order)
+                self.assertEqual((rc, said["decision"], said["reason"], err), (0, "block", "still judged", ""), value)
+                self.assertIn("bad.py did not finish (its answer has a malformed", said["systemMessage"])
+
+    def test_null_fields_are_absent_and_a_bare_block_still_blocks(self):
+        self.say("a.py", {"decision": "block", "reason": None, "systemMessage": None, "hookSpecificOutput": None})
+        self.assertEqual(self.chain("a.py")[1], {"decision": "block", "reason": "a.py blocked and gave no reason"})
+
+    def test_a_hook_that_ends_the_process_is_only_its_own_failure(self):
+        self.write("ok.py", BLOCK % "still judged")
+        for call in ("os._exit(0)", "os.abort()", "os.execvp('true', ['true'])"):
+            self.write("end.py", "import os\ntry:\n    %s\nexcept Exception:\n    pass\n" % call)
+            rc, said, _ = self.chain("ok.py", "end.py", "ok.py")
+            self.assertEqual((rc, said["reason"]), (0, "still judged\n\nstill judged"), call)
+            self.assertIn("end.py", said["systemMessage"])
+
+    def test_a_child_the_hook_forked_may_end_itself(self):
+        self.write("a.py", "import os\np = os.fork()\nif not p:\n    os._exit(3)\n"
+                           "print('{\"systemMessage\": \"%d\"}' % os.waitstatus_to_exitcode(os.waitpid(p, 0)[1]))\n")
+        self.assertEqual(self.chain("a.py")[1], {"systemMessage": "3"})
+
+    def test_a_deadline_the_hook_swallows_is_raised_again(self):
+        self.write("a.py", "import time\ntry:\n    time.sleep(20)\nexcept BaseException:\n    pass\ntime.sleep(20)\n")
+        self.write("ok.py", BLOCK % "still judged")
+        begun = time.monotonic()
+        said = self.chain("a.py=0.3", "ok.py")[1]
+        self.assertLess(time.monotonic() - begun, 6)
+        self.assertEqual(said["reason"], "still judged")
+        self.assertIn("a.py did not finish (timed out)", said["systemMessage"])
+
+    def test_the_deadline_is_disarmed_after_a_hook(self):
+        self.write("a.py", "")
+        self.write("b.py", "import time\ntime.sleep(1.5)\n" + CONTEXT % "whole")
+        self.assertEqual(self.chain("a.py=0.5", "b.py=9")[1]["hookSpecificOutput"]["additionalContext"], "whole")
+
+    def test_the_chain_deadline_prints_what_it_has_and_names_the_skipped(self):
+        self.write("ok.py", BLOCK % "kept")
+        self.write("slow.py", "import time\ntime.sleep(20)\n")
+        self.write("stubborn.py", "import time\nwhile True:\n    try:\n        time.sleep(20)\n    except BaseException:\n        pass\n")
+        for middle, why in (("slow.py", "timed out"), ("stubborn.py", "timed out and would not stop")):
+            begun = time.monotonic()
+            rc, said, _ = self.chain("--within=1", "ok.py", middle + "=15", "late.py", "later.py")
+            self.assertLess(time.monotonic() - begun, 9)
+            self.assertEqual((rc, said["decision"], said["reason"]), (0, "block", "kept"))
+            self.assertIn("%s did not finish (%s)" % (middle, why), said["systemMessage"])
+            self.assertIn("late.py, later.py did not finish (skipped", said["systemMessage"])
+
+    def test_plain_text_is_context_only_where_the_runtime_reads_it(self):
+        self.write("a.py", "print('plain words')\n")
+        self.write("b.py", (CONTEXT % "json words").replace("Stop", "SessionStart"))
+        for event in ("UserPromptSubmit", "SessionStart"):
+            self.assertEqual(self.chain("a.py", "b.py", event=event)[1]["hookSpecificOutput"],
+                             {"hookEventName": event, "additionalContext": "plain words\n\njson words"})
+        self.assertIsNone(self.chain("a.py")[1])
 
     def test_continue_false_wins(self):
         self.write("a.py", 'print(\'{"continue": false, "stopReason": "halt"}\')')
@@ -83,10 +160,11 @@ class Chain(unittest.TestCase):
 
     def test_permission_decisions_are_never_joined_here(self):
         self.write("a.py", "")
-        self.assertEqual(self.chain("a.py", event="PreToolUse")[0], 0)
-        rc, _, err = self.chain("a.py", "a.py", event="PreToolUse")
-        self.assertEqual(rc, 1)
-        self.assertIn("bash-guards.py", err)
+        for event in ("PreToolUse", "PermissionRequest"):
+            self.assertEqual(self.chain("a.py", event=event)[0], 0)
+            rc, _, err = self.chain("a.py", "a.py", event=event)
+            self.assertEqual(rc, 1)
+            self.assertIn("bash-guards.py", err)
 
 
 class RunShim(unittest.TestCase):

@@ -106,8 +106,8 @@ def _index_row(d, acct, org, f):
             "_acct": acct, "_org": org, "_file": f}
 
 
-def session_index(store=None, index_path=None, write=True):
-    """-> {sessionId: row}. Incremental over the store; rewrites the index atomically when anything
+def index_files(store=None, index_path=None, write=True):
+    """-> {store file: row}. Incremental over the store; rewrites the index atomically when anything
     changed. Never raises on one unreadable file (that row keeps its previous parse, or is skipped)."""
     store, index_path = store or STORE, index_path or INDEX
     try:
@@ -161,7 +161,12 @@ def session_index(store=None, index_path=None, write=True):
             os.replace(tmp, index_path)
         except OSError:
             pass
-    return {v["row"]["sessionId"]: v["row"] for v in files.values()}
+    return {f: v["row"] for f, v in files.items()}
+
+
+def session_index(store=None, index_path=None, write=True):
+    """-> {sessionId: row} of index_files. A session copied to a second account keeps one row."""
+    return {row["sessionId"]: row for row in index_files(store, index_path, write).values()}
 
 
 def fresh_category(row):
