@@ -39,6 +39,10 @@ The registration names every guard (`--expect a.sh,b.py`), and a table that lack
 in `bash-guards.py`, or a broken table, denies every Bash call on the machine: edit it in a worktree and run
 `test_bash_guards.py` before it reaches the linked clone.
 
+It also carries the stuck-`ps` warning. When `work_state.py guard` finds a `ps` that survives SIGKILL (a macOS
+kernel hang that has come before a crash), it raises `~/.claude/run/ps-stuck`; every session's next Bash call then
+says, once, to commit and push now. The next `ps` that answers clears the flag, and so does a restart.
+
 ## Before changing a hook
 
 A hook can block a tool call. Replay it against the **actual transcripts** that motivated

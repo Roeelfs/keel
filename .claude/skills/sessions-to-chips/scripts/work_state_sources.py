@@ -15,6 +15,7 @@ import json
 import os
 import shlex
 import subprocess
+import threading
 import time
 
 from admit_selection import dispatch_holds
@@ -26,6 +27,8 @@ ANALYTICS = os.environ.get("WORK_STATE_ANALYTICS") or os.path.join(st.HOME, "ana
 GUARD_SCRIPT = os.environ.get("WORK_STATE_GUARD_SCRIPT") or os.path.join(st.HOME, "scripts/manager_arm_guard.py")
 TTL = {"tracker": 300}
 DEFAULT_RESET_S = 600
+PS_STUCK_FLAG = os.path.join(st.HOME, "run/ps-stuck")  # read by .claude/hooks/bash-guards.py
+PS_TIMEOUT_S, PS_KILL_GRACE_S = 2, 1
 RATE_LIMITED_RC = 4  # the tracker adapter's documented rate-limit exit code
 
 
@@ -144,21 +147,49 @@ def load_tracker(slug, manifest, cache, now, *, refresh=False, offline=False, ru
 # ---------- local probes ----------
 
 def ps_pids(pids, runner=subprocess.run):
-    """One `ps` for every recorded pid -> {pid: normalized lstart}."""
+    """One `ps` for every recorded pid -> {pid: normalized lstart}, or None when `ps` gave no answer.
+
+    When macOS hangs in the kernel, `ps` survives SIGKILL, and subprocess.run then waits for it forever, past its
+    own timeout. So it runs on a daemon thread that is abandoned: a `ps` still there after the kill is that hang
+    (a slow machine's `ps` dies at once), and the flag tells every session to save its work."""
     pids = sorted({int(p) for p in pids if p})
     if not pids:
         return {}
-    try:
-        out = runner(["ps", "-o", "pid=,lstart=", "-p", ",".join(map(str, pids))], capture_output=True,
-                     text=True, timeout=2).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
+    out = []
+
+    def ask():
+        try:
+            out.append(runner(["ps", "-o", "pid=,lstart=", "-p", ",".join(map(str, pids))], capture_output=True,
+                              text=True, timeout=PS_TIMEOUT_S).stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    asking.join(PS_TIMEOUT_S + PS_KILL_GRACE_S)
+    if asking.is_alive() or out:
+        flag_stuck_ps(asking.is_alive())
+    if not out:
+        return None
     res = {}
-    for ln in out.splitlines():
+    for ln in out[0].splitlines():
         parts = ln.split(None, 1)
         if len(parts) == 2 and parts[0].isdigit():
             res[int(parts[0])] = " ".join(parts[1].split())
     return res
+
+
+def flag_stuck_ps(stuck):
+    """Raise or clear the flag. Raising again keeps the list of sessions already warned."""
+    try:
+        if stuck:
+            os.makedirs(os.path.dirname(PS_STUCK_FLAG), exist_ok=True)
+            with open(PS_STUCK_FLAG, "a"):
+                os.utime(PS_STUCK_FLAG)
+        else:
+            os.unlink(PS_STUCK_FLAG)
+    except OSError:
+        pass
 
 
 def git_probe(wt, runner=subprocess.run):
@@ -293,6 +324,8 @@ def build_ctx(slug, *, mode="snapshot", refresh=False, stdin_facts=None, program
     every = bindings + [b for f in folded for b in f["bindings"]]
     pids = [r.get("pid") for r in lanes.values()] + [c.get("pid") for b in every for c in b["carriers"]]
     pmap = ps_pids(pids, runner=runner)
+    if pmap is None:
+        notes.append("process list unavailable")
     outs = {c.get("outfile") for b in every for c in b["carriers"] if c.get("outfile")}
     outs |= {r.get("outfile") for r in lanes.values() if r.get("outfile")}
     outfiles = {o: os.path.exists(o) for o in outs}

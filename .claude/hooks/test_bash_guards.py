@@ -114,6 +114,25 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(got["permissionDecision"], "deny")
             self.assertIn("resource guard unavailable", got["permissionDecisionReason"])
 
+    def test_stuck_ps_warning_reaches_each_session_once_and_never_changes_a_decision(self):
+        flag = os.path.join(self.home, ".claude", "run", "ps-stuck")
+        self.write("b.py", DENY_PY)
+        guards = [self.shim("b")]
+        self.assertEqual(self.run_guards(guards), (0, ""))
+        os.makedirs(os.path.dirname(flag))
+        open(flag, "w").close()
+        got = self.specific(guards, "bad")
+        self.assertEqual(got["permissionDecision"], "deny")
+        self.assertTrue(got["additionalContext"].startswith("Commit and push now"))
+        self.assertEqual(self.run_guards(guards), (0, ""))
+        with open(flag, "w"):
+            pass
+        self.assertNotIn("permissionDecision", self.specific(guards))
+        with open(flag, "w"):
+            pass
+        os.utime(flag, (1, 1))
+        self.assertEqual(self.run_guards(guards), (0, ""))
+
     def test_fail_closed_guard_denies_on_timeout(self):
         self.write("hang.py", "while True: pass")
         got = self.specific([{"name": "hang.py", "module": "hang.py", "fail": "closed", "timeout": 2}])

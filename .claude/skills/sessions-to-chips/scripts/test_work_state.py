@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -611,6 +612,47 @@ class FakeRunner:
 
     def tracker_calls(self):
         return sum(1 for c in self.calls if c[0] == "fake-tracker")
+
+
+class StuckPs(unittest.TestCase):
+    LANE = {"L1": {"pid": 4242, "ts": iso(-60)}}
+
+    def ps(self, runner):
+        with mock.patch.multiple(src, PS_TIMEOUT_S=0.1, PS_KILL_GRACE_S=0.1):
+            return src.ps_pids([4242], runner=runner)
+
+    def test_a_ps_that_outlives_its_kill_raises_the_flag_and_an_answer_clears_it(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stuck(argv, **kw):
+            release.wait(30)
+            raise OSError("released")
+        self.assertIsNone(self.ps(stuck))
+        self.assertTrue(os.path.exists(src.PS_STUCK_FLAG))
+        self.assertEqual(self.ps(FakeRunner()), {})
+        self.assertFalse(os.path.exists(src.PS_STUCK_FLAG))
+
+    def test_a_ps_that_is_only_slow_is_unavailable_without_the_flag(self):
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, 2)
+        self.assertIsNone(self.ps(slow))
+        self.assertFalse(os.path.exists(src.PS_STUCK_FLAG))
+
+    def test_no_process_list_reads_a_lane_as_unknown_never_dead(self):
+        c = ctx(lanes=self.LANE, pids=None)
+        self.assertEqual(ws.carrier_state(carrier("lane", "L1"), c), (None, None, None))
+        self.assertIs(ws.carrier_state(carrier("lane", "L1"), dict(c, pids={}))[0], False)
+        s = ws.derive(dict(c, bindings=[binding("T-2", [carrier("lane", "L1")])]))[0]
+        self.assertNotIn("T-2", flagged(s, "STALLED"))
+
+    def test_the_guard_says_the_process_list_is_unavailable(self):
+        slug = "p" + str(time.time_ns())
+        write_manifest(slug)
+        with mock.patch.object(src, "ps_pids", return_value=None):
+            s, _ = ws.run_snapshot(slug, mode="guard", runner=FakeRunner(),
+                                   stdin_facts={"state_facts": {"status": "WORKING"}, "live_bg": []})
+        self.assertIn("process list unavailable", s["notes"])
 
 
 class CacheAndCommands(unittest.TestCase):
