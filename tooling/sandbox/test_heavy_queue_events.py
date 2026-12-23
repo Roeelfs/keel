@@ -107,7 +107,8 @@ class SlowProcessListing(HoldFixture):
             if len(asked) < 3:
                 raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
             return subprocess.CompletedProcess(cmd, 0, stdout='7 1 7 1024 S Tue Dec 22 10:00:00 2026\n')
-        with mock.patch.object(heavy_resources.subprocess, 'run', side_effect=run):
+        with mock.patch.object(heavy_resources.process_table, 'read', return_value=None), \
+                mock.patch.object(heavy_resources.subprocess, 'run', side_effect=run):
             self.assertEqual(list(heavy_resources.processes()), [7])
         self.assertEqual(asked, [5, 10, 20])
 

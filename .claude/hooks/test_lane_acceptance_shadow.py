@@ -4,9 +4,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HOOK = Path(__file__).with_name("lane-acceptance-shadow.py")
 spec = importlib.util.spec_from_file_location("acceptance", HOOK)
@@ -81,6 +83,72 @@ class AcceptanceTests(unittest.TestCase):
     def test_missing_start_is_unproven(self):
         result = acceptance.evaluate(self.event, None, self.records)
         self.assertEqual(result["unproven"], "missing_start")
+
+    def asked(self, call):
+        """(result, the git commands started) for one snapshot or verdict."""
+        started, run = [], acceptance._run_git
+        with mock.patch.object(acceptance, "_run_git",
+                               lambda cwd, *args: started.append(args) or run(cwd, *args)):
+            return call(), started
+
+    def many_worktrees(self):
+        """Detached, locked, folder deleted, .git deleted: the shapes a busy repo holds."""
+        paths = [self.repo / ".claude" / "worktrees" / name for name in "abcde"]
+        for path in paths:
+            self.git("worktree", "add", "-q", "--detach", str(path))
+        self.commit(paths[0])
+        self.git("worktree", "lock", str(paths[1]))
+        shutil.rmtree(paths[2])
+        (paths[3] / ".git").unlink()
+        return paths
+
+    def test_a_snapshot_asks_git_once_per_repository_not_once_per_worktree(self):
+        self.many_worktrees()
+        plain = acceptance._load_guard().snapshot(self.repo)
+        cheap, started = self.asked(lambda: acceptance.snapshot(self.repo))
+        self.assertEqual(cheap["heads"], plain["heads"])
+        self.assertEqual(len(cheap["heads"]), 6)
+        # The list, plus the two worktrees whose folder or .git is gone.
+        self.assertEqual(len(started), 3, started)
+
+    def test_a_worktree_whose_git_link_was_repointed_is_asked_directly(self):
+        other = self.base / "other"
+        self.git("init", "-q", str(other), cwd=self.base)
+        self.git("-c", "user.name=Mock", "-c", "user.email=mock@example.invalid",
+                 "commit", "-qm", "elsewhere", "--allow-empty", cwd=other)
+        paths = [self.repo / ".claude" / "worktrees" / name for name in ("foreign", "sibling", "main", "ahead")]
+        for path in paths:
+            self.git("worktree", "add", "-q", "--detach", str(path))
+        self.commit(paths[3])
+        self.commit()
+        for path, target in zip(paths, (other / ".git", self.repo / ".git/worktrees/ahead", self.repo / ".git")):
+            (path / ".git").write_text("gitdir: %s\n" % target)
+        plain = acceptance._load_guard().snapshot(self.repo)
+        cheap, started = self.asked(lambda: acceptance.snapshot(self.repo))
+        self.assertEqual(cheap["heads"], plain["heads"])
+        self.assertEqual(cheap["heads"][str(paths[0])], self.git("rev-parse", "HEAD", cwd=other))
+        self.assertEqual(len(started), 4, started)
+
+    def test_verdicts_match_the_guard_asked_directly(self):
+        paths = self.many_worktrees()
+        before = acceptance.snapshot(self.repo)
+        self.commit(paths[4])
+        (paths[1] / "left").write_text("uncommitted")
+        fresh = self.base / "fresh"
+        self.git("worktree", "add", "-qb", "fresh", str(fresh))
+        sub = paths[4] / "sub"
+        sub.mkdir()
+        for actual in (None, *map(str, paths), str(sub), str(fresh), str(self.repo), str(self.base)):
+            with self.subTest(actual=actual):
+                plain = acceptance._load_guard().evidence(before, str(self.repo), actual)
+                cheap, started = self.asked(lambda: acceptance.evidence(before, str(self.repo), actual))
+                self.assertEqual(cheap, plain)
+                self.assertLessEqual(len(started), 5, started)
+
+    def test_a_repository_without_a_commit_reads_as_before(self):
+        empty = self.base / "empty"
+        self.git("init", "-q", str(empty), cwd=self.base)
+        self.assertEqual(acceptance.snapshot(empty)["heads"], {str(empty): ""})
 
     def invoke(self, event):
         result = subprocess.run(["python3", str(HOOK)], input=json.dumps(event), capture_output=True,

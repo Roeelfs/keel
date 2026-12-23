@@ -98,7 +98,7 @@ normal cleanup target only the job's own processes. After SIGKILL the supervisor
 re-samples for up to two seconds. If any job process survives, or sampling fails,
 it keeps the lease and records `survivors` in the completed event, so the next job
 waits until they exit. A failed lease rewrite is logged and never stops supervision.
-A failed process sample is logged and keeps supervising too: a `ps` that timed out or
+A failed process sample is logged and keeps supervising too: a listing that timed out or
 was signalled says nothing about the job, and killing a long verify over it is worse
 than a blind minute. Only 60 s of unbroken sampling failure refuses the job, because
 past that it can no longer be budgeted.
@@ -130,8 +130,16 @@ never passed by one that arrives later than that delay. The usual run time is th
 median of the command's last 20 finished runs in `events.jsonl`, matched on the
 recorded executable and arguments, then on the first argument, then on the
 executable alone; a command with fewer than three runs counts as 60 seconds.
+A command that matches a `prompt_commands` prefix in the host policy (matched like
+`command_max_seconds`, for example `["pnpm typecheck"]`) gets a fixed 30-minute head
+start instead of the delay: its turn is its arrival minus 30 minutes. It can pass a job
+that arrived up to 30 minutes plus that job's own delay before it, so at most 75 minutes.
+It never passes a job that has already waited three quarters of its own wait limit, so that
+job still gets its turn before it would defer. Urgent jobs get no head start.
+The list is empty by default. Keep it to short commands: a long one there moves its wait
+onto everyone else.
 `KEEL_HEAVY_PRIORITY=urgent` jobs go before all others, in the same order among
-themselves. `heavy_runner.turn_delay_seconds` is the only owner of this rule.
+themselves. `heavy_runner.turn_delay_seconds` and `turn_ns` own this rule.
 
 Each waiter writes a ticket under `~/.keel/heavy.slots/queue/`, named by its turn. A
 waiter may claim a slot only when no more live waiters are ahead of it than there
