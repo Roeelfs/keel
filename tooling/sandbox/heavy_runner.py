@@ -582,7 +582,8 @@ def turn_delay_seconds(usual, wait_seconds=None, prompt=False):
 
 def turn_ns(queue, arrived_ns, delay, prompt):
     """The turn of a job arriving now. A `prompt` job goes behind every waiter whose `protected_from_ns` has
-    come: past that share of its deadline, a head start could make the waiter defer. Never later than arrival.
+    come: past that share of its deadline, a head start could make the waiter defer. Such a waiter's own turn
+    has come too (its delay is capped at the same share), so this only ever shrinks the head start.
 
     Tickets are read without a process probe: one left by a dead waiter costs at most the head start.
     """
@@ -597,7 +598,7 @@ def turn_ns(queue, arrived_ns, delay, prompt):
                 turn = max(turn, int(stamp.split('-')[0]) + 1)
         except (OSError, ValueError):
             continue  # Taken or rewritten while it was read.
-    return min(turn, arrived_ns)
+    return turn
 
 
 def ticket_name(priority, turn_ns, pid):
