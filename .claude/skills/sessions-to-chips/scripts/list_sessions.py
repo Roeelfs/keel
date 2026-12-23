@@ -47,10 +47,14 @@ def _pr_state(d):
         return None
     return "OPEN" if "OPEN" in states else states[-1]
 
-def load_all(base=None):
+def store_files(base=None):
+    return glob.glob(os.path.join(base or BASE, "*", "*", "local_*.json"))
+
+def load_all(base=None, files=None):
+    """One row per store file; `files` limits the parse to those (a full store takes many seconds)."""
     base = base or BASE
     rows = []
-    for f in glob.glob(os.path.join(base, "*", "*", "local_*.json")):
+    for f in store_files(base) if files is None else files:
         try:
             d = json.load(open(f))
         except Exception:

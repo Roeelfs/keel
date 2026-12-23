@@ -94,7 +94,7 @@ def _pid_table(pids):
     cannot be proven gone keeps a sentinel start, so an unprovable carrier reads live (a wrong 'dead' hands away
     live work)."""
     import work_state_sources as wss
-    table = wss.ps_pids(pids)
+    table = wss.ps_pids(pids) or {}
     for p in {int(x) for x in pids if x} - set(table):
         try:
             os.kill(p, 0)

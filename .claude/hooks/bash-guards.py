@@ -46,6 +46,11 @@ RUN_LOG = os.path.expanduser("~/.claude/analytics/hook-runs.jsonl")
 TIMEOUT = 540      # a guard's deadline, inside the registration's 600
 MODULE_SLICE = 10  # a module still running after this moves to its own process, until the same deadline
 SHORTCUTS = ("module", "skip_env", "only_if", "cwd_if")
+PS_STUCK_FLAG = os.path.expanduser("~/.claude/run/ps-stuck")  # raised by sessions-to-chips ps_pids()
+PS_STUCK_MAX_AGE = 1800
+PS_STUCK = ("Commit and push now, before anything else. `ps` stopped answering on this Mac %d min ago and could not be "
+            "killed. That kernel hang has come before a crash, and how long is left is unknown. After the push, tell "
+            "the user and hold new work. Do not run `ps` or `pgrep` to check: they can hang too.")
 CLOSED = "resource guard unavailable: launcher failed"
 
 
@@ -138,8 +143,9 @@ def finish_process(job, deadline):
     return rc, *texts
 
 
-def run_module(guard, raw):
-    """Run a Python guard as `python3 <file> <args>` would, inside this process."""
+def run_module(guard, raw, seconds=MODULE_SLICE, repeat=0):
+    """Run a Python guard as `python3 <file> <args>` would, inside this process. hook-chain.py uses it too, with
+    `repeat`: raise the deadline again every so many seconds, for a hook that swallows the first."""
     path = os.path.join(HOOKS, guard["module"])
     saved = sys.stdin, sys.stdout, sys.stderr, sys.argv, sys.path[:], sys.meta_path[:]
     sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
@@ -147,7 +153,7 @@ def run_module(guard, raw):
     sys.argv = [path, *guard.get("args", [])]
     sys.meta_path.insert(0, Siblings(os.path.dirname(os.path.realpath(path))))
     out, err = sys.stdout, sys.stderr
-    signal.setitimer(signal.ITIMER_REAL, min(MODULE_SLICE, guard.get("timeout", TIMEOUT)))
+    signal.setitimer(signal.ITIMER_REAL, min(seconds, guard.get("timeout", TIMEOUT)), repeat)
     try:
         exec(FromSource("__main__", path).get_code("__main__"),
              {"__name__": "__main__", "__file__": path, "__builtins__": __builtins__})
@@ -236,6 +242,25 @@ def log_runs(names):
         pass
 
 
+def stuck_ps_warning(event):
+    """The save-your-work warning, once per session or lane. Reads one small file and starts no process."""
+    who = "%s/%s" % (event.get("session_id"), event.get("agent_id"))
+    try:
+        age = time.time() - os.stat(PS_STUCK_FLAG).st_mtime
+        # monotonic() is the uptime: a flag older than it is from before the restart.
+        if age > min(PS_STUCK_MAX_AGE, time.monotonic()):
+            return {}
+        with open(PS_STUCK_FLAG, "r+") as fh:
+            if who in fh.read().split():
+                return {}
+            fh.write(who + "\n")
+        os.utime(PS_STUCK_FLAG, (time.time(), time.time() - age))  # telling a session is not a new sighting
+    except (OSError, ValueError):
+        return {}
+    text = PS_STUCK % (age // 60)
+    return {"systemMessage": text, "hookSpecificOutput": {"additionalContext": text}}
+
+
 def main():
     if sys.argv[1:] == ["--stale"]:
         stale = [guard["name"] for guard in load_table(set()) if not pins_hold(guard)]
@@ -271,7 +296,7 @@ def main():
     if event:
         chain_rewrites(guards, results, event, begun + TIMEOUT)
     log_runs(name for name in ran_here if name.endswith(".sh"))
-    merged = merge([answer(guards[i], *results[i]) for i in sorted(results)])
+    merged = merge([answer(guards[i], *results[i]) for i in sorted(results)] + [stuck_ps_warning(event or {})])
     if merged:
         print(json.dumps(merged))
     return 0

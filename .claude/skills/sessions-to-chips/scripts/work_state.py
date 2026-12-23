@@ -148,6 +148,8 @@ def carrier_state(c, ctx):
     if t == "lane":
         row = ctx["lanes"].get(c["id"]) or {}
         pid, start = c.get("pid") or row.get("pid"), c.get("pid_start") or row.get("pid_start")
+        if pid and ctx["pids"] is None:
+            return None, None, None  # no process list: unknown, never dead
         live = bool(pid) and pid in ctx["pids"] and (not start or " ".join(start.split()) == ctx["pids"][pid])
         out = c.get("outfile") or row.get("outfile")
         wt = row.get("worktree")
@@ -530,7 +532,7 @@ def derive(ctx):
         if ts < floor:
             continue
         pid, start = row.get("pid"), row.get("pid_start")
-        live = pid in ctx["pids"] and (not start or " ".join(start.split()) == ctx["pids"][pid])
+        live = pid in (ctx["pids"] or {}) and (not start or " ".join(start.split()) == ctx["pids"][pid])
         if live or (row.get("outfile") and now - ts < LANE_UNBOUND_AGE_S):
             flags["UNBOUND"].append({"item": lane, "why": f"lane row ({'live pid' if live else 'outfile, < 7 d'}) in no binding",
                                      "fix": f"work_state.py bind --program {slug} --ticket <its ticket>, then carrier "
