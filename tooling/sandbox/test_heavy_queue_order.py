@@ -13,7 +13,8 @@ import unittest
 
 import heavy_runner
 from heavy_resources import write_record
-from heavy_runner import AGE_LIMIT_SECONDS, UNKNOWN_RUN_SECONDS, turn_delay_seconds, usual_run_seconds
+from heavy_runner import (AGE_LIMIT_SECONDS, PROMPT_HEAD_START_SECONDS, UNKNOWN_RUN_SECONDS, turn_delay_seconds,
+                          usual_run_seconds)
 from test_heavy_lock_hold import HoldFixture, wait_for
 
 
@@ -66,9 +67,24 @@ class TurnDelay(unittest.TestCase):
         self.assertLess(turn_delay_seconds(7200, 540), 540)
         self.assertEqual(turn_delay_seconds(7200, 0), 0)
 
-    def test_a_prompt_command_takes_its_turn_at_arrival(self):
-        self.assertEqual(turn_delay_seconds(1200, prompt=True), 0)
-        self.assertEqual(turn_delay_seconds(None, 3600, prompt=True), 0)
+    def test_a_prompt_command_gets_one_fixed_head_start(self):
+        self.assertEqual(PROMPT_HEAD_START_SECONDS, 1800)
+        for usual, wait_seconds in ((1200, None), (None, 3600), (5, 0)):
+            self.assertEqual(turn_delay_seconds(usual, wait_seconds, prompt=True), -1800)
+
+    def test_the_head_start_passes_a_backlog_but_not_a_job_that_waited_longer(self):
+        now = time.time_ns()
+
+        def turn(arrived, usual, prompt=False):
+            return heavy_runner.ticket_name(
+                'normal', now + int((arrived + turn_delay_seconds(usual, prompt=prompt)) * 1e9), 7)
+        waiting = turn(0, 2)  # Its own delay is 60 s, so the bound is 1860 s after its arrival.
+        self.assertLess(turn(1800, 11, prompt=True), waiting)
+        self.assertGreater(turn(1900, 11, prompt=True), waiting)
+        longest = turn(0, 7200)
+        self.assertLess(turn(4400, 11, prompt=True), longest)
+        self.assertGreater(turn(AGE_LIMIT_SECONDS + 1801, 11, prompt=True), longest)
+        self.assertLess(heavy_runner.ticket_name('urgent', now + int(9e12), 7), turn(0, 11, prompt=True))
 
     def test_an_older_runners_ticket_keeps_one_order_with_new_ones(self):
         now = time.time_ns()

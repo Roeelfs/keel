@@ -14,7 +14,8 @@ import uuid
 
 from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds, background_load, cpu_state, event, free_percent,
                              observed_load1,
-                             job_members, load_policy, matches_prefix, processes, read_record, total_memory_mb, write_record)
+                             job_members, load_policy, matches_prefix, processes, read_record, total_memory_mb,
+                             write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
 from queue_wait import BACK_RECHECK_POLLS, FRONT_RECHECK_POLLS, QueueWatch, announce_release, wait_for_exit
@@ -510,6 +511,7 @@ RECENT_RUNS = 20
 UNKNOWN_RUN_SECONDS = 60
 DELAY_PER_RUN_SECOND = 30
 AGE_LIMIT_SECONDS = 2700
+PROMPT_HEAD_START_SECONDS = 1800
 AGE_LIMIT_WAIT_SHARE = 0.75
 
 
@@ -555,21 +557,24 @@ def turn_delay_seconds(usual, wait_seconds=None, prompt=False):
     """The queue's one ordering rule: a job's turn is its arrival plus this delay, earliest turn first.
 
     The delay grows with the usual run time, so shorter jobs go first, and it is capped, so within its
-    lane no job is passed by one arriving more than `AGE_LIMIT_SECONDS` after it. A job with a deadline
+    lane no job is passed by one arriving more than `AGE_LIMIT_SECONDS` after it (a `prompt` one:
+    `PROMPT_HEAD_START_SECONDS` more). A job with a deadline
     (`wait_seconds`) is delayed by at most a share of it, or it would defer before its turn.
 
     The turn is fixed at arrival and is the ticket's name, so ordering costs no probe while waiting, and
     a runner without this rule reads the same order from the same names: two versions never each wait
-    for the other. Such a runner's own ticket has no delay, so new arrivals never pass it.
+    for the other. Such a runner's own ticket has no delay, so only a `prompt` arrival can pass it.
 
     An unknown command counts as `UNKNOWN_RUN_SECONDS`: such jobs had a median of 23 s but a mean of 246 s
     (2026-12), so they go behind commands known to take seconds and ahead of those known to be long.
 
-    A `prompt` command (policy `prompt_commands`) has no delay: its turn is its arrival, so it still waits for
-    every job whose turn has come. It stays in the normal lane; only the urgent lane passes everything.
+    A `prompt` command (policy `prompt_commands`) takes its turn a fixed `PROMPT_HEAD_START_SECONDS` before
+    its arrival, whatever its usual run time, because delays of minutes cannot reorder a backlog of 30 to 70
+    minutes (2026-12-23). A job whose turn came earlier than that still goes first, so none waits forever.
+    It stays in the normal lane; only the urgent lane passes everything.
     """
     if prompt:
-        return 0
+        return -PROMPT_HEAD_START_SECONDS
     limit = AGE_LIMIT_SECONDS if wait_seconds is None else min(AGE_LIMIT_SECONDS, AGE_LIMIT_WAIT_SHARE * wait_seconds)
     return min(limit, DELAY_PER_RUN_SECOND * (UNKNOWN_RUN_SECONDS if usual is None else usual))
 

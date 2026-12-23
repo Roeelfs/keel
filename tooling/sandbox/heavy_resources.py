@@ -29,8 +29,8 @@ class Policy:
     # Per-class override of max_rss_mb, keyed by job class (executable basename). Read ONLY through
     # heavy_runner.effective_rss_cap; absent = every class gets max_rss_mb.
     class_max_rss_mb: dict = field(default_factory=dict)
-    # Command prefixes, matched as in command_max_seconds, that queue in arrival order with no
-    # run-time delay (heavy_runner.turn_delay_seconds): short steps that finish a merge already under way.
+    # Command prefixes, matched as in command_max_seconds, that get a fixed head start in the line
+    # instead of a run-time delay (heavy_runner.turn_delay_seconds): short checks that sessions wait on.
     prompt_commands: tuple = ()
     # After any admission, no other job is admitted until the newest one is this old or has reached
     # its budget (heavy_runner.admission_gap). 0 disables the gap.
