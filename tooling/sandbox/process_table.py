@@ -18,6 +18,7 @@ _START_SECONDS, _STATE, _PID, _PPID_PGID = 0, 36, 40, 560
 _STATES = {1: 'I', 2: 'R', 3: 'S', 4: 'T', 5: 'Z'}
 _LSTART_WIDTH = 28  # `ps -o lstart=` pads its last column; identities already on disk include the padding.
 _PROC_PIDTASKINFO, _TASKINFO_BYTES, _RESIDENT_BYTES = 4, 96, 8
+_OLDEST_START_SECONDS = 366 * 86400  # This process cannot have started in the future, or over a year ago.
 _library = None
 
 
@@ -71,23 +72,33 @@ def _records():
     return b''
 
 
+def _parse(records):
+    table, started_at = {}, {}
+    for at in range(0, len(records), _RECORD_BYTES):
+        pid, = struct.unpack_from('i', records, at + _PID)
+        if pid <= 0:
+            continue  # The kernel itself. To getsid, kill and killpg, 0 means the caller's own group.
+        started, = struct.unpack_from('q', records, at + _START_SECONDS)
+        ppid, pgid = struct.unpack_from('ii', records, at + _PPID_PGID)
+        identity = time.asctime(time.gmtime(started)).ljust(_LSTART_WIDTH)
+        table[pid] = KernelProcess(pid, ppid, pgid, identity, _STATES.get(records[at + _STATE], '?'))
+        started_at[pid] = started
+    return table, started_at
+
+
 def read():
     """`{pid: KernelProcess}`, or None when `ps` has to answer instead."""
     if sys.platform != 'darwin':
         return None
     try:
         records = _records()
-    except (OSError, AttributeError):
+        if not records or len(records) % _RECORD_BYTES:
+            return None
+        table, started_at = _parse(records)
+    except (OSError, AttributeError, ValueError, OverflowError, struct.error):
         return None
-    if not records or len(records) % _RECORD_BYTES:
-        return None
-    table = {}
-    for at in range(0, len(records), _RECORD_BYTES):
-        started, = struct.unpack_from('q', records, at + _START_SECONDS)
-        pid, = struct.unpack_from('i', records, at + _PID)
-        ppid, pgid = struct.unpack_from('ii', records, at + _PPID_PGID)
-        identity = time.asctime(time.gmtime(started)).ljust(_LSTART_WIDTH)
-        table[pid] = KernelProcess(pid, ppid, pgid, identity, _STATES.get(records[at + _STATE], '?'))
     # A kernel that lays the record out differently must never decide which waiter or job is alive.
     me = table.get(os.getpid())
-    return table if me and me.pgid == os.getpgrp() and me.ppid == os.getppid() else None
+    if not me or me.pgid != os.getpgrp() or me.ppid != os.getppid():
+        return None
+    return table if 0 <= time.time() - started_at[me.pid] < _OLDEST_START_SECONDS else None

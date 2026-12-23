@@ -111,6 +111,24 @@ class AcceptanceTests(unittest.TestCase):
         # The list, plus the two worktrees whose folder or .git is gone.
         self.assertEqual(len(started), 3, started)
 
+    def test_a_worktree_whose_git_link_was_repointed_is_asked_directly(self):
+        other = self.base / "other"
+        self.git("init", "-q", str(other), cwd=self.base)
+        self.git("-c", "user.name=Mock", "-c", "user.email=mock@example.invalid",
+                 "commit", "-qm", "elsewhere", "--allow-empty", cwd=other)
+        paths = [self.repo / ".claude" / "worktrees" / name for name in ("foreign", "sibling", "main", "ahead")]
+        for path in paths:
+            self.git("worktree", "add", "-q", "--detach", str(path))
+        self.commit(paths[3])
+        self.commit()
+        for path, target in zip(paths, (other / ".git", self.repo / ".git/worktrees/ahead", self.repo / ".git")):
+            (path / ".git").write_text("gitdir: %s\n" % target)
+        plain = acceptance._load_guard().snapshot(self.repo)
+        cheap, started = self.asked(lambda: acceptance.snapshot(self.repo))
+        self.assertEqual(cheap["heads"], plain["heads"])
+        self.assertEqual(cheap["heads"][str(paths[0])], self.git("rev-parse", "HEAD", cwd=other))
+        self.assertEqual(len(started), 4, started)
+
     def test_verdicts_match_the_guard_asked_directly(self):
         paths = self.many_worktrees()
         before = acceptance.snapshot(self.repo)

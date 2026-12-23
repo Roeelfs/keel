@@ -58,14 +58,43 @@ class ListedGit:
         return out
 
 
+def git_dir(path):
+    """The git directory `path`/.git is or names, or None."""
+    link = os.path.join(path, ".git")
+    if os.path.isdir(link):
+        return os.path.realpath(link)
+    try:
+        text = Path(link).read_text()
+    except (OSError, ValueError):
+        return None
+    if not text.startswith("gitdir: "):
+        return None
+    return os.path.realpath(os.path.join(path, text[len("gitdir: "):].rstrip("\n")))
+
+
+def answers_for(path, common, main):
+    """Whether git run in `path` reads this repository's record of that same worktree."""
+    own = git_dir(path)
+    if own is None or own == common:
+        return own is not None and path == main
+    try:
+        back = Path(own, "gitdir").read_text().rstrip("\n")
+    except (OSError, ValueError):
+        return False
+    return (os.path.dirname(own) == os.path.join(common, "worktrees")
+            and os.path.realpath(os.path.join(own, back)) == os.path.join(path, ".git"))
+
+
 def listed_heads(listing):
     """{worktree: HEAD} for worktrees git would answer for at that path; the rest are asked directly."""
-    heads = {}
+    heads, common = {}, None
     for entry in listing.split("\0\0"):
         fields = dict(line.partition(" ")[::2] for line in entry.strip("\0").split("\0"))
         path, head = os.path.realpath(fields.get("worktree") or os.sep), fields.get("HEAD", "")
-        # A folder that lost its .git answers for the repository around it, and an unborn HEAD is all zeros.
-        if head.strip("0") and os.path.exists(os.path.join(path, ".git")):
+        if common is None:  # Git lists the main worktree first; a bare repository is its own git directory.
+            common, main = git_dir(path) or path, path
+        # A folder whose .git is gone or repointed answers for another repository; an unborn HEAD is all zeros.
+        if head.strip("0") and answers_for(path, common, main):
             heads[path] = head
     return heads
 
