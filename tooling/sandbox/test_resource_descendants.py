@@ -13,7 +13,8 @@ import tempfile
 import time
 import unittest
 
-from heavy_resources import processes
+from heavy_resources import Process, processes
+import heavy_runner
 from resource_test_support import isolated_wrapper
 
 
@@ -250,6 +251,69 @@ class DescendantBudgetTests(unittest.TestCase):
         self.assertEqual(self.events("exit"), [])
         os.kill(pid, signal.SIGKILL)
         self.assertEqual(supervisor.wait(timeout=10), 0, self.stderr())
+
+    def short_grace(self, seconds):
+        self.wrapper = isolated_wrapper(self.tmp.name, (
+            "import heavy_runner\n"
+            "heavy_runner.LEFTOVER_GRACE_SECONDS = %r\n") % seconds)
+
+    def completed(self):
+        return [row for row in self.events("exit") if row["event"] == "completed"]
+
+    def test_a_leftover_server_is_stopped_and_named_and_the_waiting_job_starts(self):
+        # 2026-12-23: a job ended, the server it had started kept the only slot for over 20 minutes.
+        self.short_grace(1)
+        bystander, bystander_identity = self.sleeping_session()  # Same executable, not started by the job.
+        supervisor, pid, identity = self.start_forking_job(parent_seconds=0)
+        started = os.path.join(self.tmp.name, "next-started")
+        waiter = subprocess.Popen([self.wrapper, "touch", started], env=self.env(KEEL_HEAVY_WAIT_MAX="30"),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.children.append(waiter)
+        self.assertEqual(supervisor.wait(timeout=10), 0, "the job keeps its main process's exit code")
+        self.assertFalse(alive(pid, identity), "the leftover must not run beside the next job")
+        self.assertEqual(waiter.wait(timeout=10), 0)
+        self.assertTrue(os.path.exists(started))
+        self.assertTrue(alive(bystander.pid, bystander_identity), "only the job's own processes are stopped")
+        self.assertIn(f"left pid {pid} running (", self.stderr())
+        left = self.completed()[0]["leftovers"]
+        self.assertEqual([process["pid"] for process in left], [pid])
+        self.assertIn("python", left[0]["command"].lower())
+
+    def test_a_leftover_that_finishes_within_the_grace_is_neither_stopped_nor_reported(self):
+        done = os.path.join(self.tmp.name, "done")
+        supervisor = self.launch(["/bin/sh", "-c", '(sleep 1; touch "$DONE") &'], DONE=done)
+        self.assertEqual(supervisor.wait(timeout=15), 0, self.stderr())
+        self.assertTrue(os.path.exists(done), "a short straggler still finishes inside the slot")
+        self.assertNotIn("left pid", self.stderr())
+        self.assertNotIn("leftovers", self.completed()[0])
+
+    def test_a_detached_leftover_is_named_with_its_cpu_and_left_running(self):
+        child_pid = os.path.join(self.tmp.name, "child-pid")
+        job = ("import os, pathlib, subprocess, sys, time\n"
+               "child = subprocess.Popen([sys.executable, '-c', 'while True: pass'], start_new_session=True)\n"
+               "pathlib.Path(os.environ['CHILD_PID']).write_text(str(child.pid))\n"
+               "time.sleep(1.5)\n")
+        supervisor = self.launch([sys.executable, "-c", job], CHILD_PID=child_pid)
+        wait_until(lambda: os.path.exists(child_pid) and os.path.getsize(child_pid), message="the detached child")
+        with open(child_pid, encoding="utf-8") as handle:
+            pid = int(handle.read())
+        identity = processes()[pid].identity
+        self.owned.append((pid, identity))
+        self.assertEqual(supervisor.wait(timeout=15), 0, self.stderr())
+        self.assertTrue(alive(pid, identity), "a process that detached itself is reported, not stopped")
+        self.assertIn(f"left pid {pid} running (", self.stderr())
+        detached = self.completed()[0]["detached"]
+        self.assertEqual([process["pid"] for process in detached], [pid])
+        self.assertGreater(detached[0]["cpu_percent"], 0)
+
+    def test_a_reused_pid_is_not_a_detached_leftover(self):
+        member = Process(10, 1, 10, 1, "job", "S")
+        child = Process(11, 10, 11, 1, "child", "S")
+        found = heavy_runner.detached_descendants([member], {}, {10: member, 11: child})
+        self.assertEqual(found, {11: "child"})
+        orphan, stranger = Process(11, 1, 11, 1, "child", "S"), Process(11, 1, 11, 1, "stranger", "S")
+        self.assertEqual(heavy_runner.detached_descendants([], found, {11: orphan}), {11: "child"})
+        self.assertEqual(heavy_runner.detached_descendants([], found, {11: stranger}), {})
 
     def test_killed_supervisor_lease_stays_alive_while_a_child_in_another_group_runs(self):
         supervisor, pid, identity = self.start_forking_job(parent_seconds=0)
