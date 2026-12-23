@@ -133,49 +133,5 @@ class QueueOrder(HoldFixture):
         self.assertEqual(log.read_text(), 'merge,short,')
 
 
-class SideSlot(HoldFixture):
-    def run_two(self, **policy_values):
-        """Hold the main slot, queue a `setup` command and another job, return what ran before the release."""
-        path = self.home / '.keel/resource-policy.json'
-        log, gate = self.home / 'log', self.home / 'gate'
-        bodies = {name: f"open({str(log)!r},'a').write('{name},')" for name in ('setup', 'test')}
-        policy_values = {'max_rss_mb': 1000, **policy_values}
-        values = {'side_slot_commands': [f'{Path(sys.executable).name} -c {bodies["setup"]}']} if policy_values.pop(
-            'on') else {}
-        path.write_text(json.dumps({**json.loads(path.read_text()), **values, **policy_values}))
-        first = self.start(f'import time,pathlib\nwhile not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.02)',
-                           '--hold', '--')
-        self.assertTrue(wait_for(lambda: any(e['event'] == 'started' for e in self.events())))
-        jobs = [self.start(bodies[name], '--hold', '--') for name in ('test', 'setup')]
-        self.assertTrue(wait_for(lambda: sum(e['event'] == 'queued' for e in self.events()) == 3))
-        wait_for(log.exists, 5)
-        before = log.read_text() if log.exists() else ''
-        gate.touch()
-        for child in [first, *jobs]:
-            self.assertEqual(child.wait(timeout=60), 0)
-        self.assertEqual(sorted(log.read_text().split(',')), ['', 'setup', 'test'])
-        return before
-
-    def test_off_by_default_everything_shares_the_one_slot(self):
-        self.assertEqual(self.run_two(on=False), '')
-
-    def test_on_a_listed_command_runs_beside_the_main_slot_and_nothing_else_does(self):
-        self.assertEqual(self.run_two(on=True), 'setup,')
-
-    def test_on_a_loaded_host_the_listed_command_still_runs(self):
-        self.assertEqual(self.run_two(on=True, max_load_per_core=0.000001), 'setup,')
-
-    def test_on_without_memory_for_both_the_listed_command_waits(self):
-        self.assertEqual(self.run_two(on=True, max_rss_mb=8000), '')
-
-    def test_side_and_main_tickets_never_wait_for_each_other(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tickets = [Path(tmp) / f'{number:020d}-{number}.json' for number in (1, 2, 3, 4)]
-            for ticket, record in zip(tickets, ({}, {'side': True}, {}, {'side': True})):
-                write_record(ticket, record)
-            fresh = time.time() - 10
-            self.assertEqual([heavy_runner.queue_position(tickets, ticket, fresh) for ticket in tickets], [1, 1, 2, 2])
-
-
 if __name__ == '__main__':
     unittest.main()

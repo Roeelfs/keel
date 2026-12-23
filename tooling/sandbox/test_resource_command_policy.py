@@ -78,14 +78,6 @@ class CommandPolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 69, result.stderr)
         self.assertIn("prompt_commands", result.stderr)
 
-    def test_the_side_slot_is_off_by_default_and_needs_a_free_slot_number(self):
-        self.write_policy()
-        self.assertEqual(json.loads(self.run_wrapper(["--status"]).stdout)["side_slot_commands"], [])
-        self.write_policy(slots=4, side_slot_commands=["setup"])
-        result = self.run_wrapper(["--status"])
-        self.assertEqual(result.returncode, 69, result.stderr)
-        self.assertIn("side_slot_commands", result.stderr)
-
     def test_a_non_object_refuses_with_a_clear_error(self):
         self.write_policy(command_max_seconds=[])
         result = self.run_wrapper(["--status"])

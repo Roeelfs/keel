@@ -32,9 +32,6 @@ class Policy:
     # Command prefixes, matched as in command_max_seconds, that queue in arrival order with no
     # run-time delay (heavy_runner.turn_delay_seconds): short steps that finish a merge already under way.
     prompt_commands: tuple = ()
-    # Command prefixes, matched the same way, that get one slot of their own beside `slots` (the last slot
-    # number). Empty = off: every command shares `slots`. While on, two heavy jobs can run at once.
-    side_slot_commands: tuple = ()
     # After any admission, no other job is admitted until the newest one is this old or has reached
     # its budget (heavy_runner.admission_gap). 0 disables the gap.
     admission_gap_seconds: float = 30
@@ -85,7 +82,7 @@ def load_policy():
         raise ValueError('unknown resource policy fields: ' + ', '.join(sorted(unknown)))
     defaults = asdict(Policy())
     string_fields = {'jev_admission'}
-    list_fields = {'protected_apps', 'prompt_commands', 'side_slot_commands'}
+    list_fields = {'protected_apps', 'prompt_commands'}
     for key, value in values.items():
         if key in ('command_max_seconds', 'class_max_rss_mb'):
             continue
@@ -126,8 +123,6 @@ def load_policy():
     if not 1 <= policy['slots'] <= MAX_SLOTS or policy['slots'] % 1:
         raise ValueError(f'slots must be between 1 and {MAX_SLOTS}')
     policy['slots'] = int(policy['slots'])
-    if policy['side_slot_commands'] and policy['slots'] == MAX_SLOTS:
-        raise ValueError(f'side_slot_commands needs a slot of its own: slots must be below {MAX_SLOTS}')
     if not 1 <= policy['max_workers'] <= 8 or policy['max_workers'] % 1:
         raise ValueError('max_workers must be between 1 and 8')
     if not 1 <= policy['turbo_concurrency'] <= 4 or policy['turbo_concurrency'] % 1:
@@ -192,11 +187,6 @@ def matches_prefix(command, prefix):
     """Whether `prefix` (the executable basename, then leading arguments) starts `command`, word by word."""
     words = prefix.split()
     return bool(words) and [Path(command[0]).name, *command[1:]][:len(words)] == words
-
-
-def side_slot(policy):
-    """The slot kept for `side_slot_commands`, or None while that list is empty (the default)."""
-    return MAX_SLOTS if policy.side_slot_commands else None
 
 
 def command_seconds(policy, command):

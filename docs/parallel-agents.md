@@ -134,11 +134,6 @@ A command that matches a `prompt_commands` prefix in the host policy (matched li
 `command_max_seconds`, for example `["sync-main"]`) has no delay: its turn is its
 arrival. Keep that list to short, infrequent steps that finish a merge already under way;
 a common command there only moves the wait onto everyone else.
-`side_slot_commands` (same prefixes, empty by default, which means off) gives the listed
-commands one slot of their own beside `slots`, with their own line. Turning it on lets two
-heavy jobs run at once. Both must fit in memory, so either line waits when they would not;
-the load average does not hold one line back for the other. Turn it off by removing the
-field from the host policy: jobs already waiting keep the policy they started with.
 `KEEL_HEAVY_PRIORITY=urgent` jobs go before all others, in the same order among
 themselves. `heavy_runner.turn_delay_seconds` is the only owner of this rule.
 

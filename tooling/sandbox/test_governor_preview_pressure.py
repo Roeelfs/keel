@@ -126,8 +126,7 @@ PINNED = {
     # Moved deliberately 2026-12-08 (burst admission): claim-time budget lease, admission gap,
     # admission.lock around the check-and-write.
     # Re-pinned 2026-12-22: the queue-position recheck under admission.lock had moved it without this pin.
-    # Moved deliberately 2026-12-23: the optional side slot, off unless `side_slot_commands` is set.
-    'claim_slot': '5ac178a45608e5c7476651d6b88520f4aeb73adfd544e82a4fbda3ecf223a5d1',
+    'claim_slot': 'a9b2ba3850ce8ab39bc7f52c33666addb263a2f1c3b4d923f6e50cec9a685968',
 }
 
 

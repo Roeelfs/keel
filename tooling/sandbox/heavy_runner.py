@@ -14,8 +14,7 @@ import uuid
 
 from heavy_resources import (MAX_SLOTS, account_home, ancestors, command_seconds, background_load, cpu_state, event, free_percent,
                              observed_load1,
-                             job_members, load_policy, matches_prefix, processes, read_record, side_slot,
-                             total_memory_mb, write_record)
+                             job_members, load_policy, matches_prefix, processes, read_record, total_memory_mb, write_record)
 from governor import inventory
 from governor.inventory import heartbeat, lease_group_alive, lease_path, lock_available, running_job_count, slot_path
 from queue_wait import BACK_RECHECK_POLLS, FRONT_RECHECK_POLLS, QueueWatch, announce_release, wait_for_exit
@@ -266,7 +265,7 @@ def admission_gap(policy, running, now_ns=None):
 
 
 def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job_class=None, job_id=None,
-               owner=None, *, ticket=None, side=False):
+               owner=None, *, ticket=None):
     """Claim an eligible slot when queue position fits the remaining total-job ceiling.
 
     Returns (stream, slot) or (None, reason). Only slots at or below policy.slots are eligible;
@@ -282,19 +281,11 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
     Queued callers recheck their position here because waiters can arrive during budget reads.
     The lock is never waited on: a claimer that finds it held defers as `resource_busy` and
     retries on its next poll, so a stopped claimer cannot wedge the queue past its deadline.
-
-    With `side_slot_commands` set, `side` jobs share one extra slot and everything else shares `policy.slots`.
-    Memory is priced against every running job, so either lane waits when both would not fit. The load average
-    never holds one lane back for the other: on a host that is always loaded the side line would never move.
-    A side job still waits out the admission gap and a busy foreground app.
     """
     from governor import admission
     free = []
     orphaned = 0
     low_orphans = 0
-    extra = side_slot(policy)
-    usable = {extra} if side else set(range(1, policy.slots + 1))
-    lane = {extra} if side else set(range(1, MAX_SLOTS + 1)) - {extra}
     gate = (directory / 'admission.lock').open('a')
     try:
         try:
@@ -311,20 +302,19 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
             free.append((stream, slot))  # Closed by the finally below if the lease cannot be read.
             if lease_group_alive(read_record(lease_path(directory, slot))):
                 free.pop()[0].close()
-                orphaned += int(slot in lane)
-                low_orphans += int(slot in usable)
-        free_slots = {number for _, number in free}  # Read while every free slot is still locked here.
-        held = len(lane - free_slots)
-        eligible = [(stream, slot) for stream, slot in free if slot in usable]
-        available = min(len(eligible), max(0, len(usable) - held))
+                orphaned += 1
+                low_orphans += int(slot <= policy.slots)
+        held = MAX_SLOTS - len(free)  # Read while every free slot is still locked here.
+        eligible = [(stream, slot) for stream, slot in free if slot <= policy.slots]
+        available = min(len(eligible), max(0, policy.slots - held))
         if ticket is not None:
             position = queue_position(inventory.live_tickets(ticket.parent), ticket, inventory.fresh_after(policy))
         if position > available:
-            after_orphans = min(len(eligible) + low_orphans, len(usable) - held + orphaned)
+            after_orphans = min(len(eligible) + low_orphans, policy.slots - held + orphaned)
             return None, 'previous_job_alive' if position <= after_orphans else 'resource_busy'
-        held_numbers = [n for n in range(1, MAX_SLOTS + 1) if n not in free_slots]
-        running = running_leases(directory, held_numbers)
-        beside = [job for number, job in zip(held_numbers, running) if side or number in lane]
+        others_held = held > 0
+        free_slots = {number for _, number in free}
+        running = running_leases(directory, [n for n in range(1, MAX_SLOTS + 1) if n not in free_slots])
         stream, slot = eligible[0]
         free = [(other, number) for other, number in free if number != slot]
         for other, _ in free:
@@ -332,11 +322,9 @@ def claim_slot(directory, policy, position, budget_mb=None, jev_admit=False, job
         free = []
         cap = effective_rss_cap(job_class, policy)
         budget = min(budget_mb or cap, cap)
-        memory_reason = pressure_reason(policy, bool(running), budget_mb=budget, jev_admit=jev_admit,
+        memory_reason = pressure_reason(policy, others_held, budget_mb=budget, jev_admit=jev_admit,
                                         reserve_mb=admission.reserve_mb(running, {}), job_class=job_class)
-        reason = admission_gap(policy, beside) or evaluate_load(directory, policy, len(beside), memory_reason)['blocker']
-        if side and reason == 'cpu_pressure':
-            reason = None
+        reason = admission_gap(policy, running) or evaluate_load(directory, policy, held, memory_reason)['blocker']
         if reason:
             stream.close()
             return None, reason
@@ -445,15 +433,9 @@ def ticket_order(path):
 
 def queue_position(live, ticket, fresh_after):
     """1 + the live, fresh, NON-yielding tickets ahead. A yielding ticket (refused for memory,
-    within YIELD_MAX_SECONDS) lets a smaller job behind it take the slot it cannot use. Only tickets for the
-    same slots compete: side-slot jobs wait behind each other, never behind the main line or ahead of it."""
-    order, side = ticket_order(ticket), waits_for_side_slot(ticket)
-    return 1 + sum(1 for path in inventory.contending(live, fresh_after)
-                   if ticket_order(path) < order and waits_for_side_slot(path) == side)
-
-
-def waits_for_side_slot(ticket):
-    return bool((read_record(ticket) or {}).get('side'))
+    within YIELD_MAX_SECONDS) lets a smaller job behind it take the slot it cannot use."""
+    order = ticket_order(ticket)
+    return 1 + sum(1 for path in inventory.contending(live, fresh_after) if ticket_order(path) < order)
 
 
 def job_budget(command, policy):
@@ -637,10 +619,6 @@ def acquire(directory, policy, job_id, command, hold=False):
     # 'class' lets admit_preview price the queue by what is actually waiting, not by the caller.
     record = {'pid': owner.pid, 'identity': owner.identity, 'job_id': job_id, 'enqueued': time.time(),
               'class': Path(command[0]).name if command else 'other-heavy', 'priority': priority}
-    side = any(matches_prefix(command, prefix) for prefix in policy.side_slot_commands)
-    if side:
-        record = {**record, 'side': True}
-    capacity = 1 if side else policy.slots
     event(directory, 'queued', job_id=job_id, pid=os.getpid(), cwd=working_directory(),
           executable=Path(command[0]).name, args=event_args(command),
           wait_seconds=None if hold else policy.wait_seconds, hold=hold, caller=caller_runtime(),
@@ -660,7 +638,7 @@ def acquire(directory, policy, job_id, command, hold=False):
             pass  # Restored on the next check.
     watch = None
     woken = False
-    live, position = [], capacity  # until the first check answers
+    live, position = [], policy.slots  # until the first check answers
     try:
         watch = QueueWatch(directory)
         write_record(ticket, record)
@@ -675,13 +653,13 @@ def acquire(directory, policy, job_id, command, hold=False):
                 # (refused for memory, so a smaller job behind it may use the slot it cannot).
                 position = queue_position(live, ticket, inventory.fresh_after(policy))
                 reason = 'resource_busy'
-                if position <= capacity:  # A waiter behind every slot's worth of waiters cannot be next.
+                if position <= policy.slots:  # A waiter behind every slot's worth of waiters cannot be next.
                     if budget_mb is None:
                         budget_mb = job_budget(command, policy)
                     jev_admit = jev_admits(command, policy)
                     stream, claimed = claim_slot(directory, policy, position, budget_mb=budget_mb,
                                                  jev_admit=jev_admit, job_class=job_class_of(command),
-                                                 job_id=job_id, owner=owner, ticket=ticket, side=side)
+                                                 job_id=job_id, owner=owner, ticket=ticket)
                     if stream:
                         if jev_admit:
                             invalidate_jev_admit(command)  # one admit = one job
@@ -723,7 +701,7 @@ def acquire(directory, policy, job_id, command, hold=False):
                 progress_at = now + QUEUE_PROGRESS_SECONDS
             # One short recheck after a wake covers a lock released just behind its event, and a claim
             # that lost `admission.lock` to another waiter woken by the same event.
-            at_front = position <= capacity
+            at_front = position <= policy.slots
             pause = policy.poll_seconds * (1 if woken and at_front else FRONT_RECHECK_POLLS if at_front
                                            else BACK_RECHECK_POLLS)
             if deadline is not None:
@@ -1116,14 +1094,12 @@ def preview_pressure(directory, policy, snapshot, running_jobs, job_class):
     from governor import admission
 
     unknown = sorted(set(snapshot.get('unknown') or ()) - PREVIEW_UNNEEDED_PROBES)
-    held = inventory.held_slots(directory)
-    running = running_leases(directory, held)
-    main = [job for slot, job in zip(held, running) if slot != side_slot(policy)]
+    running = running_leases(directory, inventory.held_slots(directory))
     memory_reason = None if 'memory' in unknown else pressure_reason(
-        policy, bool(running), job_class=admission.canonical_class(job_class),
+        policy, running_jobs >= 1, job_class=admission.canonical_class(job_class),
         reserve_mb=admission.reserve_mb(running, {}))
     memory = 'unknown' if 'memory' in unknown else ('pressure' if memory_reason else 'ok')
-    evaluation = evaluate_load(directory, policy, running_jobs, memory_reason or admission_gap(policy, main),
+    evaluation = evaluate_load(directory, policy, running_jobs, memory_reason or admission_gap(policy, running),
                                memory, log=True)
     if 'error' in evaluation['load']:
         unknown.append('cpu_state')
@@ -1161,11 +1137,9 @@ def admit_preview(directory, policy, job_class):
 
     governor_dir = governor_directory()
     snapshot = take_snapshot(governor_dir, directory, persist=False)
-    # The previewed job waits for the main line only; a side-slot job is neither ahead of it nor in its slot.
-    extra = side_slot(policy)
-    leases = [lease for lease in snapshot.get('leases') or [] if extra is None or lease.get('slot') != extra]
-    running = running_job_count(directory) - int(extra is not None and extra in inventory.held_slots(directory))
-    tickets = [path for path in inventory.live_tickets(directory / 'queue') if not waits_for_side_slot(path)]
+    leases = snapshot.get('leases') or []
+    running = running_job_count(directory)
+    tickets = inventory.live_tickets(directory / 'queue')
     queued = len(tickets)
     class_stats = snapshot.get('class_stats') or {}
     class_row = admission.class_row(class_stats, job_class)
