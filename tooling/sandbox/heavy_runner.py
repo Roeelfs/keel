@@ -778,8 +778,8 @@ class Job:
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             return None  # Unknown, never "gone".
 
-    def stop(self):
-        """TERM, a grace period, KILL, then up to 2 s for the job to vanish.
+    def stop(self, term_seconds=0.3):
+        """TERM, up to `term_seconds` to exit, KILL, then up to 2 s for the job to vanish.
 
         Returns the members still alive afterwards, or None when sampling failed and survival is unknown.
         """
@@ -796,7 +796,10 @@ class Job:
             else:
                 signal_members(members, self.root, sig)
             if sig == signal.SIGTERM:
+                deadline = time.monotonic() + term_seconds
                 time.sleep(0.3)
+                while time.monotonic() < deadline and self.sampled() != []:
+                    time.sleep(0.3)
         # A process forked after the last sample, or stuck in uninterruptible I/O, can outlive KILL.
         deadline = time.monotonic() + 2
         while True:
@@ -870,6 +873,7 @@ def observed_free_percent():
 SAMPLE_BLIND_SECONDS = 60
 # Once the main process has ended, what it left running gets this long to finish before it is stopped.
 LEFTOVER_GRACE_SECONDS = 30
+LEFTOVER_TERM_SECONDS = 3  # Between TERM and KILL, so a server can close its files.
 
 
 def newer_job_running(directory, lease):
@@ -909,7 +913,7 @@ def finish(child, job, members, directory, job_id, job_class, peak, cap):
     A detached leftover is named, never stopped: leaving the session is how a daemon asks to outlive its job.
     """
     leftovers = describe_processes([p.pid for p in members])
-    survivors = job.stop() if members else []
+    survivors = job.stop(LEFTOVER_TERM_SECONDS) if members else []
     code = child.wait(timeout=5)
     result = code if code >= 0 else 128 - code
     detached = describe_processes(job.detached)
@@ -921,7 +925,7 @@ def finish(child, job, members, directory, job_id, job_class, peak, cap):
         'tried to stop it, but not everything ended'
     report_leftovers(leftovers, outcome + '. Work that must finish has to be waited for by the main process.')
     report_leftovers(detached, 'it detached itself, so it was not stopped and now runs beside the next job. '
-                               'Stop it if you no longer need it.')
+                               'Stop it only if this job started it for itself.')
     warn_headroom_low(directory, job_id, job_class, peak, cap)
     return result
 

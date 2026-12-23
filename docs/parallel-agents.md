@@ -103,6 +103,15 @@ was signalled says nothing about the job, and killing a long verify over it is w
 than a blind minute. Only 60 s of unbroken sampling failure refuses the job, because
 past that it can no longer be budgeted.
 
+**Leftovers.** Once a job's main process has ended, any process still in its session gets 30 s to
+finish. It is then sent TERM, and KILL up to 3 s later, and the slot is released. The job keeps its main
+process's exit code. A command whose real work runs in the background must therefore wait for it. Stderr
+names each leftover, and the `completed` event lists them in `leftovers` (`pid`, `cpu_percent`, `command`;
+only `pid` when `ps` cannot answer). A process that started its own session is not stopped and does not
+hold the slot; it is named on stderr and listed in `detached`, with the same fields. One that detaches and
+loses its parent between two samples is missed. If the supervisor was killed, nothing stops the leftovers:
+they hold the slot until they exit.
+
 This is a native process supervisor, **not a hard memory sandbox**. Sampling can
 overshoot; detached processes can leave a process group; a SIGKILLed supervisor
 cannot continue measuring memory. Use a separately bounded Linux VM/container
@@ -110,7 +119,6 @@ for workloads that require kernel-enforced CPU and memory ceilings. This change
 does not start, resize or restart a VM, or wrap already-running processes.
 
 Known follow-ups:
-- A job process the command left running (for example a backgrounded helper) keeps the supervisor, and the slot, busy until `max_seconds` stops it.
 - A tighter `KEEL_HEAVY_MAX_WORKERS` set by the caller is lost under Turbo's strict environment; the Node preload then uses the policy's `max_workers`.
 
 ### Bounded admission and results

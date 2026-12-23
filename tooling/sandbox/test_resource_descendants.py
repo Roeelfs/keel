@@ -279,6 +279,34 @@ class DescendantBudgetTests(unittest.TestCase):
         self.assertEqual([process["pid"] for process in left], [pid])
         self.assertIn("python", left[0]["command"].lower())
 
+    def test_the_grace_samples_at_the_poll_interval(self):
+        samples = os.path.join(self.tmp.name, "samples")
+        self.wrapper = isolated_wrapper(self.tmp.name, (
+            "import heavy_runner\n"
+            "heavy_runner.LEFTOVER_GRACE_SECONDS = 2\n"
+            "_real_processes = heavy_runner.processes\n"
+            "def _counted():\n"
+            "    open(%r, 'a').write('.')\n"
+            "    return _real_processes()\n"
+            "heavy_runner.processes = _counted\n") % samples)
+        supervisor = self.launch(["/bin/sh", "-c", "sleep 20 &"], KEEL_HEAVY_POLL_SECONDS="0.5")
+        self.assertEqual(supervisor.wait(timeout=15), 0, self.stderr())
+        self.assertEqual(len(self.completed()[0]["leftovers"]), 1)
+        # 4 polls of grace, plus a fixed handful for admission and the stop. A busy loop takes over 50.
+        self.assertLess(os.path.getsize(samples), 20)
+
+    def test_a_leftover_gets_seconds_to_shut_down_after_term(self):
+        self.short_grace(0.5)
+        closed = os.path.join(self.tmp.name, "closed")
+        server = ("import os, signal, sys, time\n"
+                  "if os.fork(): time.sleep(0.5); os._exit(0)\n"
+                  "def close(*_): time.sleep(1); open(os.environ['CLOSED'], 'w').close(); os._exit(0)\n"
+                  "signal.signal(signal.SIGTERM, close)\n"
+                  "time.sleep(20)\n")
+        supervisor = self.launch([sys.executable, "-c", server], CLOSED=closed)
+        self.assertEqual(supervisor.wait(timeout=15), 0, self.stderr())
+        self.assertTrue(os.path.exists(closed), "the leftover finished its one-second shutdown")
+
     def test_a_leftover_that_finishes_within_the_grace_is_neither_stopped_nor_reported(self):
         done = os.path.join(self.tmp.name, "done")
         supervisor = self.launch(["/bin/sh", "-c", '(sleep 1; touch "$DONE") &'], DONE=done)
@@ -302,6 +330,7 @@ class DescendantBudgetTests(unittest.TestCase):
         self.assertEqual(supervisor.wait(timeout=15), 0, self.stderr())
         self.assertTrue(alive(pid, identity), "a process that detached itself is reported, not stopped")
         self.assertIn(f"left pid {pid} running (", self.stderr())
+        self.assertIn("Stop it only if this job started it for itself.", self.stderr())
         detached = self.completed()[0]["detached"]
         self.assertEqual([process["pid"] for process in detached], [pid])
         self.assertGreater(detached[0]["cpu_percent"], 0)

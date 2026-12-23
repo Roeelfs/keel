@@ -40,7 +40,9 @@ def wait_for_exit(pid, seconds):
         return
     queue = select.kqueue()
     try:
-        queue.control([_proc_exit(pid)], 1, seconds)
+        events = queue.control([_proc_exit(pid)], 1, seconds)
+        if any(e.flags & select.KQ_EV_ERROR for e in events):  # An exited pid is refused as an event, not an OSError.
+            time.sleep(seconds)
     except OSError:
         time.sleep(seconds)
     finally:
