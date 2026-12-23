@@ -143,8 +143,8 @@ def finish_process(job, deadline):
     return rc, *texts
 
 
-def run_module(guard, raw):
-    """Run a Python guard as `python3 <file> <args>` would, inside this process."""
+def run_module(guard, raw, seconds=MODULE_SLICE):
+    """Run a Python guard as `python3 <file> <args>` would, inside this process. hook-chain.py uses it too."""
     path = os.path.join(HOOKS, guard["module"])
     saved = sys.stdin, sys.stdout, sys.stderr, sys.argv, sys.path[:], sys.meta_path[:]
     sys.stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
@@ -152,7 +152,7 @@ def run_module(guard, raw):
     sys.argv = [path, *guard.get("args", [])]
     sys.meta_path.insert(0, Siblings(os.path.dirname(os.path.realpath(path))))
     out, err = sys.stdout, sys.stderr
-    signal.setitimer(signal.ITIMER_REAL, min(MODULE_SLICE, guard.get("timeout", TIMEOUT)))
+    signal.setitimer(signal.ITIMER_REAL, min(seconds, guard.get("timeout", TIMEOUT)))
     try:
         exec(FromSource("__main__", path).get_code("__main__"),
              {"__name__": "__main__", "__file__": path, "__builtins__": __builtins__})

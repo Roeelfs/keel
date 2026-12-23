@@ -43,6 +43,17 @@ It also carries the stuck-`ps` warning. When `work_state.py guard` finds a `ps` 
 kernel hang that has come before a crash), it raises `~/.claude/run/ps-stuck`; every session's next Bash call then
 says, once, to commit and push now. The next `ps` that answers clears the flag, and so does a restart.
 
+## One process for the other hooks of an event
+
+`hook-chain.py a.py=30 ../scripts/b.py=10` runs several Python hooks of one event (Stop, SessionEnd,
+UserPromptSubmit, ...) in one process and answers as one hook. The registration is the whole list, with each
+hook's seconds; there is no table. Register it even for a single Python hook: the shell shim it replaces cost
+four to eight processes per run. A hook that crashes or times out is named in a systemMessage and the others
+still answer. It refuses to join several PreToolUse hooks, because permission decisions are `bash-guards.py`'s job.
+
+Python exits 2 when a script file is missing, and 2 means "block" to the runtime. So a registration tests for the
+file first: `[ -f ~/.claude/hooks/hook-chain.py ] || exit 0; exec python3 -I ~/.claude/hooks/hook-chain.py ...`.
+
 ## Before changing a hook
 
 A hook can block a tool call. Replay it against the **actual transcripts** that motivated
