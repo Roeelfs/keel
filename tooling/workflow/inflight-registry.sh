@@ -69,32 +69,44 @@ case "$COMMON_DIR" in
 esac
 cd "$MAIN_ROOT" 2>/dev/null || cd "$REPO_ROOT" 2>/dev/null || exit 0
 
-# Extract the issue key from a branch name, or "—" if none / disabled.
-issue_id() {
-  [ -z "$ISSUE_KEY_RE" ] && { printf '—'; return; }
-  local id
-  id="$(printf '%s' "$1" | grep -oiE "$ISSUE_KEY_RE" | head -1 | tr '[:lower:]' '[:upper:]')"
-  [ -z "$id" ] && id="—"
-  printf '%s' "$id"
-}
-
 # ---- open PRs (best-effort; gh may be absent / unauthenticated) -------------
 PR_TSV=""
 if command -v gh >/dev/null 2>&1; then
   PR_TSV="$(gh pr list --state open --limit 200 --json number,headRefName,title \
             --jq '.[] | "\(.headRefName)\t\(.number)\t\(.title)"' 2>/dev/null)"
 fi
-pr_for() { printf '%s\n' "$PR_TSV" | awk -F'\t' -v b="$1" '$1==b{print "#"$2; exit}'; }
 
-# ---- behind-count vs the trunk (no fetch — uses last-known ref) -------------
-behind() {
-  local n
-  n="$(git rev-list --count "$1..origin/$DEFAULT_BRANCH" 2>/dev/null)"
-  [ -z "$n" ] && n="?"
-  printf '%s' "$n"
-}
+# ---- join worktrees, refs, issue keys and PRs in ONE pass -------------------
+# No process may start per row. The per-row version started about 3,900 processes (15 s) for 253
+# worktrees at every session start, resume and compaction (measured 2026-12-23).
+WORKTREES="$(git worktree list --porcelain 2>/dev/null)"
+WT_REFS=()
+NAMES=""
+while IFS= read -r line; do
+  case "$line" in
+    branch\ *) WT_REFS+=("${line#branch }"); NAMES="${NAMES}${line#branch refs/heads/}
+" ;;
+  esac
+done <<EOF
+$WORKTREES
+EOF
+while IFS=$'\t' read -r br _; do
+  [ -n "$br" ] && NAMES="${NAMES}${br}
+"
+done <<EOF
+$PR_TSV
+EOF
 
-# ---- assemble worktree rows -------------------------------------------------
+# Tip time and behind-count vs the trunk per branch (no fetch: uses the last-known ref). Without the
+# trunk ref, or on a git older than 2.41, the count is unknown and prints as "?".
+REFS=""
+if [ "${#WT_REFS[@]}" -gt 0 ]; then
+  REFS="$(git for-each-ref --format="%(refname)%09%(committerdate:unix)%09%(ahead-behind:origin/$DEFAULT_BRANCH)" "${WT_REFS[@]}" 2>/dev/null)" ||
+    REFS="$(git for-each-ref --format='%(refname)%09%(committerdate:unix)' "${WT_REFS[@]}" 2>/dev/null)"
+fi
+KEYS=""
+[ -n "$ISSUE_KEY_RE" ] && KEYS="$(printf '%s' "$NAMES" | grep -noiE "$ISSUE_KEY_RE")"
+
 # Each candidate row is prefixed with its branch-tip epoch so the set can be
 # ordered newest-first before the cap is applied. The prefix is stripped on emit.
 NOW_EPOCH="$(date +%s 2>/dev/null || echo 0)"
@@ -102,30 +114,43 @@ AGE_CUTOFF=0
 [ "$REGISTRY_MAX_AGE_DAYS" -gt 0 ] 2>/dev/null && AGE_CUTOFF=$(( NOW_EPOCH - REGISTRY_MAX_AGE_DAYS * 86400 ))
 
 CANDIDATES=""
+ORPHAN_PR_ROWS=""
 FOLDED_AGE=0
 while IFS= read -r line; do
   case "$line" in
-    worktree\ *) WT_PATH="${line#worktree }" ;;
-    branch\ *)   WT_BR="${line#branch refs/heads/}"
-                 short="${WT_PATH##*/}"
-                 iid="$(issue_id "$WT_BR")"
-                 pr="$(pr_for "$WT_BR")"; [ -z "$pr" ] && pr="—"
-                 b="$(behind "$WT_BR")"
-                 tip="$(git log -1 --format=%ct "$WT_BR" 2>/dev/null)"
-                 [ -z "$tip" ] && tip=0
-                 # Keep unconditionally when the branch is joined to real in-flight
-                 # work — an open PR or an issue key. Age only folds the unjoined.
-                 if [ "$pr" = "—" ] && [ "$iid" = "—" ] && [ "$AGE_CUTOFF" -gt 0 ] && [ "$tip" -lt "$AGE_CUTOFF" ]; then
-                   FOLDED_AGE=$(( FOLDED_AGE + 1 ))
-                 else
-                   CANDIDATES="${CANDIDATES}${tip}	| ${iid} | \`${WT_BR}\` | ${pr} | ${b} | ${short} |
-"
-                 fi ;;
-    detached)    short="${WT_PATH##*/}"
-                 CANDIDATES="${CANDIDATES}0	| — | _(detached)_ | — | — | ${short} |
+    C*) CANDIDATES="${CANDIDATES}${line#C}
 " ;;
+    O*) ORPHAN_PR_ROWS="${ORPHAN_PR_ROWS}${line#O}
+" ;;
+    F)  FOLDED_AGE=$(( FOLDED_AGE + 1 )) ;;
   esac
-done < <(git worktree list --porcelain 2>/dev/null)
+done < <(
+  printf '%s\n' @refs "$REFS" @keys "$KEYS" @names "$NAMES" @prs "$PR_TSV" @worktrees "$WORKTREES" |
+  awk -F'\t' -v cutoff="$AGE_CUTOFF" '
+    /^@(refs|keys|names|prs|worktrees)$/ { part = $0; n = 0; next }
+    $0 == "" { next }
+    part == "@refs" { tip[$1] = $2; split($3, ab, " "); behind[$1] = ab[2]; next }
+    part == "@keys" { i = index($0, ":"); k = substr($0, 1, i - 1); if (!(k in key)) key[k] = toupper(substr($0, i + 1)); next }
+    part == "@names" { n++; if (n in key) issue[$0] = key[n]; next }
+    part == "@prs" { if ($1 == "") next; if (!($1 in pr)) pr[$1] = "#" $2; order[++prs] = $0; next }
+    /^worktree / { path = substr($0, 10); sub(/.*\//, "", path); next }
+    /^detached/ { print "C0\t| — | _(detached)_ | — | — | " path " |"; next }
+    /^branch / {
+      ref = substr($0, 8); br = ref; sub(/^refs\/heads\//, "", br); held[br] = 1
+      iid = (br in issue) ? issue[br] : "—"; num = (br in pr) ? pr[br] : "—"
+      b = (behind[ref] == "") ? "?" : behind[ref]; t = tip[ref] + 0
+      # Keep unconditionally when the branch is joined to real in-flight
+      # work — an open PR or an issue key. Age only folds the unjoined.
+      if (num == "—" && iid == "—" && cutoff > 0 && t < cutoff) print "F"
+      else print "C" t "\t| " iid " | `" br "` | " num " | " b " | " path " |"
+    }
+    END {  # open PRs that are NOT checked out in any worktree
+      for (i = 1; i <= prs; i++) {
+        split(order[i], f, "\t")
+        if (!(f[1] in held)) print "O| " ((f[1] in issue) ? issue[f[1]] : "—") " | `" f[1] "` | #" f[2] " | " f[3] " |"
+      }
+    }'
+)
 
 CANDIDATE_N="$(printf '%s' "$CANDIDATES" | grep -c . )"
 WT_ROWS="$(printf '%s' "$CANDIDATES" | sort -t'	' -k1,1nr | head -n "$REGISTRY_MAX_ROWS" | cut -f2-)"
@@ -141,21 +166,6 @@ FOLD_NOTE=""
 if [ "$FOLDED_TOTAL" -gt 0 ]; then
   FOLD_NOTE="_+ ${FOLDED_TOTAL} more worktree(s) not shown: ${FOLDED_AGE} idle >${REGISTRY_MAX_AGE_DAYS}d with no PR and no issue key, ${FOLDED_CAP} beyond the ${REGISTRY_MAX_ROWS}-row cap. Full list: \`tooling/workflow/inflight-registry.sh\` (no --hook), or raise \`REGISTRY_MAX_ROWS\`. A high count here means the registry needs reaping, not a bigger cap._
 "
-fi
-
-# ---- open PRs that are NOT checked out in any worktree ----------------------
-WT_BRANCHES="$(git worktree list --porcelain 2>/dev/null | awk '/^branch /{sub("refs/heads/","",$2); print $2}')"
-ORPHAN_PR_ROWS=""
-if [ -n "$PR_TSV" ]; then
-  while IFS=$'\t' read -r br num title; do
-    [ -z "$br" ] && continue
-    printf '%s\n' "$WT_BRANCHES" | grep -qx "$br" && continue
-    iid="$(issue_id "$br")"
-    ORPHAN_PR_ROWS="${ORPHAN_PR_ROWS}| ${iid} | \`${br}\` | #${num} | ${title} |
-"
-  done <<EOF
-$PR_TSV
-EOF
 fi
 
 LOCAL_N="$(git branch 2>/dev/null | wc -l | tr -d ' ')"
