@@ -22,7 +22,7 @@ import argparse, datetime, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from list_sessions import load_all
+from list_sessions import load_live
 import program_family as pf
 
 
@@ -54,7 +54,7 @@ def main():
 
     manager_tpl = open(os.path.join(HERE, "..", "WRAPUP_MESSAGE.md")).read()
     unmanaged_tpl = open(os.path.join(HERE, "..", "WRAPUP_UNMANAGED_MESSAGE.md")).read()
-    rows = [r for r in load_all() if not r["archived"]]
+    rows = load_live()
     kids = {}
     for r in rows:
         kids.setdefault(r["parentSessionId"], []).append(r)
@@ -94,7 +94,7 @@ def main():
     # ancestor and no program candidate (program_family owns both rules). A candidate itself has
     # no root above it, so it is listed here and gets the unmanaged checkpoint.
     cutoff = datetime.datetime.now() - datetime.timedelta(hours=a.recent_hours)
-    store, _, _ = pf.load_store()
+    store = pf.session_index(write=False)
     since_ms = (datetime.datetime.now(datetime.timezone.utc).timestamp() - a.recent_hours * 3600) * 1000
     cands = pf.program_candidates(store, since_ms, pf.load_routes(), os.environ.get("CLAUDE_SESSION_ID"),
                                   pf.load_manifests())

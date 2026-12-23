@@ -28,7 +28,7 @@ import sys
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from list_sessions import load_all  # noqa: E402
+from list_sessions import load_live  # noqa: E402
 
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
@@ -114,7 +114,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     procs, cli_newest = processes(), newest_cli()
-    rows = [r for r in load_all() if not r["archived"] and a.grep.lower() in r["title"].lower()]
+    rows = [r for r in load_live() if a.grep.lower() in r["title"].lower()]
     newest = {}
     for r in rows:
         if r["title"] not in newest or (r["lastActivityAt"] or "") > (newest[r["title"]]["lastActivityAt"] or ""):

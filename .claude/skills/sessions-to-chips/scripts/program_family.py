@@ -56,7 +56,10 @@ def program_key(title):
 
 
 def load_store(store=None):
-    """-> (rows {sessionId: row+_acct/_org/_file}, unreadable [(file, reason)], accounts summary)."""
+    """-> (rows {sessionId: row+_acct/_org/_file}, unreadable [(file, reason)], accounts summary).
+
+    Parses every file whole (measured 2026-12-23: 2,135 files, 875 MB, 14 s). Only a caller that needs a field
+    the index lacks, on every row, may pay for it; identity, lineage and liveness come from session_index."""
     store = store or STORE
     rows, bad, accounts = {}, [], {}
     for acct in sorted(os.listdir(store)) if os.path.isdir(store) else []:
@@ -157,7 +160,7 @@ def index_files(store=None, index_path=None, write=True):
             os.makedirs(os.path.dirname(index_path), exist_ok=True)
             tmp = f"{index_path}.{os.getpid()}.tmp"
             with open(tmp, "w") as fh:
-                json.dump({"version": INDEX_VERSION, "files": files}, fh)
+                fh.write(json.dumps({"version": INDEX_VERSION, "files": files}))  # dump would use the slower Python encoder
             os.replace(tmp, index_path)
         except OSError:
             pass
@@ -546,7 +549,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     since = tc.parse_ts(a.since)
-    rows, _, _ = load_store()
+    rows = session_index(write=False)
     out = []
     for slug, f in families(rows, load_manifests()).items():
         mgrs = sorted((rows[s] for s in f["managers"]), key=lambda d: -d.get("lastActivityAt", 0))

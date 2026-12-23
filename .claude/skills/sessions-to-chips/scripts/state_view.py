@@ -290,7 +290,7 @@ def main(argv=None):
             raise ValueError(f"{path} does not exist")
         if not a.since.strip():
             raise ValueError("--since is empty")
-        rows = pf.load_store(pf.STORE)[0]
+        rows = pf.session_index(write=False)
         head = write_head(path, a.since, os.environ.get("CLAUDE_SESSION_ID"), rows,
                           dt.datetime.now(dt.timezone.utc).replace(microsecond=0))
     except (ValueError, OSError) as exc:

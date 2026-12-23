@@ -68,18 +68,24 @@ def main():
     since = datetime.datetime.fromisoformat(args.since).replace(tzinfo=datetime.timezone.utc)
     since_ms = int(since.timestamp() * 1000)
     # Ancestry walks the FULL store: a child of a quiet manager on the other account still has an owner.
-    rows, _, _ = pf.load_store(STORE)
+    # Lineage comes from the index; only the rows in the window are parsed whole.
+    rows = pf.session_index(STORE, write=False)
     roots = pf.load_roots(args.roots)
     accts = None if args.account in ("all", "*") else [a.strip() for a in args.account.split(",")]
 
     ledgers = {}
     for sid, d in rows.items():
-        if d.get("lastActivityAt", 0) < since_ms or (accts and not any(d["_acct"].startswith(a) for a in accts)):
+        if (d.get("lastActivityAt") or 0) < since_ms or (accts and not any(d["_acct"].startswith(a) for a in accts)):
             continue
         owner = ledger_owner(sid, d, rows, roots)
         if owner is False:
             continue
-        ledgers.setdefault(owner or "(unmanaged)", []).append(ledger_row(sid, d))
+        try:
+            with open(d["_file"]) as fh:
+                record = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        ledgers.setdefault(owner or "(unmanaged)", []).append(ledger_row(sid, record))
 
     os.makedirs(args.out, exist_ok=True)
     index = []

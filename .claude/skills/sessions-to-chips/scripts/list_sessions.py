@@ -76,6 +76,20 @@ def load_all(base=None, files=None):
         })
     return rows
 
+def load_live(base=None):
+    """load_all() without the archived sessions, whose files are never parsed (all but 63 of 2,135 on 2026-12-23)."""
+    import program_family as pf
+    base = base or BASE
+    index = pf.index_files(base, write=False)
+    files = [f for f in store_files(base) if f not in index or not index[f]["isArchived"]]
+    return [r for r in load_all(base, files) if not r["archived"]]
+
+def newest_account(base=None):
+    """The account of the most recently active session, archived ones included; '' for an empty store."""
+    import program_family as pf
+    rows = pf.index_files(base or BASE, write=False).values()
+    return max(rows, key=lambda r: norm_ts(r["lastActivityAt"]))["_acct"] if rows else ""
+
 def print_tree(rows):
     """Forest of the listed rows. A row whose parent is not in `rows` is printed as a root."""
     by_id = {r["sessionId"]: r for r in rows}
