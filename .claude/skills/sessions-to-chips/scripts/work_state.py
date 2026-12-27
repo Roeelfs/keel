@@ -632,7 +632,10 @@ def _children(slug, programs=None, refresh=False):
 
 
 def changed_paths(repo=None, pr=None, repo_dir=None, sha=None, runner=subprocess.run):
-    if pr:
+    """A PR's (needs `repo`) or a push's changed paths; [] when neither is named: `bind` runs before launch (R2)."""
+    if not (pr and repo or sha):
+        return []
+    if pr and repo:
         r = runner(["gh", "pr", "diff", str(pr), "--repo", repo, "--name-only"], capture_output=True, text=True,
                    timeout=30)
     else:
