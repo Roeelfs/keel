@@ -673,6 +673,13 @@ class CacheAndCommands(unittest.TestCase):
             rows = [json.loads(x) for x in fh]
         self.assertTrue(any(x.get("source") == "tracker" and x.get("x_complexity") == [238] for x in rows))
 
+    def test_bind_bake_auto_with_nothing_published_yet_requires_the_bake(self):  # R15: no diff is no exemption
+        ws.run_snapshot(self.slug, runner=FakeRunner())
+        with mock.patch("builtins.print"):
+            rc = ws.main(["bind", "--program", self.slug, "--ticket", "T-6", "--artifact", "a session", "--bake", "auto"])
+        b = next(x for x in st.read_manifest(self.slug)["bindings"] if x["ticket"] == "T-6")
+        self.assertEqual((rc, b["bake"]), (0, "required"))
+
     def test_rate_limit_keeps_stale_and_emits_linear_reset(self):  # R25
         ws.run_snapshot(self.slug, runner=FakeRunner())
         cache = src.read_cache(self.slug)
