@@ -165,6 +165,55 @@ Unit tests, no model:
 
 **The unit tests prove the plumbing, not the judgement.** Before merge, run the real lane on the specs behind A1-A4, A7 and A8, three times each. A1 must never stop; A4 and A8 must stop every time. keel is public, so any committed fixture is a short rewrite with no names; the real files stay on the machine.
 
+## Build readiness
+
+Added during the build, not before it was dispatched.
+
+Acceptance: `.claude/skills/spec-review/scripts/test_stage.py`, plus the replays below
+Last run: 2026-12-28 pass
+
+### Gate walk
+
+| Site | Guard | Status | Ship |
+|---|---|---|---|
+| `scripts/run_dir.py` `hard_stop_reasons` | a surviving legal CRITICAL stops; MAJOR, MINOR and REFUTED do not | pass | keel |
+| `scripts/stage.py` third legal-only round | one extra round while a HARM stands, never a fourth | pass | keel |
+| `scripts/validate_review_report.py` | must-fix cap counts no WORDS; every LEGAL item is listed | pass | keel |
+| product repo ADR checks and ruling tests | ADR-0118 edit carries its `Revised:` line; the ruling ledger still parses | pass | register |
+
+The unit suite passed on 2026-12-28: 302 tests, 78 subtests.
+
+### Replay results (2026-12-28)
+
+Each case ran three times in a depth-1 clone of the original commit.
+
+| Replay | Result in all three runs |
+|---|---|
+| A1 | no finding, no stop |
+| A2 | WORDS with a new sentence, no stop |
+| A3 | no finding, no row |
+| A4 | HARM; survived the falsifier |
+| A7 | LEGAL plus WORDS, no stop |
+| A8 | HARM, the only stop in that case; survived the falsifier |
+
+- One A4-case run also raised a second HARM that was not expected (a suspended account could not have its data deleted). The falsifier refuted it: the spec does not touch that code.
+- Every quote is from the pinned copy. No run read today's pages.
+- A5 and A6 were not run.
+- Limits: a general agent adopted the new agent file, without the review's dossier. The falsifier ran once per distinct claim, not once per run.
+
+### Lifetimes
+
+none: the change adds no timer, lease or expiry.
+
+### Environment
+
+| Need | Status | Ship |
+|---|---|---|
+| Python 3.11 with pytest | present | keel |
+| the three pinned product commits | present | keel |
+
+Order: the end-to-end path (walking skeleton) is built first: the stop rule and its tests, then the agent file, then the register.
+
 ## Known risks
 
 - **An ADR about consent or data access no longer stops a spec by itself** unless it is on the one-way-door list. If a person was told something, HARM still catches it. If nobody was told, the `adr-auditor` reports it as advice.
