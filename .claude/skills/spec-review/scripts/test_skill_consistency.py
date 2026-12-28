@@ -63,7 +63,9 @@ MANIFEST = run_dir.load_manifest()
 # 2026-12-22: 18550 -> 18650. Step 9b names `--ship`: which ship is being dispatched is a main-loop fact.
 # 2026-12-22: 18650 -> 18700. Step 9b names `--done`: calling a ship done is a main-loop act; the statuses it reads
 # (`run-only`, `fail: <builder>`) live in reference.md.
-MAX_SKILL_BYTES = 18700
+# 2026-12-28: 18700 -> 18950. The legal outcomes: what fires `legalSurface`, what clears a `legal` stop and the WORDS cap
+# exemption are main-loop duties at Steps 1, 5 and 5c; the definitions live in .claude/agents/legal-auditor.md.
+MAX_SKILL_BYTES = 18950
 
 # Lanes that are gated supplements / substitutes, not part of the "15 reviewers".
 SUPPLEMENTS = {"adr-auditor", "legal-auditor", "cutover-architect", "runtime-wiring", "performance-architect", "operator-plane-architect", "system1-elevation", "critic-hotfix", "dependency-currency", "fable-frontier-judge"}
@@ -222,12 +224,31 @@ class ManifestTests(unittest.TestCase):
             self.assertIn(f"`{gate}`", SKILL)
         self.assertIn("adr", run_dir.GATE_LANES["adr-auditor"])
 
-    def test_legal_auditor_runs_in_every_full_review_and_by_gate_elsewhere(self):
+    def test_legal_auditor_runs_by_gate_only_and_its_brief_points_at_the_agent_file(self):
         e = next(x for x in MANIFEST["lanes"] if x["label"] == "legal-auditor")
-        self.assertEqual((e["agentType"], e["gate"], e["profiles"]), ("legal-auditor", "legalSurface", ["full"]))
-        for field in ("register_found", "sources_read", "legal_commitment_breach", "founder_approval_marker_present"):
+        self.assertEqual((e["agentType"], e["gate"], e["profiles"]), ("legal-auditor", "legalSurface", []))
+        for field in ("register_found", "sources_read", "class_counts"):
             self.assertIn(field, e["brief"], f"the brief must ask for envelope field {field}")
             self.assertIn(field + ":", WORKFLOW_JS.read_text(), f"the ENVELOPE schema must carry {field}")
+        for needle in ("HARM = CRITICAL", "WORDS = MAJOR", "LEGAL = MINOR", "agent file"):
+            self.assertIn(needle, e["brief"])
+
+    def test_the_replaced_legal_vocabulary_is_gone(self):
+        old = re.compile("|".join(("legal_commitment" + "_breach", "DOC-UPDATE" + "-OWED", "NEEDS" + "-COUNSEL", "UNDIS" + "CLOSED")))
+        files = [p for base in (SKILL_DIR.parents[1] / "agents", SKILL_DIR) for p in base.rglob("*")
+                 if p.is_file() and not {"__pycache__", ".pytest_cache"} & set(p.parts)]
+        self.assertIn(SKILL_DIR.parents[1] / "agents" / "legal-auditor.md", files)
+        self.assertEqual([str(p) for p in files if old.search(p.read_text(encoding="utf-8", errors="ignore"))], [])
+
+    def test_a_legal_stop_says_fix_and_recheck_and_an_adr_stop_waits_for_the_founder(self):
+        import stage
+        legal, adr = stage.hard_note(["legal"]), stage.hard_note(["adr"])
+        for needle in ("change the product or the words", "without waiting for the founder", "re-check"):
+            self.assertIn(needle, legal)
+            self.assertNotIn(needle, adr)
+        self.assertIn("no fixes may be applied until the founder decides", adr)
+        self.assertNotIn("until the founder decides", legal)
+        self.assertIn("the founder decides it as a product choice", stage.hard_note(["legal"], 3))
 
     def test_every_named_agent_lane_has_an_agent_file_with_a_model(self):
         agents_dir = SKILL_DIR.parents[1] / "agents"

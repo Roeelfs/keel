@@ -878,6 +878,146 @@ class DeltaReviewTests(unittest.TestCase):
             self.assertIn("cannot seed a fix verification", out["errors"][0])
 
 
+LEGAL = {"legalSurface": "changes `privacy_page`"}
+READ = {"register_found": True, "sources_read": ["docs/terms.md"]}
+FOUND = [("LEG-1", "CRITICAL"), ("LEG-2", "MAJOR"), ("LEG-3", "MINOR")]
+UNITS = [{"id": "F-1", "severity": "CRITICAL", "title": "harm", "seam": "", "members": ["LEG-1"], "lanes": ["legal-auditor"], "applied": None, "falsify": True},
+         {"id": "F-2", "severity": "MAJOR", "title": "words", "seam": "", "members": ["LEG-2"], "lanes": ["legal-auditor"], "applied": True, "falsify": False}]
+
+
+class LegalOutcomeTests(unittest.TestCase):
+    def reviewed(self, tmp, name="prior", tier="standard", findings=FOUND, verdict="SURVIVES"):
+        run, root = new_run(tmp, name=name, tier=tier, fired=LEGAL)
+        full_prepare(run, root)
+        answer_all(run)
+        envelope(run, "legal-auditor", findings, **READ)
+        run_dir.lane_file(run, "legal-auditor").write_text("LEG-1 HARM\n")
+        self.merge(run, UNITS, verdict)
+        return run, root
+
+    def merge(self, run, units, verdict="SURVIVES"):
+        (run / "merged.json").write_text(json.dumps({"units": units}))
+        (run / "falsifiers").mkdir(exist_ok=True)
+        (run / "falsifiers" / "F-1.json").write_text(json.dumps({"id": "F-1", "verdict": verdict, "evidence": "e"}))
+
+    def next_round(self, tmp, prior, root, name, spec, findings=()):
+        """Prepare the next round and let the re-run legal lane report only `findings`."""
+        run, _ = new_run(tmp, name=name, spec=spec, fired=LEGAL)
+        rc, out = prepare(run, root, "--prior", str(prior))
+        if rc:
+            return run, out
+        self.assertEqual(scall("finish-prepare", "--run", str(run), "--spec", "spec.md")[0], 0)
+        envelope(run, "legal-auditor", findings, **READ)
+        rc, post = scall("post-review", "--run", str(run), "--spec", "spec.md", "--final")
+        self.assertEqual((rc, post["hardStopReasons"]), (0, []), post)
+        return run, out
+
+    def reasons(self, run):
+        lanes = ",".join(f.stem for f in (run / "envelopes").glob("*.json"))
+        return rcall("summary", "--run", str(run), "--lanes", lanes, "--planned", lanes)[1]["hardStopReasons"]
+
+    def ids(self, run):
+        return [f["id"] for f in run_dir.read_envelope(run, "legal-auditor")[0]["findings"]]
+
+    def test_a_harm_is_reported_only_after_the_falsifier(self):
+        for verdict, stops in (("SURVIVES", True), ("REFUTED", False)):
+            with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as tmp:
+                run, root = new_run(tmp, fired=LEGAL)
+                full_prepare(run, root)
+                answer_all(run)
+                envelope(run, "legal-auditor", FOUND[:1], **READ)
+                args = ("--run", str(run), "--spec", "spec.md")
+                rc, out = scall("post-review", *args)
+                self.assertEqual((rc, out["hardStop"], out["hardStopReasons"]), (0, False, []), out)
+                self.assertEqual(scall("synth-prep", *args)[0], 0)
+                (run / "merged.raw.json").write_text(json.dumps([{"title": "harm", "seam": "x", "members": ["LEG-1"]}]))
+                self.assertEqual(scall("falsify-prep", *args)[0], 0)
+                (run / "falsifiers" / "F-1.json").write_text(json.dumps({"id": "F-1", "verdict": verdict, "evidence": "e"}))
+                rc, out = scall("falsify-check", *args)
+                self.assertEqual(rc, 0, out)
+                brief = Path(out["reportArgs"]["briefPath"]).read_text()
+                self.assertEqual(any("HARD STOP" in n for n in out["notes"]), stops, out["notes"])
+                self.assertEqual("bold HARD STOP banner" in brief, stops)
+                self.assertEqual("change the product or the words without waiting" in brief, stops)
+                self.assertNotIn("until the founder decides", brief)
+                self.assertIn("### Legal items for the founder", brief)
+
+    def test_round_two_keeps_a_harm_the_rerun_lane_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.reviewed(tmp)
+            run, out = self.next_round(tmp, prior, root, "r2", SPEC_V2)
+            self.assertEqual(out["delta"]["rerun"], ["legal-auditor"], "WORDS was applied, HARM was not")
+            self.assertEqual(self.ids(run), ["LEG-1", "LEG-3"])
+            self.assertEqual(self.reasons(run), ["legal"])
+            self.assertIn("LEG-1 [CRITICAL]", run_dir.lane_file(run, "legal-auditor").read_text())
+            scall("post-review", "--run", str(run), "--spec", "spec.md", "--final")
+            self.assertEqual(self.ids(run), ["LEG-1", "LEG-3"], "a second post-review adds nothing twice")
+
+    def test_a_reused_id_never_replaces_the_kept_harm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.reviewed(tmp)
+            run, _ = self.next_round(tmp, prior, root, "r2", SPEC_V2, [("LEG-1", "MINOR")])
+            self.assertEqual(self.ids(run), ["LEG-1", "LEG-1R1", "LEG-3"])
+            self.assertEqual(self.reasons(run), ["legal"])
+
+    def test_a_refuted_or_fixed_and_rechecked_harm_is_gone_in_round_two(self):
+        for verdict, applied in (("REFUTED", None), ("SURVIVES", True)):
+            with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as tmp:
+                prior, root = self.reviewed(tmp)
+                self.merge(prior, [{**UNITS[0], "applied": applied}, UNITS[1]], verdict)
+                run, _ = self.next_round(tmp, prior, root, "r2", SPEC_V2)
+                self.assertEqual(self.ids(run), ["LEG-3"])
+                self.assertEqual(self.reasons(run), [])
+
+    def test_one_legal_only_third_round_while_a_harm_stands_and_no_fourth(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.reviewed(tmp)
+            r2, _ = self.next_round(tmp, prior, root, "r2", SPEC_V2)
+            r3, out = self.next_round(tmp, r2, root, "r3", SPEC_V1)
+            self.assertEqual(out["delta"]["rerun"], ["legal-auditor"])
+            self.assertIn("codebase-verifier", out["delta"]["carried"])
+            self.assertEqual(stage.load_state(r3)["round"], 3)
+            self.assertEqual(self.reasons(r3), ["legal"])
+            _, out = self.next_round(tmp, r3, root, "r4", SPEC_V2)
+            self.assertEqual((out["ok"], out["hardStopReasons"], out["round"]), (False, ["round-cap", "legal"], 4))
+            self.assertIn("the founder decides it as a product choice", out["required"])
+
+    def test_no_third_round_once_the_harm_is_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.reviewed(tmp)
+            self.merge(prior, [{**UNITS[0], "applied": True}, UNITS[1]])
+            r2, _ = self.next_round(tmp, prior, root, "r2", SPEC_V2)
+            _, out = self.next_round(tmp, r2, root, "r3", SPEC_V1)
+            self.assertEqual((out["ok"], out["hardStopReasons"]), (False, ["round-cap"]))
+
+    def test_a_plan_without_the_legal_lane_cannot_drop_a_standing_harm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prior, root = self.reviewed(tmp)
+            run, _ = new_run(tmp, name="r2", spec=SPEC_V2)
+            for extra in ((), ("--joined",)):
+                rc, out = prepare(run, root, "--prior", str(prior), *extra)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("unrefuted legal HARM", out["errors"][0])
+
+    def test_check_report_wants_every_legal_item_and_words_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _ = self.reviewed(tmp)
+            row = "| F-2, LEG-2 | WORDS: terms page: new sentence | NOW | test: `t` | - | - | - |\n"
+            table = "### Carried obligations\n| ID | Obligation | Scope | Proof | Repro | Owner | Close-by |\n|---|---|---|---|---|---|---|\n"
+            items = "### Legal items for the founder\n- LEG-3: a new company receives personal data\n\n"
+
+            def errs(text):
+                (run / "review-report.md").write_text(text)
+                out = rcall("check-report", "--run", str(run), "--lanes", "legal-auditor", "--manifest", "legal-auditor", "--skipped", "")[1]
+                return [e for e in out["errors"] if "LEGAL item" in e or "WORDS" in e]
+
+            self.assertEqual(errs(items + table + row), [])
+            self.assertTrue(any("LEGAL item LEG-3 is missing" in e for e in errs(table + row)))
+            self.assertTrue(any("WORDS finding LEG-2 is owed work" in e for e in errs(items + table)))
+            abuse = errs(items + table + row + row.replace("F-2, LEG-2", "F-1, LEG-1"))
+            self.assertTrue(any("LEG-1 is not a WORDS finding" in e or "F-1, LEG-1 is not" in e for e in abuse), abuse)
+
+
 class SynthesizeTests(unittest.TestCase):
     def setup_review(self, tmp, lost=(), **kw):
         run, root = new_run(tmp, **kw)

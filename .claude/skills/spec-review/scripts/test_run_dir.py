@@ -92,10 +92,10 @@ class LanePlanTests(unittest.TestCase):
         self.assertTrue(any("R4" in e for e in plan("critical")[1]), "R4: no floor domain")
         self.assertEqual(plan("critical", gates(security="adds authz"))[1], [])
         self.assertEqual(plan("critical", floorDomain="money")[1], [])
-        self.assertEqual(plan("critical", gates(legalSurface="pii"))[1], [])
+        self.assertTrue(any("R4" in e for e in plan("critical", gates(legalSurface="pii"))[1]), "the legal gate is no floor")
         self.assertTrue(any("R2" in e for e in plan("critical", gates(security="x"), harnessOnly=True)[1]))
         self.assertTrue(any("R3" in e for e in plan("critical", repo="keel")[1]))
-        self.assertTrue(any("R3" in e for e in plan("critical", gates(legalSurface="pii"), repo="keel")[1]), "legal is cynap-only and is no floor elsewhere")
+        self.assertTrue(any("R3" in e for e in plan("critical", gates(legalSurface="pii"), repo="keel")[1]))
         self.assertEqual(plan("critical", gates(security="x"), repo="keel")[1], [])
         self.assertEqual(plan("standard", harnessOnly=True)[1], [])
 
@@ -146,15 +146,28 @@ class LanePlanTests(unittest.TestCase):
         self.assertIn("performance-architect", {e["label"] for e in p["run"]})
         self.assertEqual(plan("light")[1], [])
 
-    def test_floor_domains_money_tenancy_security_personal_data_legal_floor_critical(self):
+    def test_floor_domains_money_tenancy_security_personal_data_floor_critical(self):
         """Restored floor (pre-b4a6814): these domains floor critical; any other floorDomain floors standard."""
-        for d in ("money", "tenancy", "security", "personal-data", "legal"):
+        for d in ("money", "tenancy", "security", "personal-data"):
             self.assertEqual(run_dir._floor(MANIFEST, GATES_OFF, {"floorDomain": d})[0], "critical", d)
         self.assertEqual(run_dir._floor(MANIFEST, GATES_OFF, {"floorDomain": "architecture"})[0], "standard")
-        self.assertEqual(run_dir._floor(MANIFEST, gates(legalSurface="changes `privacy_page`"), {})[0], "standard")
-        self.assertTrue(any("below the floor" in e for e in plan("light", gates(legalSurface="changes `privacy_page`"))[1]))
         self.assertEqual(run_dir.default_tier(MANIFEST, GATES_OFF, {"repo": "keel", "floorDomain": "money"}), "standard",
                          "critical is refused outside a cynap repo (R3), so the default tops out at standard")
+
+    def test_legal_surface_forces_its_lane_at_every_tier_and_floors_nothing(self):
+        g = gates(legalSurface="changes `privacy_page`")
+        self.assertEqual(run_dir._floor(MANIFEST, g, {})[0], "light")
+        for tier, scope in (("light", {}), ("standard", {}), ("critical", {"floorDomain": "personal-data"})):
+            p, errs = plan(tier, g, **scope)
+            self.assertEqual(errs, [], tier)
+            self.assertIn("legal-auditor", {e["label"] for e in p["run"]}, tier)
+            self.assertTrue(plan(tier, g, drop=["legal-auditor"], reasons={"legal-auditor": "not needed here"}, **scope)[1], tier)
+
+    def test_critical_with_the_legal_gate_unfired_lists_the_lane_as_skipped(self):
+        p, errs = plan("critical", floorDomain="money")
+        self.assertEqual(errs, [])
+        self.assertNotIn("legal-auditor", {e["label"] for e in p["run"]})
+        self.assertEqual({s["label"]: s["reason"] for s in p["skipped"]}["legal-auditor"], "gate: legalSurface not fired")
 
     def test_money_erasure_tenancy_paths_never_plan_light(self):
         for path, cls in (("apps/backend/src/lib/assistant/credit-cap.ts", "billing-ledger"),
@@ -755,31 +768,33 @@ class BatchingTests(unittest.TestCase):
             self.assertEqual(out["raw"]["CRITICAL"], 1)
             self.assertEqual(out["missingVerdicts"], ["ADR-1"])
 
-    def legal_summary(self, extra, findings=(), planned="legal-auditor", write=True):
+    def legal_summary(self, extra, findings=(), planned="legal-auditor", write=True, verdict=None):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             if write:
                 envelope(run, "legal-auditor", list(findings), [])
                 path = run / "envelopes" / "legal-auditor.json"
                 path.write_text(json.dumps({**json.loads(path.read_text()), **extra}))
+            if verdict:
+                (run / "merged.json").write_text(json.dumps({"units": [{"id": "F-1", "severity": "CRITICAL", "title": "t", "seam": "",
+                                                                       "members": ["LEG-1"], "lanes": ["legal-auditor"], "falsify": True}]}))
+                (run / "falsifiers" / "F-1.json").write_text(json.dumps({"id": "F-1", "verdict": verdict, "evidence": "e"}))
             lanes = "legal-auditor" if write else ""
             return call("summary", "--run", str(run), "--lanes", lanes, "--planned", planned)[1]
 
-    def test_legal_breach_without_marker_hard_stops(self):
-        out = self.legal_summary({"register_found": True, "sources_read": ["docs/terms.md"], "legal_commitment_breach": True,
-                                  "founder_approval_marker_present": False}, [("LEG-1", "CRITICAL")])
-        self.assertEqual((out["hardStop"], out["hardStopReasons"]), (True, ["legal"]))
+    READ = {"register_found": True, "sources_read": ["docs/terms.md"]}
 
-    def test_legal_breach_with_marker_does_not_stop(self):
-        out = self.legal_summary({"register_found": True, "sources_read": ["docs/terms.md"], "legal_commitment_breach": True,
-                                  "founder_approval_marker_present": True}, [("LEG-1", "CRITICAL")])
-        self.assertEqual((out["hardStop"], out["hardStopReasons"]), (False, []))
+    def test_only_an_unrefuted_harm_stops(self):
+        for findings, verdict, reasons in (([("LEG-1", "CRITICAL")], None, ["legal"]), ([("LEG-1", "CRITICAL")], "SURVIVES", ["legal"]),
+                                           ([("LEG-1", "CRITICAL")], "REFUTED", []),
+                                           ([("LEG-1", "MAJOR")], None, []), ([("LEG-1", "MINOR")], None, [])):
+            with self.subTest(findings=findings, verdict=verdict):
+                out = self.legal_summary(self.READ, findings, verdict=verdict)
+                self.assertEqual((out["hardStop"], out["hardStopReasons"]), (bool(reasons), reasons))
 
-    def test_legal_non_breach_finding_does_not_stop(self):
-        out = self.legal_summary({"register_found": True, "sources_read": ["docs/privacy.md"], "legal_commitment_breach": False},
-                                 [("LEG-1", "MAJOR")])
-        self.assertFalse(out["hardStop"])
-        self.assertEqual(out["raw"]["MAJOR"], 1)
+    def test_a_founder_approval_marker_does_not_clear_a_harm(self):
+        out = self.legal_summary({**self.READ, "founder_approval_marker_present": True}, [("LEG-1", "CRITICAL")])
+        self.assertEqual(out["hardStopReasons"], ["legal"])
 
     def test_planned_legal_lane_with_no_envelope_is_a_stop_reason(self):
         out = self.legal_summary({}, write=False)
@@ -821,8 +836,8 @@ class BatchingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run = make_run(tmp)
             for label, extra in (("adr-auditor", {"founder_approval_needed": True}),
-                                 ("legal-auditor", {"register_found": True, "sources_read": ["a.md"], "legal_commitment_breach": True})):
-                envelope(run, label, [], [])
+                                 ("legal-auditor", {"register_found": True, "sources_read": ["a.md"]})):
+                envelope(run, label, [("LEG-1", "CRITICAL")] if label == "legal-auditor" else [], [])
                 path = run / "envelopes" / f"{label}.json"
                 path.write_text(json.dumps({**json.loads(path.read_text()), **extra}))
             out = call("summary", "--run", str(run), "--lanes", "adr-auditor,legal-auditor", "--planned", "adr-auditor,legal-auditor")[1]
@@ -964,8 +979,7 @@ class ApplyCeilingTests(unittest.TestCase):
         for tier, kw in (("critical", {"floorDomain": "money"}), ("standard", {}), ("hotfix", {})):
             with tempfile.TemporaryDirectory() as tmp:
                 run, spec = ceiling_run(tmp, tier, **kw)
-                if tier != "critical":
-                    self.assertNotIn("legal-auditor", labels(run_dir.read_json(run / "plan.json")))
+                self.assertNotIn("legal-auditor", labels(run_dir.read_json(run / "plan.json")))
                 p = run_dir.apply_ceiling(run, {"legal_lane": True, "lanes_max": 0}, spec, "adm-20261208-aaaaaa")
                 self.assertIn("legal-auditor", labels(p), tier)
                 self.assertEqual(labels(p).count("legal-auditor"), 1, tier)
@@ -973,8 +987,7 @@ class ApplyCeilingTests(unittest.TestCase):
                 self.assertNotIn("legal-auditor", [s["label"] for s in p["skipped"]], tier)
                 self.assertNotIn("legal-auditor", [d["label"] for d in p["ceiling"]["dropped"]], tier)
                 self.assertTrue(p["laneReasons"]["legal-auditor"], tier)
-                if tier != "critical":
-                    self.assertNotIn("legal-auditor", labels(run_dir.apply_ceiling(run, {"legal_lane": False}, spec)), tier)
+                self.assertNotIn("legal-auditor", labels(run_dir.apply_ceiling(run, {"legal_lane": False}, spec)), tier)
 
     def test_apply_ceiling_never_cuts_the_adversarial_reviewer_at_critical(self):
         with tempfile.TemporaryDirectory() as tmp:

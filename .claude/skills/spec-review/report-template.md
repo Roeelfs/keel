@@ -15,7 +15,8 @@ Every tier: `### What this spec is about` comes first, its three lines filled in
 code names (the reader has never seen the spec), and every Founder decisions owed row has an `In plain words` cell held
 to the same rule. A HARD STOP banner goes right after that section.
 Every tier: a `### Cut from this spec` section with at least one `- <item to cut> -> <tracker id | dropped>` line, and at most 5
-distinct must-fix finding ids in Carried obligations (a 6th+ only with a `Founder override: <reason>` line). Completion rules (standard/critical): a `### Done scenario:` header line;
+distinct must-fix finding ids in Carried obligations (a 6th+ only with a `Founder override: <reason>` line; a legal `WORDS:` row is
+owed but outside this cap). Where legal-auditor ran, every LEGAL id is under `### Legal items for the founder`. Completion rules (standard/critical): a `### Done scenario:` header line;
 Carried obligations rows with Scope `NOW` and a Repro on every NOW finding row, and no deferral phrase (`at bake`,
 `during bake`, `post-deploy will confirm`, `verify in prod`, `confirm live`) in a NOW row's Proof or Repro except
 the POST-DEPLOY BAKE row. A re-review (`### Review round:` 2) carries the `### Spec delta:` line; growth over
@@ -282,6 +283,11 @@ make sense to someone who has not read the spec.
 |---|---|---|---|---|
 | D-1 | <the question> | <what it is about, what each choice changes and for whom> | <answer that "yes" settles> | <ship name or spec merge> |
 
+### Legal items for the founder
+Every LEGAL finding of the legal-auditor, with its id, plus each new WORDS sentence that gives customers less than the old one.
+A list for the founder only: no obligation, no ticket, and nothing waits on it. Omit the section when there is none.
+- LEG-<n>: <the legal question and who it is about, in plain words>
+
 ### Noted, not owed
 List the finding ids, verdict and reason that each item falls outside Step 5c. Keep these ids out of Carried obligations.
 
@@ -296,10 +302,12 @@ and a close-by date (YYYY-MM-DD). The build PR reproduces this table with each r
 For each owed finding, use Scope `NOW`. Repro cites the affected file:line plus the failing acceptance test
 or probe, or reads `in-force rule: <citation and conflict>` with a file:line anchor. At most 5 distinct must-fix finding
 ids, each blocking the acceptance path or breaking a one-way-door rule; a 6th+ needs a `Founder override: <reason>` line.
+A legal WORDS finding is owed in the same ship but outside that cap: its Obligation starts `WORDS:` and it needs no Repro.
 
 | ID | Obligation | Scope | Proof | Repro | Owner | Close-by |
 |---|---|---|---|---|---|---|
 | F-1, EC-3 | <what must be true in the build> | NOW | test: `<test name>` | <path>:<line>; test `<test name>` fails today | - | - |
+| F-2, LEG-1 | WORDS: <page>: replace "<old sentence>" with "<exact new sentence>"<; material: notice goes out first, release waits out the notice period> | NOW | test: `<check that the page carries the new sentence>` | - | - | - |
 | UX-1 | <the stated interaction acceptance line> | NOW | drive: <browser scenario> | - | <owner> | <YYYY-MM-DD> |
 | PRE-MERGE DRIVE | <the changed seam> | NOW | drive: <preview / staging probe / browser scenario> | - | <owner> | <YYYY-MM-DD> |
 | POST-DEPLOY BAKE | <the live signal watched> | NOW | bake: <metric/alarm and window> | - | <owner> | <YYYY-MM-DD> |

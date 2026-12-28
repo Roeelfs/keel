@@ -296,6 +296,20 @@ class CompletionRuleTests(unittest.TestCase):
         self.assertTrue(any("over the cap of 5" in f for f in vrr.validate(PASSING_REPORT.replace(LEGACY_CARRIED, LEGACY_CARRIED + legacy))[1]),
                         "the cap holds at light too, with no Scope column")
 
+    def test_a_words_row_sits_outside_the_cap_and_needs_no_repro(self):
+        five = "".join(f"| EC-{i} | ob {i} | NOW | test: `t{i}` | api/x.py:{i}, test `t{i}` | - | - |\n" for i in range(2, 6))
+        head = SCOPED_CARRIED.rstrip("\n")
+        own = len({i for r in vrr.carried_rows(vrr.carried_block(tiered(STD)))[1] for i in vrr.row_ids(r)})
+        rows = "".join(five.splitlines(True)[:5 - own])
+        words = '| F-9, LEG-2 | WORDS: terms page: replace "old" with "new" | NOW | test: `terms_page_text` | - | - | - |\n'
+        self.assertEqual(self.errs(tiered(STD).replace(SCOPED_CARRIED, head + "\n" + rows + words)), [])
+        unmarked = words.replace("WORDS: ", "")
+        errs = self.errs(tiered(STD).replace(SCOPED_CARRIED, head + "\n" + rows + unmarked))
+        self.assertTrue(any("over the cap of 5" in f for f in errs), errs)
+        no_id = words.replace("F-9, LEG-2", "EC-9")
+        errs = self.errs(tiered(STD).replace(SCOPED_CARRIED, head + "\n" + rows + no_id))
+        self.assertTrue(any("over the cap of 5" in f for f in errs), "the mark alone buys nothing without a legal id")
+
     def test_verdict_carries_noted_not_owed_advisories(self):
         """Advisories (e.g. a non-one-way-door ADR conflict) reach the committed verdict."""
         report = tiered(STD) + "\n## Noted, not owed\n- ADR-1 MAJOR advisory: conflicts with ADR 0042 (not a one-way door); accepted.\n"
