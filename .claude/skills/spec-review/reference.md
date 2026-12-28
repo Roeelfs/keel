@@ -218,7 +218,7 @@ when its `profiles` list holds the tier's profile OR its domain gate fired OR th
 
 | tier | profile | default lanes (plus every gate-fired lane) | falsifier |
 |---|---|---|---|
-| critical | `full` | the full 15-lane set (incl. legal, provider-fit, observability, drift, constraint-reconciler, primitive-reuse-auditor, and the standard, adversarial and research readers) | every CRITICAL, plus each MAJOR only one lane raised (`uncorroborated`) |
+| critical | `full` | the full 14-lane set (incl. provider-fit, observability, drift, constraint-reconciler, primitive-reuse-auditor, and the standard, adversarial and research readers) | every CRITICAL, plus each MAJOR only one lane raised (`uncorroborated`) |
 | standard | `standard` | completeness, codebase-verifier, edge-case, constraint-reconciler, primitive-reuse-auditor, frontier-judge | CRITICAL only |
 | light | `light` | codebase-verifier, edge-case, primitive-reuse-auditor, frontier-judge (plus completeness when `frame.runtimePath` is set); refused if any gate fired | off |
 | hotfix | `hotfix` | codebase-verifier, architecture, critic-hotfix, frontier-judge | every CRITICAL/MAJOR (`all`) |
@@ -381,9 +381,10 @@ seed this: naming it with `--prior` is refused, and an auto-discovered one is sk
 
 **Tier rules (R2-R4)**, enforced by `run_dir.py plan` from `frame.json` (`repo`, `harnessOnly`, `floorDomain`):
 `critical` is refused unless the repo is in `lanes.json` `cynapRepos`, the spec is not tooling/harness-only, and a
-floor domain exists (security or cutover gate fired, the cutover being shared-store, prod-traffic or credential-bearing, legalSurface fired in a cynap repo, or `floorDomain` named);
+floor domain exists (security or cutover gate fired, the cutover being shared-store, prod-traffic or credential-bearing, or `floorDomain` named);
 otherwise run `standard`, where every fired gate still adds its lane. Lanes marked `cynapOnly` (legal-auditor,
 operator-plane-architect) are skipped, with that reason, in any other repo.
+The legal outcomes (HARM stops, WORDS, LEGAL) are defined only in [`legal-auditor.md`](../../agents/legal-auditor.md).
 
 **Path-derived floor (R5, P6).** The floor check was one-directional: a fired gate or `floorDomain` could raise the
 tier, but nothing read the spec's own paths. `plan --spec` now extracts every path the spec names (URLs excluded)

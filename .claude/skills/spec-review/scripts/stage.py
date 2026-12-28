@@ -8,7 +8,7 @@ ceiling, report brief) and prints ONE JSON object with the exact args of the nex
 
   why-gate       admission check, then the pre-flight Why gate: write the lane prompt (or record a skip); --check judges its envelope
   prepare        admission check again, init the run dir (+ delta re-review setup when --prior; a 3rd round
-                 is refused; --joined makes it the ONE joined-scope delta round, outside the cap)
+                 only re-checks a standing legal HARM; --joined makes it the ONE joined-scope delta round, outside the cap)
   finish-prepare lane prompts for the lanes that run this wave
   post-review    drift briefs, question coverage, spend gate -> review2 args
   synth-prep     required-lane check, envelope check, merge check
@@ -44,7 +44,7 @@ import validate_review_report as vrr  # noqa: E402
 
 HARD = {
     "adr": "the adr-auditor found the spec changes an Accepted ADR/invariant with no founder-approval marker",
-    "legal": "the legal-auditor found the spec breaches an in-force legal commitment with no founder-approval marker",
+    "legal": "the legal-auditor found a HARM no falsifier refuted: someone who relied on what they were told would lose by this spec",
 }
 
 
@@ -80,8 +80,21 @@ def hard_text(reasons):
     return "; ".join(HARD.get(r, f"gate lane defect ({r}): relaunch that lane, its verdict is not usable") for r in reasons)
 
 
-def hard_note(reasons):
-    return f"HARD STOP: {hard_text(reasons)}; no fixes may be applied until the founder decides ({EXPLAIN_FIRST})"
+def hard_action(reasons, rnd=1):
+    """What clears the stop. A broken gate lane says it in its own reason text."""
+    out = []
+    if "adr" in reasons:
+        out.append(f"adr: no fixes may be applied until the founder decides ({EXPLAIN_FIRST})")
+    if "legal" in reasons:
+        out.append(f"legal: still standing after the extra legal round, so the founder decides it as a product choice ({EXPLAIN_FIRST})"
+                   if rnd > ROUND_CAP else
+                   "legal: change the product or the words without waiting for the founder (new words count only for people who see them "
+                   "before they are affected), record the fix with mark-applied, then re-check it in the next round")
+    return "".join(f"; {x}" for x in out)
+
+
+def hard_note(reasons, rnd=1):
+    return f"HARD STOP: {hard_text(reasons)}{hard_action(reasons, rnd)}"
 
 
 def protected(entry, plan):
@@ -283,13 +296,41 @@ def spec_diff(run, prior, what):
     return changed, removed, sum(1 for l in body if l[0] == "+"), sum(1 for l in body if l[0] == "-")
 
 
+LEGAL_OPEN = "inputs/legal-open.json"
+
+
+def keep_legal(run, prior, plan, findings):
+    """Save the legal findings a re-running legal lane must not lose. A HARM never leaves the review because the lane did."""
+    if rd.standing_harms(prior) and rd.LEGAL_LANE not in {e["label"] for e in plan["run"]}:
+        raise rd.StageError(f"{prior} has an unrefuted legal HARM and this plan does not run {rd.LEGAL_LANE}: fire gate legalSurface again")
+    if findings:
+        rd.write(Path(run) / LEGAL_OPEN, json.dumps([{**f, "carried_from": str(prior)} for f in findings], indent=1))
+
+
+def restore_legal(run, rnd):
+    """Put the saved findings back into the re-run legal envelope and lane file. Idempotent; an id the lane reused is renamed."""
+    saved = rd.read_json(Path(run) / LEGAL_OPEN) or []
+    env, _ = rd.read_envelope(run, rd.LEGAL_LANE)
+    if not saved or env is None:
+        return
+    own = [f for f in env["findings"] if not f.get("carried_from")]
+    taken = {f["id"] for f in own}
+    kept = [{**f, "id": f"{f['id']}R{rnd - 1}" if f["id"] in taken else f["id"]} for f in saved]
+    rd.write(Path(run) / "envelopes" / f"{rd.LEGAL_LANE}.json", json.dumps({**env, "findings": own + kept}, indent=1))
+    path, head = rd.lane_file(run, rd.LEGAL_LANE), "\n## Still open from the prior round\n"
+    text = path.read_text(encoding="utf-8").split(head)[0] if path.is_file() else ""
+    rd.write(path, text + head + "".join(f"- {k['id']} [{k['severity']}] {k['title']} (full text: {f['id']} in {rd.lane_file(f['carried_from'], rd.LEGAL_LANE)})\n"
+                                         for k, f in zip(kept, saved)))
+
+
 def build_joined_delta(run, prior, plan):
     """D6 (founder 2026-12-20): scope joined into an open spec gets ONE delta-only round. Every planned lane
-    reviews ONLY the joined delta (new gates may fire: the joined scope can bring them); nothing is carried."""
+    reviews ONLY the joined delta (new gates may fire: the joined scope can bring them); only a legal HARM is carried."""
     run, prior = Path(run), Path(prior)
     changed, removed, added, deleted = spec_diff(run, prior, "joined-scope delta round")
     if not added + deleted:
         raise rd.StageError("joined-scope delta round: the spec is unchanged since the prior review; join the scope into the spec first")
+    keep_legal(run, prior, plan, rd.standing_harms(prior))
     heads = "\n".join(f"- {c['heading'] or '(preamble)'} (line {c['line']})" for c in changed) or "- (no section text changed)"
     rd.write(run / "inputs" / "delta.md", (
         "\n## Joined-scope delta round (binding)\n"
@@ -304,14 +345,16 @@ def build_joined_delta(run, prior, plan):
 
 
 def build_delta(run, prior, plan):
-    """Verify applied fixes using the prior evidence and only the lanes that raised them."""
+    """Verify applied fixes using the prior evidence and only the lanes that raised them. Round 3 is the legal lane alone."""
     run, prior = Path(run), Path(prior)
+    rnd = review_round(prior)
+    legal_only = rnd > ROUND_CAP
     changed, removed, added, deleted = spec_diff(run, prior, "fix verification")
     edit_lines = added + deleted
     prior_gates = (rd.read_json(prior / "plan.json", {}) or {}).get("gates") or {}
     new_gates = [g for g, v in plan["gates"].items() if v["run"] and not (prior_gates.get(g) or {}).get("run")]
     if new_gates:
-        raise rd.StageError(f"round 2 verifies fixes only; restore the round-1 scope or resolve the new gates: {', '.join(new_gates)}")
+        raise rd.StageError(f"round {rnd} verifies fixes only; restore the reviewed scope or resolve the new gates: {', '.join(new_gates)}")
 
     prior_units = (rd.read_json(prior / "merged.json", {}) or {}).get("units") or []
     verdicts = {}
@@ -322,27 +365,37 @@ def build_delta(run, prior, plan):
     applied_ids = {m for u in prior_units if u.get("applied") is True for m in u["members"]}
     assignments_prior = rd.read_json(prior / "assignments.json", {}) or {}
     rerun, carried, why = [], [], {}
-    own_extra = {}
+    own_extra, legal_open = {}, []
     for e in plan["run"]:
         label = e["label"]
         env, _ = rd.read_envelope(prior, label)
+        if legal_only and label != rd.LEGAL_LANE:
+            why[label] = "carried forward: this round is legal only"
+            carried += [label] if env else []
+            continue
         if env is None:
             rerun.append(label)
             why[label] = "run in full: no valid envelope in the prior run"
-            own_extra[label] = "### No prior review from this lane\nThis lane left no usable result in round 1. Review the whole spec with your full checklist; the fix-only limit above does not apply to you."
+            own_extra[label] = "### No prior review from this lane\nThis lane left no usable result in the prior round. Review the whole spec with your full checklist; the fix-only limit above does not apply to you."
             continue
         fixes = [f for f in env["findings"] if f["id"] in applied_ids]
-        if fixes:
+        if fixes or legal_only:
             rerun.append(label)
-            titles = ", ".join(f["id"] for f in fixes)
+            titles = ", ".join(f["id"] for f in fixes) or "none marked applied"
             why[label] = f"re-run: verify fixes for {titles}"
-            own_extra[label] = "### Prior findings to verify\n" + "\n".join(f"- {f['id']}: {f['title']}" for f in fixes)
+            own_extra[label] = "### Prior findings to verify\n" + ("\n".join(f"- {f['id']}: {f['title']}" for f in fixes) or "- none marked applied")
+            if label == rd.LEGAL_LANE:
+                legal_open = [f for f in env["findings"] if f["id"] not in refuted and f["id"] not in applied_ids]
+                if legal_open:
+                    own_extra[label] += ("\n### Still open, kept by the pipeline\nDo not repeat these or reuse their ids: "
+                                         + ", ".join(f["id"] for f in legal_open))
             source = rd.lane_file(prior, label)
             if source.is_file():
                 own_extra[label] += f"\nRead the original findings in {source}."
         else:
             carried.append(label)
             why[label] = "carried forward: no applied fix to verify"
+    keep_legal(run, prior, plan, legal_open)
     for label in carried:
         env, _ = rd.read_envelope(prior, label)
         keep = [f for f in env["findings"] if f["id"] not in refuted and f["id"] not in applied_ids]
@@ -357,8 +410,8 @@ def build_delta(run, prior, plan):
     rd.write(run / "assignments.json", json.dumps(assignments, indent=1))
     heads = "\n".join(f"- {c['heading'] or '(preamble)'} (line {c['line']})" for c in changed) or "- (no section text changed)"
     rd.write(run / "inputs" / "delta.md", (
-        "\n## Round 2 fix verification (binding)\n"
-        f"Round 1 evidence is in {prior}. Verify only the fixes listed for this lane against the diff. "
+        f"\n## Round {rnd} fix verification (binding)\n"
+        f"Round {rnd - 1} evidence is in {prior}. Verify only the fixes listed for this lane against the diff. "
         "Report an incomplete fix or a regression caused by a fix. Skip the prompt's broader audit and discovery checklist.\n"
         + f"The unified diff is {run}/inputs/spec.delta.diff.\n"
         f"Changed or new sections:\n{heads}\n"
@@ -396,8 +449,10 @@ def done_scenario_errors(run):
     return [DONE_REQUIRED] if load_plan(run)["tier"] in ("standard", "critical") and not done_scenario(run) else []
 
 
-ROUND_CAP = 2
+ROUND_CAP = 2  # plus one legal-only round while a HARM stands
 ROUND_CAP_REACHED = "This spec has used its two review rounds. Finish from round-2 fix verification and resolve any remaining blockers in the spec."
+HARM_STANDS = ("A legal HARM still stands after the extra legal-only round: the stop stays and the founder decides it as a product choice "
+               f"({EXPLAIN_FIRST}).")
 JOINED_DELTA_USED = ("This spec has used its one joined-scope delta round. CUT further scope to the spec's `## Cut` section "
                      "(a later Outcome); never open a parallel ticket or a new spec for it.")
 
@@ -763,8 +818,10 @@ def cmd_prepare(a):
         return rd.emit({"ok": False, "errors": [f"spec already reviewed; rerun prepare with --prior {archived}"]}, False)
     rnd = (review_round(a.prior) - (1 if joined else 0)) if a.prior else 1  # a delta round does not count toward the cap
     if rnd > ROUND_CAP and not joined:
-        return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["round-cap"], "round": rnd,
-                        "required": ROUND_CAP_REACHED}, False)
+        harm = bool(rd.standing_harms(a.prior))
+        if not harm or rnd > ROUND_CAP + 1:
+            return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["round-cap"] + ["legal"] * harm, "round": rnd,
+                            "required": HARM_STANDS if harm else ROUND_CAP_REACHED}, False)
     gate = rd.read_json(why_path(a.run)) or {}
     if gate.get("status") not in ("pass", "skipped") and not a.prior:
         return rd.emit({"ok": False, "hardStop": True, "hardStopReasons": ["why-gate"], "verdict": gate.get("verdict", ""),
@@ -841,6 +898,7 @@ def cmd_post_review(a):
     if stop:
         return quota_emit(stop)
     by = {e["label"]: e for e in plan["run"]}
+    restore_legal(run, int(st.get("round") or 1))
     why = lane_failures(run, st["lanes"])
     present = [l for l in st["lanes"] if l not in why]
     # One relaunch each; after that a lane the review can complete without is reported FAILED, a required one still blocks.
@@ -896,10 +954,10 @@ def cmd_post_review(a):
     if repair or todo_briefs:
         out["review2Args"] = {"stage": "review2", "briefs": [{"label": b} for b in todo_briefs], "repair": repair}
     if not pending or a.final:
-        rc, s = sub(rd.cmd_summary, run=a.run, lanes=",".join(lanes), planned=",".join(by))
+        rc, s = sub(rd.cmd_summary, run=a.run, lanes=",".join(lanes), planned=",".join(by), before_verdicts=True)
         out.update({"counts": s.get("raw"), "hardStop": s.get("hardStop", False), "hardStopReasons": s.get("hardStopReasons", [])})
         if s.get("hardStop"):
-            out["notes"].append(hard_note(s["hardStopReasons"]))
+            out["notes"].append(hard_note(s["hardStopReasons"], int(st.get("round") or 1)))
     return rd.emit(out)
 
 
@@ -1013,6 +1071,12 @@ def completion_rules(run, P, st, labels):
         out.append(f"- Header, right under the Spec line (which follows the opening section): ### Done scenario: {done}")
     out.append('- "### Cut from this spec" (mandatory, before Follow-on dispositions): scope this spec should remove to reach the smallest working feature; one line each "- <item to cut> -> <existing tracker id | dropped>"; at least one line.')
     out.append("- Carried obligations names at most 5 distinct must-fix finding ids, each blocking the acceptance path or breaking a one-way-door rule; a 6th+ needs a 'Founder override: <reason>' line; everything else (ADR advisories included) goes under Noted, not owed.")
+    if rd.LEGAL_LANE in labels:
+        out.append(f"- {rd.LEGAL_LANE} findings are HARM (CRITICAL), WORDS (MAJOR) or LEGAL (MINOR), and never go under Noted, not owed. "
+                   "Every surviving WORDS finding is owed work outside the cap of 5: its own Carried obligations row, ID cell with its F-N and LEG ids, "
+                   "Obligation cell starting 'WORDS: ' then the page, the old sentence and the exact new sentence (and, when the change is material, "
+                   "that notice goes out first), Scope NOW, no Repro needed. A unit another lane also raised is an ordinary must-fix row. "
+                   f"Print every LEGAL finding with its id under '### {vrr.LEGAL_TITLE}', plus each WORDS sentence that gives customers less, described there without its id; omit the section when both are empty.")
     rnd = int(st.get("round") or 1)
     joined = st.get("roundKind") == "joined-delta"
     out.append(f"- Header, under the Done scenario line (or the Spec line): ### Review round: {rnd}" + (" (joined delta)" if joined else ""))
@@ -1080,7 +1144,7 @@ def report_prompt(run, plan, st, sp, a):
         '- "### Carried obligations" uses | ID | Obligation | Scope | Proof | Repro | Owner | Close-by | for owed CRITICAL/MAJOR findings and UX acceptance. Use Scope NOW. Cite the failing acceptance test or probe and file:line, or "in-force rule: <citation and conflict>" with file:line. See the template for proof rows, tier requirements and the NOW cap.',
         '- "### Follow-on dispositions" uses | # | Candidate | Class | Evidence | Disposition | with IN, PROBE or NOTED. Use "no candidates: <classes checked>" for an empty census. Record Unknowns and Founder decisions owed using the template.',
         *completion_rules(run, P, st, labels),
-        "- Lanes marked 'carried forward' retain their round-1 evidence and verdicts. Preserve the round-1 proof obligations for applied fixes in the final report.",
+        "- Lanes marked 'carried forward' retain their prior evidence and verdicts. Preserve the prior proof obligations for applied fixes in the final report.",
         '- The Lane manifest section reproduces this table verbatim (a lane with status FAILED keeps that status, and its verdict line says "FAILED: no result"):',
         "| Lane | Status | Agent / model |", "|---|---|---|", *rows,
     ]
@@ -1092,7 +1156,7 @@ def report_prompt(run, plan, st, sp, a):
         for u in capped:
             lines += [rd.unfalsified_line(u), f"  Carried row: | {', '.join([u['id'], *u['members']])} | {rd.unfalsified_obligation(u)} | NOW | <proof> | <repro> | <owner> | <YYYY-MM-DD> |"]
     if summ["hardStop"]:
-        lines.append(f"- HARD STOP: right after the '{vrr.ABOUT_TITLE}' section, before the Spec line, put a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}; no fixes until the founder decides.")
+        lines.append(f"- HARD STOP: right after the '{vrr.ABOUT_TITLE}' section, before the Spec line, put a bold HARD STOP banner: {hard_text(summ['hardStopReasons'])}{hard_action(summ['hardStopReasons'], int(st.get('round') or 1))}.")
     every = [e["label"] for e in P["run"] if e.get("reportEveryFinding")]
     if every:
         lines.append(f"- EVERY finding id of ANY severity and EVERY research_handoffs id in the envelopes of {', '.join(every)} appears in review-report.md, in that lane's own template section. Its ELEVATE items are a decision surface, never auto-applied; its hand-offs are listed for the main loop to send to the investigation skill.")
@@ -1135,7 +1199,7 @@ def cmd_falsify_check(a):
     rd.write(brief_path, brief + "\n")
     save_state(run, st)
     if summ["hardStop"]:
-        notes.append(f"HARD STOP surfaced in review-report.md ({', '.join(summ['hardStopReasons'])})")
+        notes.append(f"HARD STOP surfaced in review-report.md ({', '.join(summ['hardStopReasons'])}){hard_action(summ['hardStopReasons'], int(st.get('round') or 1))}")
     report_args = {"stage": "report", "briefPath": str(brief_path), "turnCaps": rd.load_manifest(str(run)).get("agentTurnCaps", {})}
     if plan["tier"] == "light":
         report_args["singleAttempt"] = True

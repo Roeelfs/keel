@@ -673,13 +673,14 @@ def falsifier_severities(run):
 
 
 def all_critical_major(run, labels, scoped=False):
-    """Every CRITICAL/MAJOR envelope finding; scoped=True keeps only the tier's falsifier scope."""
+    """Every CRITICAL/MAJOR envelope finding; scoped=True keeps only the tier's falsifier scope, without the
+    findings an earlier round already judged (a carried envelope, or one carried finding in a re-run envelope)."""
     severities = falsifier_severities(run) if scoped else FALSIFIED
     out = []
     for label in labels:
         env, _ = read_envelope(run, label)
         if env and not (scoped and env.get("carried_from")):
-            out += [{"lane": label, **f} for f in env["findings"] if f["severity"] in severities]
+            out += [{"lane": label, **f} for f in env["findings"] if f["severity"] in severities and not (scoped and f.get("carried_from"))]
     return out
 
 
@@ -846,8 +847,13 @@ def unfalsified_line(u):
     return f"UNFALSIFIED [{u['severity']}] {u['id']} (merges {', '.join(u['members'])}): {_one_line(u['title'])}"
 
 
+def is_words(u):
+    """A merged unit holding only the legal lane's WORDS findings: owed work outside the must-fix cap."""
+    return u["severity"] == "MAJOR" and u.get("lanes") == [LEGAL_LANE]
+
+
 def unfalsified_obligation(u):
-    return f"UNFALSIFIED: {_one_line(u['title'])}"
+    return f"{'WORDS: ' if is_words(u) else ''}UNFALSIFIED: {_one_line(u['title'])}"
 
 
 def unfalsified_errors(text, capped):
@@ -959,8 +965,9 @@ def falsifier_counts(run, expected_ids):
     return verdicts, refuted, unit_of
 
 
-# Lanes whose verdict can stop the review: label -> (reason, envelope flag that fires it).
-GATE_LANES = {"adr-auditor": ("adr", "founder_approval_needed"), "legal-auditor": ("legal", "legal_commitment_breach")}
+# Lanes whose verdict can stop the review: label -> reason.
+LEGAL_LANE = "legal-auditor"
+GATE_LANES = {"adr-auditor": "adr", LEGAL_LANE: "legal"}
 ADR_GATE_MODE = "Mode: GATE (gate adrTouched fired: the spec changes a one-way-door ADR or numbered invariant)."
 ADR_ADVISORY_MODE = ("Mode: ADVISORY (light profile; gate adrTouched did not fire). Never a HARD STOP and never CRITICAL: record "
                      "every ADR or invariant conflict as a MAJOR advisory for the report's Noted, not owed section, and set "
@@ -977,20 +984,33 @@ def adr_gate_fired(run):
     return bool((plan["gates"].get("adrTouched") or {}).get("run"))
 
 
-def hard_stop_reasons(run, planned):
-    """Why the review must stop. A planned gate lane with no usable envelope is a reason, never a silent pass."""
+def standing_harms(run):
+    """The legal lane's HARM findings (CRITICAL, .claude/agents/legal-auditor.md) that no falsifier REFUTED."""
+    env, _ = read_envelope(run, LEGAL_LANE)
+    harms = [f for f in (env or {"findings": []})["findings"] if f["severity"] == "CRITICAL"]
+    verdicts = falsifier_counts(run, [f["id"] for f in harms])[0]
+    return [f for f in harms if verdicts[f["id"]] != "REFUTED"]
+
+
+def hard_stop_reasons(run, planned, before_verdicts=False):
+    """Why the review must stop. A planned gate lane with no usable envelope is a reason, never a silent pass.
+    `legal` is an unrefuted HARM, so it is undecided (and unreported) before the falsifier verdicts exist."""
     reasons = []
-    for label, (reason, flag) in GATE_LANES.items():
+    for label, reason in GATE_LANES.items():
         if label not in planned or (label == "adr-auditor" and not adr_gate_fired(run)):
             continue  # an advisory adr-auditor (light, adrTouched unfired) never stops the review
         env, _ = read_envelope(run, label)
         if env is None:
             reasons.append(f"{label}-envelope-missing")
             continue
-        if env.get(flag) and not env.get("founder_approval_marker_present"):
+        if label == LEGAL_LANE:
+            stops = not before_verdicts and standing_harms(run)
+        else:
+            stops = env.get("founder_approval_needed") and not env.get("founder_approval_marker_present")
+        if stops:
             reasons.append(reason)
-        # A legal verdict that read no source bound nothing; only the no-register receipt may do that.
-        if label == "legal-auditor" and env.get("register_found") is not False and not env.get("sources_read"):
+        # A legal verdict that read no source checked nothing; only the no-register receipt may do that.
+        if label == LEGAL_LANE and env.get("register_found") is not False and not env.get("sources_read"):
             reasons.append(f"{label}-read-no-sources")
     return reasons
 
@@ -1010,7 +1030,7 @@ def cmd_summary(a):
     for f in cm:
         if verdicts.get(f["id"]) != "REFUTED":
             surviving[f["severity"]] += 1
-    reasons = hard_stop_reasons(run, set(csv(a.planned)) or set(labels))
+    reasons = hard_stop_reasons(run, set(csv(a.planned)) or set(labels), getattr(a, "before_verdicts", False))
     missing = sorted({unit_of.get(i, i) for i, v in verdicts.items() if v == "MISSING"})
     return emit({"ok": True, "raw": raw, "surviving": surviving, "falsifierDispatched": sum(1 for v in verdicts.values() if v != "MISSING"),
                  "refuted": refuted, "missingVerdicts": missing, "hardStop": bool(reasons), "hardStopReasons": reasons})
@@ -1045,6 +1065,30 @@ def cmd_ledger(a):
         with open(target, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
     return emit({"ok": True, "row": row, "path": str(target), "appended": line not in existing})
+
+
+def legal_report_errors(run, labels, text):
+    """Every LEGAL finding (MINOR) is on the founder's list; every surviving WORDS finding (MAJOR) is owed work in
+    Carried obligations; and only WORDS findings use the `WORDS:` rows that sit outside the must-fix cap."""
+    import validate_review_report as vrr
+
+    env = read_envelope(run, LEGAL_LANE)[0] if LEGAL_LANE in labels else None
+    findings = (env or {"findings": []})["findings"]
+    has = lambda i, s: re.search(r"(?<![A-Za-z0-9-])" + re.escape(i) + r"(?![A-Za-z0-9])", s)
+    legal = vrr.section_block(text, vrr.LEGAL_TITLE) or ""
+    rows = [" | ".join(r) for r in vrr.carried_rows(vrr.carried_block(text) or "")[1]]
+    words = [f["id"] for f in findings if f["severity"] == "MAJOR"]
+    verdicts = falsifier_counts(run, words)[0]
+    errors = [f"LEGAL item {f['id']} is missing from '### {vrr.LEGAL_TITLE}'"
+              for f in findings if f["severity"] == "MINOR" and not has(f["id"], legal)]
+    errors += [f"WORDS finding {i} is owed work: it needs a '## Carried obligations' row whose Obligation starts 'WORDS:'"
+               for i in words if verdicts[i] != "REFUTED" and not any(has(i, r) for r in rows)]
+    allowed = {*words, *(u["id"] for u in load_units(run) or [] if is_words(u))}
+    for r in vrr.carried_rows(vrr.carried_block(text) or "")[1]:
+        if vrr.words_row(r) and (stray := sorted(set(vrr.row_ids(r)) - allowed)):
+            errors.append(f"carried row '{r[0]}' is marked WORDS but {', '.join(stray)} is not a WORDS finding of the legal lane alone: "
+                          "drop the 'WORDS:' mark, it counts toward the must-fix cap")
+    return errors
 
 
 def cmd_check_report(a):
@@ -1105,6 +1149,7 @@ def cmd_check_report(a):
     if "(falsifiers_max 0)" in text and (read_json(run / "plan.json") or {}).get("budget", {}).get("falsifiersMax") != 0:
         errors.append("falsifier line declares (falsifiers_max 0) but the run's plan has no such cap")
     errors += unfalsified_errors(text, capped)
+    errors += legal_report_errors(run, labels, text)
     miss = [i for i, v in verdicts.items() if v == "MISSING"]
     if miss:
         errors.append(f"falsifier verdict files missing for {miss}")
@@ -1141,11 +1186,11 @@ def fable_add_errors(lanes, tier, add, why):
 FLOOR_GATES = ("security", "cutover")
 # D3 (founder 2026-12-20): `light` is the default tier. Only these gates or a frame.floorDomain floor a spec
 # above `light`; any other fired gate adds its lane at `light`. adrTouched fires only when the spec changes an
-# ADR on the repo's one-way-door list; legalSurface fires on a recorded legal commitment.
-LIGHT_FLOOR_GATES = FLOOR_GATES + ("adrTouched", "legalSurface")
+# ADR on the repo's one-way-door list. legalSurface forces its lane at every tier and floors nothing.
+LIGHT_FLOOR_GATES = FLOOR_GATES + ("adrTouched",)
 # A floorDomain naming one of these floors the spec at `critical` (as before D3); any other floorDomain at `standard`.
 CRITICAL_FLOOR_DOMAINS = re.compile(r"money|billing|credit|payment|ledger|tenan|org[-_ ]?scope|security|auth|credential|"
-                                    r"personal[-_ ]?data|pii|erasure|privacy|legal", re.I)
+                                    r"personal[-_ ]?data|pii|erasure|privacy", re.I)
 
 # A fired gate must quote what it matched: a path, file:line, backticked token or a snake_case/camelCase identifier.
 GATE_EVIDENCE = re.compile(r"`[^`\s]+`|[\w.-]{2,}/[\w./-]{2,}|\b[\w-]+\.(?:tsx?|jsx?|mjs|py|sh|json|md|sql|ya?ml|tf)\b|\w:\d+\b|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b")
@@ -1164,8 +1209,7 @@ def tier_rule_errors(m, tier, gates, scope, cynap):
         return []
     if scope.get("harnessOnly"):
         return ["tier critical refused (R2): a tooling/harness-only spec runs at standard; a fired gate still adds its lane"]
-    floor = any(gates[g]["run"] for g in FLOOR_GATES if g in gates) or bool(scope.get("floorDomain")) \
-        or (cynap and gates.get("legalSurface", {}).get("run"))
+    floor = any(gates[g]["run"] for g in FLOOR_GATES if g in gates) or bool(scope.get("floorDomain"))
     if not floor:
         why = "R4" if cynap else "R3: not a cynap repo"
         return [f"tier critical refused ({why}): no security/money/tenancy/cutover floor domain (set frame.floorDomain, or fire a floor gate); use standard"]
@@ -1225,7 +1269,7 @@ def plan_lanes(m, tier, gates, lane_plan, scope=None):
     floor_gates = [g for g in LIGHT_FLOOR_GATES if g in m["gates"] and gates[g]["run"]]
     if tier == "light" and (floor_gates or scope.get("floorDomain")):
         why = f"gate(s) {floor_gates} fired" if floor_gates else f"floorDomain {scope['floorDomain']}"
-        errors.append(f"tier light is below the floor: {why} (a one-way-door ADR, security, cutover, legal surface or floor domain forces standard or critical)")
+        errors.append(f"tier light is below the floor: {why} (a one-way-door ADR, security, cutover or floor domain forces standard or critical)")
     add, drop, why = lane_plan.get("add", []), lane_plan.get("drop", []), lane_plan.get("reasons", {})
     lanes = {e["label"]: e for e in m["lanes"]}
     runtime_path = str(scope.get("runtimePath") or "").strip()
@@ -1329,9 +1373,6 @@ def _replan(m, tier, gates, lane_plan, scope, dropped):
                     hit = True
         if not hit:
             raise StageError(f"admission ceiling: re-plan at tier {tier} failed: {'; '.join(errors)}")
-
-
-LEGAL_LANE = "legal-auditor"
 
 
 def _require_legal(m, plan, rec, from_id):
